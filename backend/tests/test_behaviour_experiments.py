@@ -4,9 +4,11 @@ from datetime import UTC, date, datetime, time, timedelta
 from uuid import uuid4
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from app.api.routes import insights
 from app.main import app
 from app.models import (
     BehaviourExperiment, DailySummary, JournalEntry, JournalPreference, JournalState, SleepSession, User,
@@ -23,6 +25,11 @@ from app.services.behaviour_series import Answer
 
 
 TODAY = date(2026, 11, 1)
+
+
+@pytest.fixture(autouse=True)
+def fixed_today(monkeypatch):
+    monkeypatch.setattr(insights, "local_today", lambda session, user_id: TODAY)
 
 
 def owner(session) -> User:
@@ -298,7 +305,7 @@ def test_setup_and_start_with_a_chosen_change(session, auth_headers) -> None:
     assert all(TESTABLE_BY_ID[item].weekly_units < setup["usual"]["weekly_units"] for item in offered[1:])
     assert setup["usual"]["typical_units"] == 4.0
     assert setup["safety_note"] == "This is an observation from your own logs, not medical advice."
-    tomorrow = (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
+    tomorrow = (TODAY + timedelta(days=1)).isoformat()
     assert setup["start_date"] == tomorrow and setup["weeks"] == 4
     refused = client.get("/insights/experiment/setup", headers=headers,
                          params=dict(pair_id="usual_medication:rhr:d1"))
@@ -346,6 +353,6 @@ def test_going_over_the_plan_in_a_change_week_ends_the_experiment_and_it_can_res
         "units of alcohol for the week, so this experiment has ended.")
     restarted = client.post("/insights/experiment/restart", headers=headers).json()["experiment"]
     assert restarted["status"] == "active" and restarted["behaviour_id"] == "alcohol_week_4"
-    assert restarted["start_date"] == (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
+    assert restarted["start_date"] == (TODAY + timedelta(days=1)).isoformat()
     again = client.post("/insights/experiment/restart", headers=headers)
     assert again.status_code == 404 and again.json()["detail"]["code"] == "nothing_to_restart"
