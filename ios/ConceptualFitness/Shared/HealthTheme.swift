@@ -62,27 +62,40 @@ enum HealthTheme {
     static var calories: Color { color(for: .energy) }
     static var vo2Max: Color { color(for: .activity) }
 
+    private static let green = Color(light: 0x299459, dark: 0x4CC98A)
+    private static let indigo = Color(light: 0x4F5CC7, dark: 0x8E9BFF)
+    private static let orange = Color(light: 0xD9661A, dark: 0xE07A2E)
+    private static let teal = Color(light: 0x12878C, dark: 0x4FC8CC)
+    private static let pink = Color(light: 0xD43852, dark: 0xFF6B81)
+    private static let blue = Color(light: 0x1F7DD1, dark: 0x5AA9F0)
+    private static let cyan = Color(light: 0x0D94C2, dark: 0x45BFE0)
+    private static let copper = Color(light: 0xCC751F, dark: 0xE69A45)
+    private static let ember = Color(light: 0xE06326, dark: 0xF08A4B)
+    private static let slate = Color(light: 0x666E7A, dark: 0xA4A9B4)
+    private static let amber = Color(light: 0xC27A12, dark: 0xF0A840)
+    private static let red = Color(light: 0xC2392B, dark: 0xFF6B5E)
+
     static func color(for domain: HealthMetricDomain) -> Color {
         switch domain {
-        case .readiness: Color(light: 0x299459, dark: 0x4CC98A)
-        case .sleep: Color(light: 0x4F5CC7, dark: 0x8E9BFF)
-        case .strain: Color(light: 0xD9661A, dark: 0xE07A2E)
-        case .recovery: Color(light: 0x12878C, dark: 0x4FC8CC)
-        case .heart: Color(light: 0xD43852, dark: 0xFF6B81)
-        case .activity: Color(light: 0x1F7DD1, dark: 0x5AA9F0)
-        case .respiratory: Color(light: 0x0D94C2, dark: 0x45BFE0)
-        case .temperature: Color(light: 0xCC751F, dark: 0xE69A45)
-        case .energy: Color(light: 0xE06326, dark: 0xF08A4B)
-        case .neutral: Color(light: 0x666E7A, dark: 0xA4A9B4)
+        case .readiness: green
+        case .sleep: indigo
+        case .strain: orange
+        case .recovery: teal
+        case .heart: pink
+        case .activity: blue
+        case .respiratory: cyan
+        case .temperature: copper
+        case .energy: ember
+        case .neutral: slate
         }
     }
 
     static func color(for tone: HealthStatusTone) -> Color {
         switch tone {
-        case .positive: Color(light: 0x299459, dark: 0x4CC98A)
-        case .stable: Color(light: 0x12878C, dark: 0x4FC8CC)
-        case .caution: Color(light: 0xC27A12, dark: 0xF0A840)
-        case .risk: Color(light: 0xC2392B, dark: 0xFF6B5E)
+        case .positive: green
+        case .stable: teal
+        case .caution: amber
+        case .risk: red
         case .missing: secondaryInk
         }
     }
