@@ -2,6 +2,27 @@ import Combine
 import XCTest
 @testable import ConceptualFitness
 
+@MainActor
+final class OnDemandFrameworkTests: XCTestCase {
+    func testSignInServicesLoadWhenTheyAreNeeded() async throws {
+        let loaded = await SignInServices.load().value
+        let services = try XCTUnwrap(loaded)
+        XCTAssertGreaterThan(services.appleButton(cornerRadius: 25) {}.intrinsicContentSize.height, 0)
+    }
+
+    func testTheDeviceModelsLoadWhenTheyAreNeeded() async {
+        let replicas = await DeviceReplicas.load().value
+        XCTAssertNotNil(replicas)
+    }
+
+    func testErrorsFromTheFrameworkKeepTheirMeaning() {
+        XCTAssertNil(AuthStore.sensitiveActionMessage(for: SignInServicesFailure.cancelled.error, fallback: "Failed"))
+        XCTAssertTrue(AuthStore.signInFailureMessage(for: SignInServicesFailure.appleUnavailable.error, provider: .apple)
+            .contains("Apple Account in Settings"))
+        XCTAssertNil(SignInServicesFailure(URLError(.cancelled)))
+    }
+}
+
 extension AuthStore {
     static var signedOut: AuthStore { AuthStore(keychain: KeychainStore(service: "com.conceptualfitness.tests.signed-out")) }
 }

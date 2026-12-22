@@ -1,4 +1,3 @@
-import AuthenticationServices
 import CryptoKit
 import Foundation
 import LocalAuthentication
@@ -171,8 +170,6 @@ final class AuthStore: ObservableObject {
     private let keychain: KeychainStore
     private let signingKeys: DeviceSigningKeyStore
     private let callbackScheme = "healthapp"
-    private var webSession: ASWebAuthenticationSession?
-    private let appleAuthorization = AppleAuthorizationRequester()
     private var accessToken: String?
     private var refreshTask: Task<TokenResponse, Error>?
     private var bootstrapTask: Task<Void, Never>?
@@ -325,7 +322,8 @@ final class AuthStore: ObservableObject {
         let start: AppleNonceResponse = purpose == "enroll_device"
             ? try await authenticatedRequest(path: path)
             : try await request(path: path)
-        let credential = try await appleAuthorization.credential(
+        guard let services = await SignInServices.load().value else { throw AuthError.badCallback }
+        let credential = try await services.appleCredential(
             hashedNonce: Self.sha256Hex(start.nonce),
             requestsProfile: purpose == "sign_in"
         )
@@ -340,8 +338,8 @@ final class AuthStore: ObservableObject {
             "authorization_code": authorizationCode,
             "device_id": deviceID,
         ]
-        if let givenName = credential.fullName?.givenName { body["first_name"] = givenName }
-        if let familyName = credential.fullName?.familyName { body["last_name"] = familyName }
+        if let givenName = credential.givenName { body["first_name"] = givenName }
+        if let familyName = credential.familyName { body["last_name"] = familyName }
         let completion: AppleCompletionResponse = try await post(path: "/auth/apple/complete", body: body)
         keychain.appleUserID = credential.user
         return completion
@@ -349,8 +347,7 @@ final class AuthStore: ObservableObject {
 
     private func appleCredentialWasRevoked() async -> Bool {
         guard let appleUserID = keychain.appleUserID else { return false }
-        let credentialState = try? await ASAuthorizationAppleIDProvider().credentialState(forUserID: appleUserID)
-        return credentialState == .revoked || credentialState == .notFound
+        return await SignInServices.load().value?.isAppleCredentialRevoked(user: appleUserID) ?? false
     }
 
     func handleAppleCredentialRevoked() async {
@@ -771,22 +768,8 @@ final class AuthStore: ObservableObject {
     }
 
     private func authenticate(with url: URL) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(
-                url: url,
-                callbackURLScheme: callbackScheme
-            ) { callbackURL, error in
-                if let callbackURL {
-                    continuation.resume(returning: callbackURL)
-                } else {
-                    continuation.resume(throwing: error ?? AuthError.badCallback)
-                }
-            }
-            session.presentationContextProvider = WebAuthPresentationContextProvider.shared
-            session.prefersEphemeralWebBrowserSession = false
-            webSession = session
-            session.start()
-        }
+        guard let services = await SignInServices.load().value else { throw AuthError.badCallback }
+        return try await services.webCallback(from: url, scheme: callbackScheme)
     }
 
     private func authCode(from callbackURL: URL) throws -> String {
@@ -831,7 +814,7 @@ final class AuthStore: ObservableObject {
             return "This account is scheduled for deletion. Restore it to sign in again."
         default:
             if let message = (error as? SensitiveActionError)?.errorDescription { return message }
-            if error is ASAuthorizationError {
+            if SignInServicesFailure(error) == .appleUnavailable {
                 return "Sign in with Apple isn’t available. Check you’re signed in to an Apple Account in Settings."
             }
             return provider == .apple
@@ -901,12 +884,8 @@ final class AuthStore: ObservableObject {
 
     private static func isCancellation(_ error: Error) -> Bool {
         if case SensitiveActionError.cancelled = error { return true }
-        if let error = error as? ASAuthorizationError, error.code == .canceled { return true }
+        if SignInServicesFailure(error) == .cancelled { return true }
         let error = error as NSError
-        if error.domain == ASWebAuthenticationSessionError.errorDomain,
-           error.code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
-            return true
-        }
         return error.domain == LAError.errorDomain && [
             LAError.userCancel.rawValue,
             LAError.appCancel.rawValue,
@@ -1001,7 +980,7 @@ struct AuthGateView: View {
     }
 
     private var appleCredentialRevocations: NotificationCenter.Publisher {
-        NotificationCenter.default.publisher(for: ASAuthorizationAppleIDProvider.credentialRevokedNotification)
+        NotificationCenter.default.publisher(for: .appleCredentialRevoked)
     }
 
     private var authContent: some View {
@@ -1187,33 +1166,61 @@ private enum SignInButtonMetrics {
     static let fontSize: CGFloat = 19
 }
 
-private struct AppleSignInButton: UIViewRepresentable {
+private struct AppleSignInButton: View {
+    let action: () -> Void
+    @State private var services: SignInServicesProviding?
+
+    var body: some View {
+        ZStack {
+            if let services {
+                AppleSignInControl(services: services, action: action)
+            } else {
+                placeholder
+            }
+        }
+        .task { services = await SignInServices.load().value }
+    }
+
+    private var placeholder: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "apple.logo")
+                    .font(.system(size: 15))
+                    .offset(y: -1)
+                    .accessibilityHidden(true)
+                Text("Continue with Apple")
+                    .font(.system(size: SignInButtonMetrics.fontSize, weight: .medium))
+            }
+            .frame(maxWidth: .infinity, minHeight: SignInButtonMetrics.height)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.black)
+        .background(.white, in: Capsule())
+    }
+}
+
+private struct AppleSignInControl: UIViewRepresentable {
+    let services: SignInServicesProviding
     let action: () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(action: action)
     }
 
-    func makeUIView(context: Context) -> ASAuthorizationAppleIDButton {
-        let button = ASAuthorizationAppleIDButton(authorizationButtonType: .continue, authorizationButtonStyle: .white)
-        button.cornerRadius = SignInButtonMetrics.height / 2
-        button.addTarget(context.coordinator, action: #selector(Coordinator.tapped), for: .touchUpInside)
-        return button
+    func makeUIView(context: Context) -> UIView {
+        let coordinator = context.coordinator
+        return services.appleButton(cornerRadius: SignInButtonMetrics.height / 2) { coordinator.action() }
     }
 
-    func updateUIView(_ uiView: ASAuthorizationAppleIDButton, context: Context) {
+    func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.action = action
     }
 
-    final class Coordinator: NSObject {
+    final class Coordinator {
         var action: () -> Void
 
         init(action: @escaping () -> Void) {
             self.action = action
-        }
-
-        @objc func tapped() {
-            action()
         }
     }
 }
@@ -1243,72 +1250,6 @@ private extension AuthSession {
     }
 }
 #endif
-
-final class WebAuthPresentationContextProvider: NSObject, ASWebAuthenticationPresentationContextProviding {
-    static let shared = WebAuthPresentationContextProvider()
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first { $0.isKeyWindow } ?? ASPresentationAnchor()
-    }
-}
-
-@MainActor
-final class AppleAuthorizationRequester: NSObject, ASAuthorizationControllerDelegate,
-    ASAuthorizationControllerPresentationContextProviding {
-    private var continuation: CheckedContinuation<ASAuthorizationAppleIDCredential, Error>?
-    private var controller: ASAuthorizationController?
-
-    func credential(hashedNonce: String, requestsProfile: Bool) async throws -> ASAuthorizationAppleIDCredential {
-        let request = ASAuthorizationAppleIDProvider().createRequest()
-        request.requestedScopes = requestsProfile ? [.fullName, .email] : []
-        request.nonce = hashedNonce
-        let controller = ASAuthorizationController(authorizationRequests: [request])
-        controller.delegate = self
-        controller.presentationContextProvider = self
-        self.controller = controller
-        finish(.failure(CancellationError()))
-        return try await withCheckedThrowingContinuation { continuation in
-            self.continuation = continuation
-            controller.performRequests()
-        }
-    }
-
-    nonisolated func authorizationController(
-        controller: ASAuthorizationController,
-        didCompleteWithAuthorization authorization: ASAuthorization
-    ) {
-        let credential = authorization.credential as? ASAuthorizationAppleIDCredential
-        MainActor.assumeIsolated {
-            if let credential {
-                finish(.success(credential))
-            } else {
-                finish(.failure(AuthError.badCallback))
-            }
-        }
-    }
-
-    nonisolated func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
-        MainActor.assumeIsolated { finish(.failure(error)) }
-    }
-
-    nonisolated func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
-        MainActor.assumeIsolated {
-            UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .flatMap(\.windows)
-                .first { $0.isKeyWindow } ?? ASPresentationAnchor()
-        }
-    }
-
-    private func finish(_ result: Result<ASAuthorizationAppleIDCredential, Error>) {
-        continuation?.resume(with: result)
-        continuation = nil
-        controller = nil
-    }
-}
 
 final class DeviceSigningKeyStore {
     private let tag = Data("com.conceptualfitness.device-signing-key.v1".utf8)

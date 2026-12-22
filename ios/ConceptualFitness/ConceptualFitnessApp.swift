@@ -14,7 +14,7 @@ struct ConceptualFitnessApp: App {
         AppleHealthSync.shared.resumeIfEnabled(authStore: store)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-BakeDeviceModels") {
-            Task { await DeviceModels.bake() }
+            Task { await DeviceReplicas.load().value?.bake() }
         }
         #endif
     }

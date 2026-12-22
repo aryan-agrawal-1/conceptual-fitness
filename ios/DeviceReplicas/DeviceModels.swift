@@ -620,36 +620,7 @@ private extension Entity {
     }
 }
 
-struct DeviceSlotKey: PreferenceKey {
-    static let defaultValue: [DataSourceDevice: Anchor<CGRect>] = [:]
-
-    static func reduce(value: inout [DataSourceDevice: Anchor<CGRect>], nextValue: () -> [DataSourceDevice: Anchor<CGRect>]) {
-        value.merge(nextValue()) { $1 }
-    }
-}
-
-struct DeviceSlot: View {
-    let device: DataSourceDevice
-
-    var body: some View {
-        Color.clear.anchorPreference(key: DeviceSlotKey.self, value: .bounds) { [device: $0] }
-    }
-}
-
-extension View {
-    func deviceStage() -> some View {
-        overlayPreferenceValue(DeviceSlotKey.self) { anchors in
-            GeometryReader { proxy in
-                DeviceStageView(slots: anchors.mapValues { proxy[$0] }, size: proxy.size)
-            }
-            .clipped()
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-    }
-}
-
-private struct DeviceStageView: View {
+struct DeviceStageView: View {
     let slots: [DataSourceDevice: CGRect]
     let size: CGSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -696,18 +667,10 @@ private struct DeviceStageView: View {
 }
 
 #if DEBUG
-struct DeviceStillPreview: View {
+struct DeviceStillView: View {
     let device: DataSourceDevice
     let isWhite: Bool
     let yaw: Float
-
-    static var current: DeviceStillPreview? {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-DeviceStill"), arguments.indices.contains(index + 1),
-              let device = DataSourceDevice(rawValue: arguments[index + 1]) else { return nil }
-        let yaw = arguments.firstIndex(of: "-DeviceStillYaw").flatMap { arguments.indices.contains($0 + 1) ? Float(arguments[$0 + 1]) : nil }
-        return DeviceStillPreview(device: device, isWhite: arguments.contains("-DeviceStillWhite"), yaw: yaw ?? -0.55)
-    }
 
     var body: some View {
         ZStack {
