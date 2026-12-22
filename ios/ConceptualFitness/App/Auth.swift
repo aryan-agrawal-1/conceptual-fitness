@@ -1411,6 +1411,9 @@ final class KeychainStore {
     private let deviceAccount = "device-id"
     private let cachedSessionAccount = "verified-session"
     private let appleUserAccount = "apple-user-id"
+    #if DEBUG
+    private let debugSeedAccount = "debug-seed-refresh-token"
+    #endif
 
     var appleUserID: String? {
         get { read(account: appleUserAccount) }
@@ -1463,6 +1466,8 @@ final class KeychainStore {
 
     #if DEBUG
     func debugSeed(refreshToken: String, deviceID: String) {
+        guard read(account: debugSeedAccount) != refreshToken else { return }
+        save(refreshToken, account: debugSeedAccount)
         save(deviceID, account: deviceAccount)
         self.refreshToken = refreshToken
     }
