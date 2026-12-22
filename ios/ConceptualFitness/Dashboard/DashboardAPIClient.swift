@@ -103,13 +103,13 @@ struct DashboardAPIClient {
 
     @MainActor
     func cachedDashboard(now: Date = Date(), calendar: Calendar = .current) -> DashboardDisplayBundle? {
-        guard let today: DashboardBundle = cached(Self.dashboardPath(for: now)) else { return nil }
-        if shouldUseYesterdayFallback(now: now, calendar: calendar, bundle: today) {
-            let yesterday = calendar.date(byAdding: .day, value: -1, to: now) ?? now
-            guard let bundle: DashboardBundle = cached(Self.dashboardPath(for: yesterday)) else { return nil }
-            return DashboardDisplayBundle(bundle: bundle, dateContext: .yesterday)
+        let today: DashboardBundle? = cached(Self.dashboardPath(for: now))
+        if let today, !shouldUseYesterdayFallback(now: now, calendar: calendar, bundle: today) {
+            return DashboardDisplayBundle(bundle: today, dateContext: .today)
         }
-        return DashboardDisplayBundle(bundle: today, dateContext: .today)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: now) ?? now
+        guard let bundle: DashboardBundle = cached(Self.dashboardPath(for: yesterday)) else { return nil }
+        return DashboardDisplayBundle(bundle: bundle, dateContext: .yesterday)
     }
 
     @MainActor
