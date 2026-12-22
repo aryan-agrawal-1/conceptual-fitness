@@ -1468,6 +1468,7 @@ final class KeychainStore {
     #if DEBUG
     func debugSeed(refreshToken: String, deviceID: String) -> Bool {
         guard read(account: debugSeedAccount) != refreshToken else { return false }
+        clearTokens()
         save(refreshToken, account: debugSeedAccount)
         save(deviceID, account: deviceAccount)
         self.refreshToken = refreshToken
