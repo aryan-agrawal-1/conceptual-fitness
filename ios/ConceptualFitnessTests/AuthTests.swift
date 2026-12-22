@@ -2,6 +2,10 @@ import Combine
 import XCTest
 @testable import ConceptualFitness
 
+extension AuthStore {
+    static var signedOut: AuthStore { AuthStore(keychain: KeychainStore(service: "com.conceptualfitness.tests.signed-out")) }
+}
+
 final class AuthTests: XCTestCase {
     func testSessionDecodesASignedInUserWithoutAHealthConnection() throws {
         let json = """

@@ -99,7 +99,7 @@ final class PatternsTests: XCTestCase {
     func testFailedRefreshKeepsTheLastResults() async {
         var fail = false
         let good = sample
-        let store = PatternsStore(authStore: AuthStore()) { _ in
+        let store = PatternsStore(authStore: .signedOut) { _ in
             if fail { throw HTTPResponseError(statusCode: 503, code: nil) }
             return good
         }
@@ -113,7 +113,7 @@ final class PatternsTests: XCTestCase {
     }
 
     func testFirstLoadFailureShowsTheErrorState() async {
-        let store = PatternsStore(authStore: AuthStore()) { _ in throw URLError(.notConnectedToInternet) }
+        let store = PatternsStore(authStore: .signedOut) { _ in throw URLError(.notConnectedToInternet) }
         await store.load()
         XCTAssertEqual(store.phase, .failed)
         XCTAssertNil(store.response)
@@ -122,7 +122,7 @@ final class PatternsTests: XCTestCase {
     func testSeeingAFindingReportsItOnceAndClearsTheBanner() async throws {
         var posted: [Data] = []
         let good = sample
-        let store = PatternsStore(authStore: AuthStore()) { request in
+        let store = PatternsStore(authStore: .signedOut) { request in
             if request.httpMethod == "POST" {
                 posted.append(request.httpBody ?? Data())
                 return Data(#"{"recorded": 1}"#.utf8)
@@ -143,7 +143,7 @@ final class PatternsTests: XCTestCase {
     func testFailedSeenReportIsRetriedLater() async throws {
         var attempts = 0
         let good = sample
-        let store = PatternsStore(authStore: AuthStore()) { request in
+        let store = PatternsStore(authStore: .signedOut) { request in
             guard request.httpMethod == "POST" else { return good }
             attempts += 1
             if attempts == 1 { throw URLError(.timedOut) }
@@ -212,7 +212,7 @@ final class PatternsTests: XCTestCase {
 
     private func makeStore(_ cache: ResponseCache, user: String? = "user",
                            perform: @escaping @MainActor (URLRequest) async throws -> Data) -> PatternsStore {
-        PatternsStore(authStore: AuthStore(), cache: cache, currentUserID: { user }, perform: perform)
+        PatternsStore(authStore: .signedOut, cache: cache, currentUserID: { user }, perform: perform)
     }
 
     func testTheLastResponseIsShownAtOnceWithNothingMarkedNew() async throws {
@@ -268,7 +268,7 @@ final class PatternsTests: XCTestCase {
 
     func testAnUnchangedRefreshPublishesNothing() async {
         let good = sample
-        let store = PatternsStore(authStore: AuthStore()) { _ in good }
+        let store = PatternsStore(authStore: .signedOut) { _ in good }
         await store.load()
         var changes = 0
         let subscription = store.objectWillChange.sink { changes += 1 }
@@ -279,7 +279,7 @@ final class PatternsTests: XCTestCase {
 
     func testBoardsFollowTheLatestResponse() async {
         var data = sample
-        let store = PatternsStore(authStore: AuthStore()) { _ in data }
+        let store = PatternsStore(authStore: .signedOut) { _ in data }
         XCTAssertTrue(store.board(for: .recovery).cards.isEmpty)
         await store.load()
         XCTAssertEqual(store.board(for: .recovery).cards.map(\.id), ["alcohol:all"])

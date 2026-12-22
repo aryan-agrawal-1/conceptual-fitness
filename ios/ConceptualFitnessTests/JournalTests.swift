@@ -1131,7 +1131,7 @@ final class JournalStoreTests: XCTestCase {
 
     private func makeStore() -> JournalStore {
         let server = server
-        let store = JournalStore(authStore: AuthStore(), userID: "test", fileURL: fileURL,
+        let store = JournalStore(authStore: .signedOut, userID: "test", fileURL: fileURL,
                                  perform: { try await server.handle($0) })
         stores.append(store)
         return store

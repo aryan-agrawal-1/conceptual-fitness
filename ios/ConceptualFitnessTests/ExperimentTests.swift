@@ -112,7 +112,7 @@ final class ExperimentTests: XCTestCase {
         var bodies: [String] = []
         var paths: [String] = []
         let started = experiment()
-        let store = ExperimentStore(authStore: AuthStore()) { request in
+        let store = ExperimentStore(authStore: .signedOut) { request in
             paths.append(request.url?.path ?? "")
             bodies.append(String(decoding: request.httpBody ?? Data(), as: UTF8.self))
             return started
@@ -136,7 +136,7 @@ final class ExperimentTests: XCTestCase {
         let started = experiment(today: nil)
         let stopped = experiment(status: "stopped", result: readyResult)
         var bodies: [String] = []
-        let store = ExperimentStore(authStore: AuthStore()) { request in
+        let store = ExperimentStore(authStore: .signedOut) { request in
             if request.url?.path.hasSuffix("stop") == true { return stopped }
             if request.httpMethod == "POST" {
                 bodies.append(String(decoding: request.httpBody ?? Data(), as: UTF8.self))
@@ -160,7 +160,7 @@ final class ExperimentTests: XCTestCase {
     func testFailedStartShowsAReasonAndAllowsRetry() async throws {
         var fail = true
         let started = experiment()
-        let store = ExperimentStore(authStore: AuthStore()) { request in
+        let store = ExperimentStore(authStore: .signedOut) { request in
             if request.httpMethod == "POST" {
                 if fail { throw HTTPResponseError(statusCode: 409, code: "not_testable") }
                 return started
@@ -177,7 +177,7 @@ final class ExperimentTests: XCTestCase {
     }
 
     func testFirstLoadFailureShowsTheErrorState() async {
-        let store = ExperimentStore(authStore: AuthStore()) { _ in throw URLError(.notConnectedToInternet) }
+        let store = ExperimentStore(authStore: .signedOut) { _ in throw URLError(.notConnectedToInternet) }
         await store.load()
         XCTAssertEqual(store.phase, .failed)
         XCTAssertNil(store.experiment)
@@ -203,7 +203,7 @@ final class ExperimentTests: XCTestCase {
         let cache = ResponseCache(directory: directory)
         let started = experiment()
         let stopped = experiment(status: "stopped")
-        let first = ExperimentStore(authStore: AuthStore(), cache: cache, currentUserID: { "user" }) { request in
+        let first = ExperimentStore(authStore: .signedOut, cache: cache, currentUserID: { "user" }) { request in
             request.url?.path.hasSuffix("stop") == true ? stopped : started
         }
         await first.load()
@@ -212,7 +212,7 @@ final class ExperimentTests: XCTestCase {
 
         var shownDuringRefresh: String?
         var store: ExperimentStore!
-        store = ExperimentStore(authStore: AuthStore(), cache: cache, currentUserID: { "user" }) { _ in
+        store = ExperimentStore(authStore: .signedOut, cache: cache, currentUserID: { "user" }) { _ in
             shownDuringRefresh = store.experiment?.status
             throw URLError(.notConnectedToInternet)
         }
@@ -220,7 +220,7 @@ final class ExperimentTests: XCTestCase {
         XCTAssertEqual(shownDuringRefresh, "stopped")
         XCTAssertEqual(store.phase, .loaded)
 
-        let other = ExperimentStore(authStore: AuthStore(), cache: cache, currentUserID: { "other" }) { _ in
+        let other = ExperimentStore(authStore: .signedOut, cache: cache, currentUserID: { "other" }) { _ in
             throw URLError(.notConnectedToInternet)
         }
         await other.load()
