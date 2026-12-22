@@ -32,77 +32,102 @@ struct DashboardAPIClient {
     }
 
     func loadStrainDetail(date: Date = Date(), timeframe: StrainTimeframe) async throws -> StrainDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/strain/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.strain, date: date, timeframe: timeframe))
     }
 
     func loadReadinessDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> ReadinessDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/readiness/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.readiness, date: date, timeframe: timeframe))
     }
 
     func loadSleepDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> SleepDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/sleep/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.sleep, date: date, timeframe: timeframe))
     }
 
     func loadHRVDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> HRVDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/metrics/heart_rate_variability/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.heartRateVariability, date: date, timeframe: timeframe))
     }
 
     func loadRestingHeartRateDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> RestingHeartRateDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/metrics/resting_heart_rate/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.restingHeartRate, date: date, timeframe: timeframe))
     }
 
     func loadSkinTemperatureVariationDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> SkinTemperatureVariationDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/metrics/skin_temperature_variation/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.skinTemperatureVariation, date: date, timeframe: timeframe))
     }
 
     func loadOxygenSaturationDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> OxygenSaturationDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/metrics/oxygen_saturation/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.oxygenSaturation, date: date, timeframe: timeframe))
     }
 
     func loadRespiratoryRateDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> RespiratoryRateDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/metrics/respiratory_rate/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.respiratoryRate, date: date, timeframe: timeframe))
     }
 
     func loadVO2MaxDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> VO2MaxMetricDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/metrics/vo2_max/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.vo2Max, date: date, timeframe: timeframe))
     }
 
     func loadHeartRateDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> HeartRateDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/metrics/heart_rate/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.heartRate, date: date, timeframe: timeframe))
     }
 
     func loadStepsDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> StepsDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/metrics/steps/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.steps, date: date, timeframe: timeframe))
     }
 
     func loadCaloriesBurnedDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> CaloriesBurnedDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/metrics/total_calories/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.totalCalories, date: date, timeframe: timeframe))
     }
 
     func loadDistanceDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> DistanceDetail {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/metrics/distance/detail?date=\(dateString)&timeframe=\(timeframe.rawValue)")
+        try await fetch(Self.detailPath(.distance, date: date, timeframe: timeframe))
     }
 
     func loadWorkoutDetail(id: String) async throws -> WorkoutDetail {
         try await fetch("/workouts/\(id)")
     }
 
+    @MainActor
+    func cachedDetail<Detail: Decodable>(
+        _ resource: DetailResource,
+        date: Date,
+        timeframe: ScoreTimeframe
+    ) -> Detail? {
+        cached(Self.detailPath(resource, date: date, timeframe: timeframe))
+    }
+
+    @MainActor
+    func cachedWorkoutDetail(id: String) -> WorkoutDetail? {
+        cached("/workouts/\(id)")
+    }
+
+    @MainActor
+    func cachedDashboard(now: Date = Date(), calendar: Calendar = .current) -> DashboardDisplayBundle? {
+        guard let today: DashboardBundle = cached(Self.dashboardPath(for: now)) else { return nil }
+        if shouldUseYesterdayFallback(now: now, calendar: calendar, bundle: today) {
+            let yesterday = calendar.date(byAdding: .day, value: -1, to: now) ?? now
+            guard let bundle: DashboardBundle = cached(Self.dashboardPath(for: yesterday)) else { return nil }
+            return DashboardDisplayBundle(bundle: bundle, dateContext: .yesterday)
+        }
+        return DashboardDisplayBundle(bundle: today, dateContext: .today)
+    }
+
+    @MainActor
+    private func cached<Value: Decodable>(_ path: String) -> Value? {
+        guard let userID else { return nil }
+        return ResponseCache.shared.value(for: path, userID: userID)
+    }
+
+    private static func detailPath(_ resource: DetailResource, date: Date, timeframe: ScoreTimeframe) -> String {
+        "/\(resource.rawValue)/detail?date=\(apiDate.string(from: date))&timeframe=\(timeframe.rawValue)"
+    }
+
+    private static func dashboardPath(for date: Date) -> String {
+        "/dashboard/bundle?date=\(apiDate.string(from: date))"
+    }
+
     private func loadDashboard(for date: Date) async throws -> DashboardBundle {
-        let dateString = Self.apiDate.string(from: date)
-        return try await fetch("/dashboard/bundle?date=\(dateString)")
+        try await fetch(Self.dashboardPath(for: date))
     }
 
     private func shouldUseYesterdayFallback(
@@ -116,10 +141,33 @@ struct DashboardAPIClient {
     }
 
     private func fetch<T: Decodable>(_ path: String) async throws -> T {
-        try await request(path, method: "GET")
+        do {
+            let (value, data): (T, Data) = try await response(path, method: "GET")
+            await remember(data, decoded: value, for: path)
+            return value
+        } catch let error as HTTPResponseError where error.statusCode == 404 {
+            await forget(path)
+            throw error
+        }
+    }
+
+    @MainActor
+    private func forget(_ path: String) {
+        guard let userID else { return }
+        ResponseCache.shared.remove(path, userID: userID)
+    }
+
+    @MainActor
+    private func remember<Value: Decodable>(_ data: Data, decoded: Value, for path: String) {
+        guard let userID, authStore?.connectedSession?.user.id == userID else { return }
+        ResponseCache.shared.store(data, decoded: decoded, for: path, userID: userID)
     }
 
     private func request<T: Decodable>(_ path: String, method: String) async throws -> T {
+        try await response(path, method: method).0
+    }
+
+    private func response<T: Decodable>(_ path: String, method: String) async throws -> (T, Data) {
         guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
             throw URLError(.badURL)
         }
@@ -134,7 +182,7 @@ struct DashboardAPIClient {
             try validate(response: response)
             data = rawData
         }
-        return try JSONDecoder().decode(T.self, from: data)
+        return (try JSONDecoder().decode(T.self, from: data), data)
     }
 
     private func validate(response: URLResponse) throws {
@@ -150,6 +198,22 @@ struct DashboardAPIClient {
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter
     }()
+}
+
+enum DetailResource: String {
+    case strain
+    case readiness
+    case sleep
+    case heartRateVariability = "metrics/heart_rate_variability"
+    case restingHeartRate = "metrics/resting_heart_rate"
+    case skinTemperatureVariation = "metrics/skin_temperature_variation"
+    case oxygenSaturation = "metrics/oxygen_saturation"
+    case respiratoryRate = "metrics/respiratory_rate"
+    case vo2Max = "metrics/vo2_max"
+    case heartRate = "metrics/heart_rate"
+    case steps = "metrics/steps"
+    case totalCalories = "metrics/total_calories"
+    case distance = "metrics/distance"
 }
 
 struct DashboardDisplayBundle {
