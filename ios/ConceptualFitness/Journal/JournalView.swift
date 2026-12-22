@@ -21,7 +21,7 @@ struct JournalView: View {
     @State private var fireBehindToolbar = true
     @State private var fireBehindScrollEdge = true
     private var day: String { selectedDay ?? store.today }
-    private var dayIndex: JournalDayIndex { JournalDayIndex(store.snapshot, today: store.today) }
+    private var dayIndex: JournalDayIndex { store.dayIndex }
     private var isReady: Bool { store.snapshot.catalogue != nil && store.timezone != nil }
     private var toolbarIconStyle: AnyShapeStyle {
         fireBehindToolbar ? AnyShapeStyle(.white) : AnyShapeStyle(.tint)
@@ -93,7 +93,7 @@ struct JournalView: View {
     }
 
     private var streakHero: some View {
-        JournalStreakHero(summary: JournalStreakSummary(store.snapshot, today: store.today, onboardedAt: onboardedAt),
+        JournalStreakHero(summary: store.streakSummary(onboardedAt: onboardedAt),
                           settled: store.hasSettled) {
             checkIn = JournalCheckInSelection(day: $0)
         } calendar: {
@@ -203,7 +203,7 @@ struct JournalView: View {
     }
 
     @ViewBuilder private var rows: some View {
-        let sections = JournalDailyList.sections(store.snapshot, day: day)
+        let sections = store.sections(day: day)
         panel(sections.pinned)
         ForEach(sections.privatePinned) { section in
             sectionTitle(section.title)

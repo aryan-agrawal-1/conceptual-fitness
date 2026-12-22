@@ -20,6 +20,24 @@ enum JournalFirePalette {
     static let cinder = Color(red: 0.63, green: 0.60, blue: 0.57)
 }
 
+struct SceneTimeline<Content: View>: View {
+    let restingTime: Double
+    @ViewBuilder let content: (Double) -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isPresented = true
+    @State private var isBelowTopEdge = true
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || !isPresented || !isBelowTopEdge)) { timeline in
+            content(reduceMotion ? restingTime
+                : timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600))
+        }
+        .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 0 } action: { isBelowTopEdge = $0 }
+        .onAppear { isPresented = true }
+        .onDisappear { isPresented = false }
+    }
+}
+
 struct JournalFireBackground: View {
     var lean: Double = 0.25
     var reach: Double = 1
@@ -46,10 +64,8 @@ struct JournalFireBackground: View {
     ]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { timeline in
-            let time = reduceMotion ? Self.restingTime
-                : timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600)
-            Canvas { context, size in
+        SceneTimeline(restingTime: Self.restingTime) { time in
+            Canvas(rendersAsynchronously: true) { context, size in
                 for layer in Self.layers { draw(layer, time: time, in: &context, size: size) }
                 drawEmbers(time: time, in: &context, size: size)
             }
@@ -74,6 +90,7 @@ struct JournalFireBackground: View {
     private func draw(_ layer: Layer, time: Double, in context: inout GraphicsContext, size: CGSize) {
         let spacing = layer.spacing * max(1, size.height * reach / 225)
         let count = Int(size.width / spacing) + 2
+        var flames = Path()
         for index in 0..<count {
             let phase = Double(index) * 2.399 + layer.seed
             let center = Double(index) * spacing + sin(phase * 3.1) * spacing * 0.2
@@ -83,14 +100,13 @@ struct JournalFireBackground: View {
             let height = size.height * reach * layer.height * envelope(position) * flicker * variety
             let width = spacing * 1.7
             let sway = sin(time * layer.speed * 0.8 + phase) * width * 0.22
-            context.fill(Self.tongue(center: center, width: width, height: height, sway: sway, floor: size.height),
-                         with: .color(layer.color))
+            Self.addTongue(to: &flames, center: center, width: width, height: height, sway: sway, floor: size.height)
         }
+        context.fill(flames, with: .color(layer.color))
     }
 
-    static func tongue(center: Double, width: Double, height: Double, sway: Double, floor: Double) -> Path {
+    static func addTongue(to path: inout Path, center: Double, width: Double, height: Double, sway: Double, floor: Double) {
         let tip = CGPoint(x: center + sway, y: floor - height)
-        var path = Path()
         path.move(to: CGPoint(x: center - width / 2, y: floor))
         path.addCurve(to: tip,
                       control1: CGPoint(x: center - width * 0.62, y: floor - height * 0.42),
@@ -99,7 +115,6 @@ struct JournalFireBackground: View {
                       control1: CGPoint(x: center + width * 0.14 + sway * 0.4, y: floor - height * 0.6),
                       control2: CGPoint(x: center + width * 0.62, y: floor - height * 0.38))
         path.closeSubpath()
-        return path
     }
 
     private func envelope(_ position: Double) -> Double {
@@ -109,6 +124,8 @@ struct JournalFireBackground: View {
     }
 
     private func drawEmbers(time: Double, in context: inout GraphicsContext, size: CGSize) {
+        let gold = context.resolve(.color(JournalFirePalette.gold))
+        var embers = context
         for ember in 0..<10 {
             let seed = Double(ember) * 0.618
             let climb = (time * (0.2 + 0.06 * sin(seed * 9)) + seed).truncatingRemainder(dividingBy: 1)
@@ -118,33 +135,94 @@ struct JournalFireBackground: View {
             let center = CGPoint(x: size.width * (start * (1 - lean) + (1 - start * (1 - lean)) * across) + sin(time * 1.6 + seed * 6) * 6,
                                  y: size.height * (1 - climb * reach))
             let dot = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-            context.fill(Path(ellipseIn: dot), with: .color(JournalFirePalette.gold.opacity((1 - climb) * 0.95)))
+            embers.opacity = context.opacity * (1 - climb) * 0.95
+            embers.fill(Path(ellipseIn: dot), with: gold)
         }
     }
 }
 
 struct JournalKindling: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     private struct Plank {
-        let outer: CGPoint
-        let inner: CGPoint
-        let width: Double
-        let depth: Double
-        let char: Double
+        let faces: [(path: Path, shading: GraphicsContext.Shading)]
+        let grain: Path
+        let edge: Path
 
         init(_ outerX: Double, _ outerY: Double, _ innerX: Double, _ innerY: Double,
              width: Double, depth: Double, char: Double) {
-            outer = CGPoint(x: outerX, y: outerY)
-            inner = CGPoint(x: innerX, y: innerY)
-            self.width = width
-            self.depth = depth
-            self.char = char
+            let outer = CGPoint(x: outerX, y: outerY)
+            let inner = CGPoint(x: innerX, y: innerY)
+            let run = CGPoint(x: inner.x - outer.x, y: inner.y - outer.y)
+            let length = max(hypot(run.x, run.y), 1)
+            let flip = run.x >= 0 ? 1.0 : -1.0
+            let across = CGPoint(x: run.y / length * flip * width / 2, y: -run.x / length * flip * width / 2)
+            func shifted(_ point: CGPoint, by side: Double, drop: Double = 0) -> CGPoint {
+                CGPoint(x: point.x + across.x * side, y: point.y + across.y * side + drop)
+            }
+            func outline(_ points: [CGPoint]) -> Path {
+                var path = Path()
+                path.addLines(points)
+                path.closeSubpath()
+                return path
+            }
+            func charring(_ color: Color, blend: Double) -> GraphicsContext.Shading {
+                .linearGradient(Gradient(stops: [.init(color: color, location: 0),
+                                                 .init(color: color, location: 1 - char - blend),
+                                                 .init(color: JournalFirePalette.char, location: 1 - char),
+                                                 .init(color: JournalFirePalette.char, location: 1)]),
+                                startPoint: outer, endPoint: inner)
+            }
+
+            let end = outline([shifted(outer, by: 1), shifted(outer, by: -1), shifted(outer, by: -1, drop: depth), shifted(outer, by: 1, drop: depth)])
+            let side = outline([shifted(outer, by: -1), shifted(inner, by: -1), shifted(inner, by: -1, drop: depth), shifted(outer, by: -1, drop: depth)])
+            let top = outline([shifted(outer, by: 1), shifted(inner, by: 1), shifted(inner, by: -1), shifted(outer, by: -1)])
+            let seed = abs(outer.x + inner.y)
+            faces = [(end, .color(JournalFirePalette.endGrain)),
+                     (side, charring(JournalFirePalette.woodSide, blend: 0.15)),
+                     (top, charring(JournalFirePalette.wood, blend: 0.18)),
+                     (top, .color(JournalFirePalette.char.opacity(abs(sin(seed)) * 0.25)))]
+
+            var grain = Path()
+            for streak in 0..<2 {
+                let phase = seed + Double(streak) * 2.399
+                let side = sin(phase * 1.7) * 0.7
+                let from = 0.04 + abs(sin(phase)) * 0.3
+                let to = from + 0.2 + abs(cos(phase * 1.3)) * (0.56 - char)
+                grain.move(to: shifted(CGPoint(x: outer.x + run.x * from, y: outer.y + run.y * from), by: side))
+                grain.addLine(to: shifted(CGPoint(x: outer.x + run.x * to, y: outer.y + run.y * to), by: side))
+            }
+            self.grain = grain
+            var edge = Path()
+            edge.move(to: shifted(inner, by: 1))
+            edge.addLine(to: shifted(inner, by: -1, drop: depth))
+            self.edge = edge
+        }
+    }
+
+    private struct AshChip {
+        let path: Path
+        let color: Color?
+
+        init(_ piece: Int) {
+            let seed = Double(piece) * 0.618
+            let across = (seed * 3.7).truncatingRemainder(dividingBy: 1) - 0.5
+            let row = (seed * 7.3).truncatingRemainder(dividingBy: 1)
+            let size = 2.5 + (seed * 5.1).truncatingRemainder(dividingBy: 3)
+            let center = CGPoint(x: across * 120, y: 2 + row * 12)
+            var chip = Path()
+            chip.move(to: CGPoint(x: center.x - size, y: center.y))
+            chip.addLine(to: CGPoint(x: center.x - size * 0.2, y: center.y - size * 0.7))
+            chip.addLine(to: CGPoint(x: center.x + size, y: center.y - size * 0.2))
+            chip.addLine(to: CGPoint(x: center.x + size * 0.4, y: center.y + size * 0.6))
+            chip.closeSubpath()
+            path = chip
+            let lit = abs(across) < 0.3 && piece % 2 == 0
+            color = lit ? nil : piece % 3 == 0 ? JournalFirePalette.char : JournalFirePalette.cinder
         }
     }
 
     static let spill: CGFloat = 60
     private static let restingTime = 41.7
+    private static let ash = (0..<18).map(AshChip.init)
     private static let backPlanks = [
         Plank(-66, -46, 26, -56, width: 9, depth: 5, char: 0.3),
         Plank(78, -30, -14, -48, width: 10, depth: 6, char: 0.35),
@@ -159,17 +237,19 @@ struct JournalKindling: View {
     ]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { timeline in
-            let time = reduceMotion ? Self.restingTime
-                : timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600)
-            Canvas { context, size in
+        SceneTimeline(restingTime: Self.restingTime) { time in
+            Canvas(rendersAsynchronously: true) { context, size in
                 let heat = 0.82 + 0.12 * sin(time * 1.7) + 0.06 * sin(time * 4.3)
                 let hearth = CGPoint(x: size.width / 2, y: size.height - Self.spill - 8)
                 drawGlow(heat: heat, hearth: hearth, in: &context)
-                drawAsh(heat: heat, hearth: hearth, in: &context)
-                for plank in Self.backPlanks { draw(plank, heat: heat, hearth: hearth, in: context) }
+                var pile = context
+                pile.translateBy(x: hearth.x, y: hearth.y)
+                for chip in Self.ash {
+                    pile.fill(chip.path, with: .color(chip.color ?? JournalFirePalette.orange.opacity(heat)))
+                }
+                for plank in Self.backPlanks { draw(plank, heat: heat, in: pile) }
                 drawHeart(time: time, heat: heat, hearth: hearth, in: &context)
-                for plank in Self.frontPlanks { draw(plank, heat: heat, hearth: hearth, in: context) }
+                for plank in Self.frontPlanks { draw(plank, heat: heat, in: pile) }
                 drawSparks(time: time, hearth: hearth, in: &context, size: size)
             }
         }
@@ -187,25 +267,6 @@ struct JournalKindling: View {
                     center: .zero, startRadius: 0, endRadius: radius))
     }
 
-    private func drawAsh(heat: Double, hearth: CGPoint, in context: inout GraphicsContext) {
-        for piece in 0..<18 {
-            let seed = Double(piece) * 0.618
-            let across = (seed * 3.7).truncatingRemainder(dividingBy: 1) - 0.5
-            let row = (seed * 7.3).truncatingRemainder(dividingBy: 1)
-            let size = 2.5 + (seed * 5.1).truncatingRemainder(dividingBy: 3)
-            let center = CGPoint(x: hearth.x + across * 120, y: hearth.y + 2 + row * 12)
-            var chip = Path()
-            chip.move(to: CGPoint(x: center.x - size, y: center.y))
-            chip.addLine(to: CGPoint(x: center.x - size * 0.2, y: center.y - size * 0.7))
-            chip.addLine(to: CGPoint(x: center.x + size, y: center.y - size * 0.2))
-            chip.addLine(to: CGPoint(x: center.x + size * 0.4, y: center.y + size * 0.6))
-            chip.closeSubpath()
-            let lit = abs(across) < 0.3 && piece % 2 == 0
-            context.fill(chip, with: .color(lit ? JournalFirePalette.orange.opacity(heat)
-                                            : piece % 3 == 0 ? JournalFirePalette.char : JournalFirePalette.cinder))
-        }
-    }
-
     private func drawHeart(time: Double, heat: Double, hearth: CGPoint, in context: inout GraphicsContext) {
         let core = CGPoint(x: hearth.x - 2, y: hearth.y - 16)
         let radius = 46.0
@@ -218,64 +279,19 @@ struct JournalKindling: View {
             let phase = Double(lick) * 2.399
             let x = core.x + (Double(lick) - 2) * 15
             let height = (20 + 12 * abs(sin(phase * 1.3))) * (0.8 + 0.2 * sin(time * 3.4 + phase))
-            let flame = JournalFireBackground.tongue(center: x, width: 9, height: height,
-                                                     sway: sin(time * 2.4 + phase) * 2.5, floor: core.y + 8)
+            var flame = Path()
+            JournalFireBackground.addTongue(to: &flame, center: x, width: 9, height: height,
+                                            sway: sin(time * 2.4 + phase) * 2.5, floor: core.y + 8)
             context.fill(flame, with: .color(lick % 2 == 0 ? JournalFirePalette.orange : JournalFirePalette.amber))
         }
     }
 
-    private func draw(_ plank: Plank, heat: Double, hearth: CGPoint, in context: GraphicsContext) {
-        let outer = CGPoint(x: hearth.x + plank.outer.x, y: hearth.y + plank.outer.y)
-        let inner = CGPoint(x: hearth.x + plank.inner.x, y: hearth.y + plank.inner.y)
-        let run = CGPoint(x: inner.x - outer.x, y: inner.y - outer.y)
-        let length = max(hypot(run.x, run.y), 1)
-        let flip = run.x >= 0 ? 1.0 : -1.0
-        let across = CGPoint(x: run.y / length * flip * plank.width / 2, y: -run.x / length * flip * plank.width / 2)
-        func shifted(_ point: CGPoint, by side: Double, drop: Double = 0) -> CGPoint {
-            CGPoint(x: point.x + across.x * side, y: point.y + across.y * side + drop)
-        }
-        let along = { (share: Double) -> Gradient.Stop in
-            Gradient.Stop(color: JournalFirePalette.char, location: share)
-        }
-
-        canvasFill(context, [shifted(outer, by: 1), shifted(outer, by: -1), shifted(outer, by: -1, drop: plank.depth), shifted(outer, by: 1, drop: plank.depth)],
-                   .color(JournalFirePalette.endGrain))
-        canvasFill(context, [shifted(outer, by: -1), shifted(inner, by: -1), shifted(inner, by: -1, drop: plank.depth), shifted(outer, by: -1, drop: plank.depth)],
-                   .linearGradient(Gradient(stops: [.init(color: JournalFirePalette.woodSide, location: 0),
-                                                    .init(color: JournalFirePalette.woodSide, location: 1 - plank.char - 0.15),
-                                                    along(1 - plank.char), along(1)]),
-                                   startPoint: outer, endPoint: inner))
-        canvasFill(context, [shifted(outer, by: 1), shifted(inner, by: 1), shifted(inner, by: -1), shifted(outer, by: -1)],
-                   .linearGradient(Gradient(stops: [.init(color: JournalFirePalette.wood, location: 0),
-                                                    .init(color: JournalFirePalette.wood, location: 1 - plank.char - 0.18),
-                                                    along(1 - plank.char), along(1)]),
-                                   startPoint: outer, endPoint: inner))
-        let seed = abs(plank.outer.x + plank.inner.y)
-        canvasFill(context, [shifted(outer, by: 1), shifted(inner, by: 1), shifted(inner, by: -1), shifted(outer, by: -1)],
-                   .color(JournalFirePalette.char.opacity(abs(sin(seed)) * 0.25)))
-        for streak in 0..<2 {
-            let phase = seed + Double(streak) * 2.399
-            let side = sin(phase * 1.7) * 0.7
-            let from = 0.04 + abs(sin(phase)) * 0.3
-            let to = from + 0.2 + abs(cos(phase * 1.3)) * (0.56 - plank.char)
-            var grain = Path()
-            grain.move(to: shifted(CGPoint(x: outer.x + run.x * from, y: outer.y + run.y * from), by: side))
-            grain.addLine(to: shifted(CGPoint(x: outer.x + run.x * to, y: outer.y + run.y * to), by: side))
-            context.stroke(grain, with: .color(JournalFirePalette.woodSide.opacity(0.55)), lineWidth: 0.8)
-        }
+    private func draw(_ plank: Plank, heat: Double, in context: GraphicsContext) {
+        for face in plank.faces { context.fill(face.path, with: face.shading) }
+        context.stroke(plank.grain, with: .color(JournalFirePalette.woodSide.opacity(0.55)), lineWidth: 0.8)
         var ember = context
         ember.addFilter(.blur(radius: 1.5))
-        var edge = Path()
-        edge.move(to: shifted(inner, by: 1))
-        edge.addLine(to: shifted(inner, by: -1, drop: plank.depth))
-        ember.stroke(edge, with: .color(JournalFirePalette.orange.opacity(heat)), lineWidth: 2.5)
-    }
-
-    private func canvasFill(_ context: GraphicsContext, _ points: [CGPoint], _ shading: GraphicsContext.Shading) {
-        var path = Path()
-        path.addLines(points)
-        path.closeSubpath()
-        context.fill(path, with: shading)
+        ember.stroke(plank.edge, with: .color(JournalFirePalette.orange.opacity(heat)), lineWidth: 2.5)
     }
 
     private func drawSparks(time: Double, hearth: CGPoint, in context: inout GraphicsContext, size: CGSize) {

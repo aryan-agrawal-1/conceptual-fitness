@@ -965,6 +965,102 @@ final class JournalCodingTests: XCTestCase {
         XCTAssertEqual(JournalCoding.day(instant, timezone: "Europe/London"), "2026-10-25")
     }
 
+    private func reference(_ format: String, _ zone: TimeZone?) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = zone
+        formatter.dateFormat = format
+        return formatter
+    }
+
+    func testDaysMatchTheSystemFormatterAroundMidnightAndClockChanges() throws {
+        for name in ["Europe/London", "America/New_York", "America/St_Johns", "Australia/Lord_Howe", "Asia/Kathmandu",
+                     "Pacific/Kiritimati", "Pacific/Apia", "Africa/Casablanca", "UTC"] {
+            let zone = try XCTUnwrap(TimeZone(identifier: name))
+            let expected = reference("yyyy-MM-dd", zone)
+            var moment = Date(timeIntervalSince1970: 1_700_000_000)
+            for _ in 0..<6 {
+                moment = zone.nextDaylightSavingTimeTransition(after: moment) ?? moment.addingTimeInterval(97 * 86400)
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = zone
+                for base in [moment, calendar.startOfDay(for: moment)] {
+                    for offset in [-86400, -3600, -0.6, -0.0006, -0.0004, 0, 0.4, 3600, 86400] {
+                        let date = base.addingTimeInterval(offset)
+                        XCTAssertEqual(JournalCoding.day(date, timezone: name), expected.string(from: date), "\(name) \(date)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testDayArithmeticMatchesTheSystemFormatter() {
+        let expected = reference("yyyy-MM-dd", .gmt)
+        for number in stride(from: 10_000, to: 40_000, by: 13) {
+            let date = Date(timeIntervalSince1970: Double(number) * 86400)
+            let day = expected.string(from: date)
+            XCTAssertEqual(JournalDay.date(day), date)
+            XCTAssertEqual(JournalDay.next(day), expected.string(from: date.addingTimeInterval(86400)))
+            XCTAssertEqual(JournalDay.previous(day), expected.string(from: date.addingTimeInterval(-86400)))
+        }
+    }
+
+    func testUnusualDaysAndTimestampsKeepTheSystemResult() {
+        let days = reference("yyyy-MM-dd", .gmt)
+        for day in ["", "nonsense", "2026-13-01", "2026-02-30", "2026-1-2", "2026/01/02", " 2026-01-02", "1500-01-01"] {
+            XCTAssertEqual(JournalDay.date(day), days.date(from: day) ?? .distantPast, day)
+        }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let whole = ISO8601DateFormatter()
+        for stamp in ["", "2026-11-02", "2026-11-02T08:00:00", "2026-11-02T08:00:00Z", "2026-11-02T08:00:00.1Z",
+                      "2026-11-02T08:00:00.123999Z", "2026-11-02T08:00:00.123456+00:00", "2026-11-02T08:00:00+05:30",
+                      "2026-11-02T24:00:00Z", "2026-11-02T08:00:60Z", "2026-02-30T08:00:00Z", "2026-11-02T08:00:00.Z"] {
+            XCTAssertEqual(JournalCoding.instant(stamp),
+                           fractional.date(from: stamp) ?? whole.date(from: stamp) ?? .distantPast, stamp)
+        }
+    }
+
+    func testEditsWithinTheSameMillisecondFallBackToTheMutationId() {
+        XCTAssertTrue(JournalCoding.newer("2026-11-02T08:00:00.123900Z", "b", than: "2026-11-02T08:00:00.123Z", "a"))
+        XCTAssertFalse(JournalCoding.newer("2026-11-02T08:00:00.123900Z", "a", than: "2026-11-02T08:00:00.123Z", "b"))
+        XCTAssertTrue(JournalCoding.newer("2026-11-02T08:00:00.124Z", "a", than: "2026-11-02T08:00:00.123999Z", "b"))
+    }
+
+    private func object(_ data: Data) throws -> NSDictionary {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+    }
+
+    func testTheJournalFileMatchesTheStandardCoding() throws {
+        var value = snapshot(settings: [setting("opt_in:substances")], goals: ["Better \"sleep\", } more"])
+        let answers: [JournalAnswerData] = [
+            .init(type: "boolean", value: .boolean(false)), .init(type: "rating", value: .number(4)),
+            .init(type: "quantity", value: .number(0.1), unit: "mg"), .init(type: "quantity", value: .number(1e-7), unit: "g"),
+            .init(type: "text", value: .text("Line\none\t\"two\" \\ / \u{7} é 👩‍👧")), .init(type: "text", value: .text("")),
+        ]
+        value.entries = answers.enumerated().map { entry("item_\($0)", day: "2026-11-02", answer: $1) }
+        value.entries[0].response?.details = ["last_use": .init(type: "time", value: .text("14:30"))]
+        value.entries[1].response?.observedAt = "2026-11-02T07:00:00Z"
+        value.entries[2].pending = true
+        value.entries += [entry("gone", day: "2026-11-01", deleted: true),
+                          entry("skipped", day: "2026-11-01", answer: nil, missing: "skipped")]
+        value.completions = [completion("2026-11-01"), completion("2026-11-02", completed: false, pending: true)]
+
+        let standard = try JournalCoding.encoder().encode(value)
+        let file = try JournalFile.encode(value)
+        XCTAssertEqual(try object(file), try object(standard))
+        for data in [standard, file] {
+            XCTAssertEqual(try object(JournalCoding.encoder().encode(JournalFile.decode(data))), try object(standard))
+        }
+        XCTAssertThrowsError(try JournalFile.decode(file.dropLast()))
+        XCTAssertThrowsError(try JournalFile.decode(file + Data("}".utf8)))
+    }
+
+    func testAnUnstorableNumberIsStillAnError() {
+        let value = snapshot(entries: [entry("mood", day: "2026-11-02", answer: .init(type: "rating", value: .number(.nan)))])
+        XCTAssertThrowsError(try JournalFile.encode(value))
+    }
+
     func testSnakeCaseDetailKeysSurviveARoundTrip() throws {
         var value = response("caffeine", day: "2026-11-02", answer: .init(type: "boolean", value: .boolean(true)))
         value.details = ["last_use": .init(type: "time", value: .text("14:30"))]
@@ -1428,6 +1524,56 @@ final class JournalStoreTests: XCTestCase {
         try JournalCoding.encoder().encode(saved).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         XCTAssertEqual(try JournalStore.pendingExport(userID: userID).completions.map(\.journalDate), ["2026-11-02"])
+    }
+
+    func testAFailedWriteIsReportedAndKeepsTheLastSavedAnswers() async throws {
+        let store = makeStore()
+        await store.synchronize()
+        XCTAssertTrue(store.save(answer(value: true)))
+        try FileManager.default.removeItem(at: directory)
+        try Data().write(to: directory)
+        XCTAssertFalse(store.save(answer(value: false)))
+        XCTAssertTrue(store.message?.contains("Couldn’t save") == true)
+        XCTAssertEqual(store.entry("worked_late", day: "2026-11-02")?.response?.answer?.value, .boolean(true))
+    }
+
+    func testDerivedValuesFollowEverySave() async {
+        let store = makeStore()
+        await store.synchronize()
+        let day = store.today
+        XCTAssertEqual(store.dayIndex.answerCount(day), 0)
+        XCTAssertEqual(store.streakSummary(onboardedAt: nil).count, 0)
+        XCTAssertTrue(store.sections(day: day).pinned.contains { $0.id == "stress" })
+        answerFive(store, day: day)
+        XCTAssertEqual(store.dayIndex.answerCount(day), 5)
+        XCTAssertTrue(store.complete(day: day))
+        XCTAssertEqual(store.streakSummary(onboardedAt: nil), JournalStreakSummary(store.snapshot, today: day))
+        XCTAssertEqual(store.streakSummary(onboardedAt: nil).count, 1)
+        XCTAssertEqual(store.streakSummary(onboardedAt: Date()), JournalStreakSummary(store.snapshot, today: day, onboardedAt: Date()))
+        store.set("pin:stress", value: false)
+        XCTAssertFalse(store.sections(day: day).pinned.contains { $0.id == "stress" })
+        XCTAssertNotNil(store.entry("mood", day: day))
+        XCTAssertTrue(store.delete("mood", day: day))
+        XCTAssertNil(store.entry("mood", day: day))
+    }
+
+    func testAnswersSavedWhileAPageIsMergedAreKept() async throws {
+        let store = makeStore()
+        await store.synchronize()
+        server.pageChanges = try (0..<400).map {
+            try remoteChange("item_\($0)", value: true, stamp: "2026-11-01T00:00:00.000Z", mutation: "m\($0)", revision: $0)
+        }
+        server.pageCursor = 400
+        let sync = Task { await store.synchronize() }
+        for round in 0..<40 {
+            XCTAssertTrue(store.save(answer(value: round % 2 == 0)))
+            await Task.yield()
+        }
+        await sync.value
+        await store.synchronize()
+        XCTAssertEqual(store.snapshot.entries.count, 401)
+        XCTAssertEqual(store.entry("worked_late", day: "2026-11-02")?.response?.answer?.value, .boolean(false))
+        XCTAssertEqual(makeStore().snapshot.entries.count, 401)
     }
 
     func testCorruptFileIsPreservedAndBlocksWrites() async throws {

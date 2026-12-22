@@ -196,4 +196,34 @@ final class ExperimentTests: XCTestCase {
         XCTAssertTrue(pinned.privatePinned.isEmpty)
         XCTAssertTrue(pinned.topUp.isEmpty)
     }
+
+    func testTheLastExperimentIsShownWhileRefreshingAndAfterAFailure() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = ResponseCache(directory: directory)
+        let started = experiment()
+        let stopped = experiment(status: "stopped")
+        let first = ExperimentStore(authStore: AuthStore(), cache: cache, currentUserID: { "user" }) { request in
+            request.url?.path.hasSuffix("stop") == true ? stopped : started
+        }
+        await first.load()
+        XCTAssertEqual(first.experiment?.isActive, true)
+        await first.stop()
+
+        var shownDuringRefresh: String?
+        var store: ExperimentStore!
+        store = ExperimentStore(authStore: AuthStore(), cache: cache, currentUserID: { "user" }) { _ in
+            shownDuringRefresh = store.experiment?.status
+            throw URLError(.notConnectedToInternet)
+        }
+        await store.load()
+        XCTAssertEqual(shownDuringRefresh, "stopped")
+        XCTAssertEqual(store.phase, .loaded)
+
+        let other = ExperimentStore(authStore: AuthStore(), cache: cache, currentUserID: { "other" }) { _ in
+            throw URLError(.notConnectedToInternet)
+        }
+        await other.load()
+        XCTAssertNil(other.experiment)
+    }
 }

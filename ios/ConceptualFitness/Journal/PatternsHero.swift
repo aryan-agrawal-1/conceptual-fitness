@@ -131,18 +131,39 @@ struct PatternGroupPicker: View {
 
 struct PatternsSkyArt: View {
     let group: PatternGroup
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Star {
+        let x, y, radius, speed, phase, brightness: Double
+    }
+
+    private struct Glint {
+        let x, rise, speed, phase: Double
+    }
+
+    private struct Mote {
+        let x, speed, start, radius: Double
+    }
 
     static let headroom: CGFloat = 120
+    private static let stars = (0..<80).map { index in
+        Star(x: noise(index, 1), y: noise(index, 2) * 0.9, radius: 0.5 + noise(index, 3) * 1.3,
+             speed: 0.6 + noise(index, 4) * 1.6, phase: noise(index, 5) * 6.28, brightness: 0.7 * noise(index, 6))
+    }
+    private static let glints = (0..<14).map { index in
+        Glint(x: noise(index, 11), rise: 80 + noise(index, 14) * 50, speed: 0.8 + noise(index, 12),
+              phase: noise(index, 13) * 6.28)
+    }
+    private static let motes = (0..<18).map { index in
+        Mote(x: noise(index, 9), speed: 4 + noise(index, 7) * 6, start: noise(index, 8), radius: 1 + noise(index, 10) * 1.5)
+    }
 
     private func anchor(_ size: CGSize) -> CGPoint {
         CGPoint(x: size.width - 64, y: Self.headroom - 34)
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { timeline in
-            let time = reduceMotion ? 12.5 : timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600)
-            Canvas { context, size in
+        SceneTimeline(restingTime: 12.5) { time in
+            Canvas(rendersAsynchronously: true) { context, size in
                 switch group {
                 case .sleep: drawNight(time: time, in: &context, size: size)
                 case .recovery: drawSea(time: time, in: &context, size: size)
@@ -154,7 +175,7 @@ struct PatternsSkyArt: View {
         .transition(.opacity)
     }
 
-    private func noise(_ index: Int, _ salt: Double) -> Double {
+    private static func noise(_ index: Int, _ salt: Double) -> Double {
         let value = sin(Double(index) * 12.9898 + salt * 78.233) * 43758.5453
         return value - value.rounded(.down)
     }
@@ -171,11 +192,10 @@ struct PatternsSkyArt: View {
     }
 
     private func drawNight(time: Double, in context: inout GraphicsContext, size: CGSize) {
-        for index in 0..<80 {
-            let center = CGPoint(x: noise(index, 1) * size.width, y: noise(index, 2) * size.height * 0.9)
-            let twinkle = 0.5 + 0.5 * sin(time * (0.6 + noise(index, 4) * 1.6) + noise(index, 5) * 6.28)
-            let radius = 0.5 + noise(index, 3) * 1.3
-            context.fill(dot(center, radius), with: .color(.white.opacity(0.2 + 0.7 * twinkle * noise(index, 6))))
+        for star in Self.stars {
+            let center = CGPoint(x: star.x * size.width, y: star.y * size.height)
+            let twinkle = 0.5 + 0.5 * sin(time * star.speed + star.phase)
+            context.fill(dot(center, star.radius), with: .color(.white.opacity(0.2 + twinkle * star.brightness)))
         }
         let moon = anchor(size)
         glow(moon, radius: 90, color: Color(red: 0.75, green: 0.8, blue: 1), strength: 0.28, in: &context)
@@ -208,21 +228,19 @@ struct PatternsSkyArt: View {
             path.closeSubpath()
             context.fill(path, with: .color(foam.opacity(layer.opacity)))
         }
-        for index in 0..<14 {
-            let x = noise(index, 11) * Double(size.width)
-            let shimmer = 0.5 + 0.5 * sin(time * (0.8 + noise(index, 12)) + noise(index, 13) * 6.28)
-            let center = CGPoint(x: x, y: size.height - 80 - noise(index, 14) * 50)
+        for glint in Self.glints {
+            let shimmer = 0.5 + 0.5 * sin(time * glint.speed + glint.phase)
+            let center = CGPoint(x: glint.x * size.width, y: size.height - glint.rise)
             context.fill(dot(center, 1.2), with: .color(.white.opacity(0.35 * shimmer)))
         }
     }
 
     private func drawSunrise(time: Double, in context: inout GraphicsContext, size: CGSize) {
         let gold = Color(red: 1, green: 0.85, blue: 0.55)
-        for index in 0..<18 {
-            let drift = (time * (4 + noise(index, 7) * 6) + noise(index, 8) * Double(size.height))
-                .truncatingRemainder(dividingBy: Double(size.height))
-            let center = CGPoint(x: noise(index, 9) * size.width, y: size.height - drift)
-            context.fill(dot(center, 1 + noise(index, 10) * 1.5), with: .color(gold.opacity(0.35)))
+        let shading = context.resolve(.color(gold.opacity(0.35)))
+        for mote in Self.motes {
+            let drift = (time * mote.speed + mote.start * size.height).truncatingRemainder(dividingBy: size.height)
+            context.fill(dot(CGPoint(x: mote.x * size.width, y: size.height - drift), mote.radius), with: shading)
         }
     }
 }

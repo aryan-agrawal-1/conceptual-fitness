@@ -366,13 +366,13 @@ struct JournalTimeField: View {
     let label: String
     @Binding var text: String
 
-    private static func formatter() -> DateFormatter {
+    private static let formatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = .gmt
         formatter.dateFormat = "HH:mm"
         return formatter
-    }
+    }()
 
     var body: some View {
         if text.isEmpty {
@@ -385,8 +385,8 @@ struct JournalTimeField: View {
             }
         } else {
             DatePicker(selection: Binding(
-                get: { Self.formatter().date(from: text) ?? Date(timeIntervalSince1970: 12 * 3600) },
-                set: { text = Self.formatter().string(from: $0) }
+                get: { Self.formatter.date(from: text) ?? Date(timeIntervalSince1970: 12 * 3600) },
+                set: { text = Self.formatter.string(from: $0) }
             ), displayedComponents: .hourAndMinute) {
                 Text(label).font(.footnote).foregroundStyle(.primary.opacity(0.65))
             }

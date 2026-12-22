@@ -32,9 +32,21 @@ enum PatternState: String, Decodable, CaseIterable {
 struct PatternsResponse: Decodable, Equatable {
     let status: String
     let run: PatternRun?
-    let stories: [PatternStory]
-    let newFindings: Int
+    var stories: [PatternStory]
+    var newFindings: Int
     var generalNote: String? = nil
+
+    var withNothingNew: PatternsResponse {
+        var copy = self
+        copy.newFindings = 0
+        for story in copy.stories.indices {
+            copy.stories[story].unseen = false
+            for finding in copy.stories[story].findings.indices {
+                copy.stories[story].findings[finding].unseen = false
+            }
+        }
+        return copy
+    }
 }
 
 struct PatternRun: Decodable, Equatable {
@@ -58,8 +70,8 @@ struct PatternStory: Decodable, Equatable, Identifiable {
     let state: PatternState
     let stateLabel: String
     let headline: String
-    let findings: [PatternFinding]
-    let unseen: Bool
+    var findings: [PatternFinding]
+    var unseen: Bool
     let neverLogged: Bool
     var safetyNote: String? = nil
 }
@@ -82,7 +94,7 @@ struct PatternFinding: Decodable, Equatable, Identifiable {
     let window: PatternWindow
     let adjustments: [String]
     let limitations: [String]
-    let unseen: Bool
+    var unseen: Bool
     let neverLogged: Bool
     let testable: Bool?
 
@@ -263,12 +275,7 @@ struct PatternSections: Equatable {
 
 enum PatternDates {
     static func display(_ iso: String) -> String {
-        let parser = DateFormatter()
-        parser.calendar = Calendar(identifier: .gregorian)
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.timeZone = .gmt
-        parser.dateFormat = "yyyy-MM-dd"
-        guard let date = parser.date(from: String(iso.prefix(10))) else { return iso }
+        guard let date = JournalDay.parser.date(from: String(iso.prefix(10))) else { return iso }
         var style = Date.FormatStyle(date: .abbreviated, time: .omitted)
         style.timeZone = .gmt
         return date.formatted(style)
@@ -276,11 +283,7 @@ enum PatternDates {
 
     static func updated(_ iso: String?, today: Date = .now) -> String {
         guard let iso else { return "Not updated yet" }
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .gmt
-        formatter.dateFormat = "yyyy-MM-dd"
+        let formatter = JournalDay.parser
         let day = String(iso.prefix(10))
         if day == formatter.string(from: today) { return "Updated today" }
         if let yesterday = Calendar(identifier: .gregorian).date(byAdding: .day, value: -1, to: today),

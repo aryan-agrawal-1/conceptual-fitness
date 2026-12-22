@@ -129,10 +129,9 @@ extension PatternStory {
 }
 
 enum ExperimentPin {
-    static func behaviour(_ experiment: Experiment?, snapshot: JournalSnapshot,
+    static func behaviour(_ experiment: Experiment?, sections: JournalDailySections,
                           day: String) -> (plan: ExperimentDay, behaviour: JournalBehaviourData)? {
         guard let experiment, let plan = experiment.plan(on: day) else { return nil }
-        let sections = JournalDailyList.sections(snapshot, day: day)
         let available = sections.pinned + sections.privatePinned.flatMap(\.behaviours) + sections.others
         guard let behaviour = available.first(where: { $0.id == experiment.inputId }) else { return nil }
         return (plan, behaviour)

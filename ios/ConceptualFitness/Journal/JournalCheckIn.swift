@@ -7,22 +7,18 @@ enum JournalDayStatus: Equatable {
 struct JournalDayIndex {
     let today: String
     private let answers: [String: Int]
-    private let touched: Set<String>
     private let completions: Set<String>
     private let firstUse: String?
 
     init(_ snapshot: JournalSnapshot, today: String) {
         self.today = today
         var answers: [String: Int] = [:]
-        var touched = Set<String>()
         for entry in snapshot.entries where !entry.deleted {
-            touched.insert(entry.journalDate)
-            if entry.response?.answer != nil { answers[entry.journalDate, default: 0] += 1 }
+            answers[entry.journalDate, default: 0] += entry.response?.answer == nil ? 0 : 1
         }
         self.answers = answers
-        self.touched = touched
         completions = Set(snapshot.completions.filter(\.completed).map(\.journalDate))
-        firstUse = touched.min()
+        firstUse = answers.keys.min()
     }
 
     func answerCount(_ day: String) -> Int { answers[day] ?? 0 }
@@ -34,7 +30,7 @@ struct JournalDayIndex {
     func status(_ day: String) -> JournalDayStatus {
         if day > today { return .upcoming }
         if isCompleted(day) { return .completed }
-        if touched.contains(day) { return .incomplete }
+        if answers[day] != nil { return .incomplete }
         if day == today { return .notStarted }
         if let firstUse, day >= firstUse { return .missing }
         return .notStarted
@@ -61,7 +57,10 @@ enum JournalCheckIn {
     static let promptFloorHour = 4
 
     static func screen(_ snapshot: JournalSnapshot, day: String) -> JournalCheckInScreen {
-        let sections = JournalDailyList.sections(snapshot, day: day)
+        screen(JournalDailyList.sections(snapshot, day: day))
+    }
+
+    static func screen(_ sections: JournalDailySections) -> JournalCheckInScreen {
         let pinnedCount = sections.pinned.count + sections.privatePinned.reduce(0) { $0 + $1.behaviours.count }
         let missing = max(0, JournalDailyList.dailyTarget - pinnedCount)
         return JournalCheckInScreen(pinned: sections.pinned, privatePinned: sections.privatePinned,

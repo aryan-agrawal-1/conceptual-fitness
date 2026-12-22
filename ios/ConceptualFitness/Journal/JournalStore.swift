@@ -4,7 +4,19 @@ import SwiftUI
 
 @MainActor
 final class JournalStore: ObservableObject {
-    @Published private(set) var snapshot = JournalSnapshot()
+    private struct Derived {
+        var index: JournalDayIndex?
+        var streak: (today: String, onboardedAt: Date?, summary: JournalStreakSummary)?
+        var sections: [String: JournalDailySections] = [:]
+        var answers: [String: [String: JournalEntryData]] = [:]
+    }
+
+    @Published private(set) var snapshot = JournalSnapshot() {
+        didSet {
+            derived = Derived()
+            snapshotRevision += 1
+        }
+    }
     @Published private(set) var isSyncing = false
     @Published private(set) var hasSettled = false
     @Published private(set) var message: String?
@@ -16,6 +28,8 @@ final class JournalStore: ObservableObject {
     private var syncAgain = false
     private var isActive = true
     private var lastSyncFailed = false
+    private var derived = Derived()
+    private var snapshotRevision = 0
     private let dataEpoch: Int
     private let perform: @MainActor (URLRequest) async throws -> Data
 
@@ -51,7 +65,34 @@ final class JournalStore: ObservableObject {
     var today: String { JournalCoding.day(Date(), timezone: timezone ?? "UTC") }
     func enabled(_ key: String) -> Bool { snapshot.preferences.first { $0.key == key }?.value == true }
     func entry(_ behaviour: String, day: String) -> JournalEntryData? {
-        snapshot.entries.first { $0.behaviourId == behaviour && $0.journalDate == day && !$0.deleted }
+        if let answers = derived.answers[day] { return answers[behaviour] }
+        let answers = Dictionary(snapshot.entries.lazy.filter { $0.journalDate == day && !$0.deleted }
+            .map { ($0.behaviourId, $0) }) { first, _ in first }
+        derived.answers[day] = answers
+        return answers[behaviour]
+    }
+
+    var dayIndex: JournalDayIndex {
+        let today = today
+        if let index = derived.index, index.today == today { return index }
+        let index = JournalDayIndex(snapshot, today: today)
+        derived.index = index
+        return index
+    }
+
+    func streakSummary(onboardedAt: Date?) -> JournalStreakSummary {
+        let index = dayIndex
+        if let known = derived.streak, known.today == index.today, known.onboardedAt == onboardedAt { return known.summary }
+        let summary = JournalStreakSummary(snapshot, today: index.today, onboardedAt: onboardedAt, index: index)
+        derived.streak = (index.today, onboardedAt, summary)
+        return summary
+    }
+
+    func sections(day: String) -> JournalDailySections {
+        if let sections = derived.sections[day] { return sections }
+        let sections = JournalDailyList.sections(snapshot, day: day)
+        derived.sections[day] = sections
+        return sections
     }
 
     func save(_ response: JournalResponseData) -> Bool {
@@ -59,8 +100,7 @@ final class JournalStore: ObservableObject {
         let entry = JournalEntryData(journalDate: response.journalDate, behaviourId: response.behaviourId,
                                      editedAt: nextStamp(), mutationId: UUID().uuidString.lowercased(),
                                      deleted: false, response: response, pending: true)
-        next.entries.removeAll { $0.id == entry.id }
-        next.entries.append(entry)
+        next.replaceEntry(with: entry)
         withdrawCompletionIfNeeded(response.journalDate, in: &next)
         guard persist(next) else { return false }
         scheduleSync()
@@ -73,8 +113,7 @@ final class JournalStore: ObservableObject {
         let entry = JournalEntryData(journalDate: day, behaviourId: behaviour, editedAt: nextStamp(),
                                      mutationId: UUID().uuidString.lowercased(), deleted: true,
                                      response: nil, pending: true)
-        next.entries.removeAll { $0.id == entry.id }
-        next.entries.append(entry)
+        next.replaceEntry(with: entry)
         withdrawCompletionIfNeeded(day, in: &next)
         guard persist(next) else { return false }
         scheduleSync()
@@ -137,7 +176,7 @@ final class JournalStore: ObservableObject {
     func restore() {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
         do {
-            snapshot = try JournalCoding.decoder().decode(JournalSnapshot.self, from: Data(contentsOf: fileURL))
+            snapshot = try JournalFile.decode(Data(contentsOf: fileURL))
             storageBlocked = false
             message = nil
         } catch {
@@ -155,7 +194,7 @@ final class JournalStore: ObservableObject {
         isSyncing = true
         defer {
             isSyncing = false
-            hasSettled = true
+            if !hasSettled { hasSettled = true }
         }
         do {
             if snapshot.catalogue == nil { try await downloadCatalogue() }
@@ -170,15 +209,14 @@ final class JournalStore: ObservableObject {
                         entries: pendingEntries.map(JournalEntryWrite.init),
                         preferences: pendingSettings.map(JournalSettingWrite.init),
                         completions: pendingCompletions.map(JournalCompletionWrite.init)))
-                    var next = snapshot
-                    merge(receipt.acknowledgements, into: &next)
-                    guard persist(next) else { return }
+                    guard await persist(applying: { $0.merge(receipt.acknowledgements) }) else { return }
                     try await pullChanges()
                 }
             } while syncAgain || !syncableEntries.isEmpty || snapshot.preferences.contains(where: \.pending)
                 || snapshot.completions.contains(where: \.pending)
             lastSyncFailed = false
-            message = pendingCount > 0 ? "Private changes are saved on this device. Enable their categories to sync them, or delete the responses." : nil
+            let status = pendingCount > 0 ? "Private changes are saved on this device. Enable their categories to sync them, or delete the responses." : nil
+            if message != status { message = status }
         } catch is CancellationError {
         } catch {
             let status = (error as? HTTPResponseError)?.statusCode ?? 0
@@ -211,22 +249,21 @@ final class JournalStore: ObservableObject {
             guard !page.changes.isEmpty || page.cursor != snapshot.cursor || page.timezone != snapshot.timezone
                     || page.goals != snapshot.goals || page.analysisRevision != snapshot.analysisRevision
             else { continue }
-            var next = snapshot
-            merge(page.changes, into: &next)
-            next.cursor = page.cursor
-            next.timezone = page.timezone
-            next.goals = page.goals
-            next.analysisRevision = page.analysisRevision
-            guard persist(next) else { throw CancellationError() }
+            let isPersisted = await persist { next in
+                next.merge(page.changes)
+                next.cursor = page.cursor
+                next.timezone = page.timezone
+                next.goals = page.goals
+                next.analysisRevision = page.analysisRevision
+            }
+            guard isPersisted else { throw CancellationError() }
         }
     }
 
     private func downloadCatalogue(version: Int? = nil) async throws {
         let catalogue: JournalCatalogueData = try await get(
             "/journal/catalogue" + (version.map { "?version=\($0)" } ?? ""))
-        var next = snapshot
-        next.catalogue = catalogue
-        guard persist(next) else { throw CancellationError() }
+        guard await persist(applying: { $0.catalogue = catalogue }) else { throw CancellationError() }
     }
 
     func stop() {
@@ -238,16 +275,17 @@ final class JournalStore: ObservableObject {
         let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Journal", isDirectory: true).appendingPathComponent("\(userID).json")
         guard FileManager.default.fileExists(atPath: url.path) else { return JournalPush(entries: [], preferences: []) }
-        let snapshot = try JournalCoding.decoder().decode(JournalSnapshot.self, from: Data(contentsOf: url))
+        let snapshot = try JournalFile.decode(Data(contentsOf: url))
         return JournalPush(entries: snapshot.entries.filter(\.pending).map(JournalEntryWrite.init),
                            preferences: snapshot.preferences.filter(\.pending).map(JournalSettingWrite.init),
                            completions: snapshot.completions.filter(\.pending).map(JournalCompletionWrite.init))
     }
 
     private func nextStamp() -> String {
-        let latest = (snapshot.entries.map(\.editedAt) + snapshot.preferences.map(\.editedAt)
-                      + snapshot.completions.map(\.editedAt))
-            .map(JournalCoding.instant).max() ?? .distantPast
+        var latest = Date.distantPast
+        for entry in snapshot.entries { latest = max(latest, JournalCoding.instant(entry.editedAt)) }
+        for setting in snapshot.preferences { latest = max(latest, JournalCoding.instant(setting.editedAt)) }
+        for completion in snapshot.completions { latest = max(latest, JournalCoding.instant(completion.editedAt)) }
         return JournalCoding.timestamp(max(Date(), latest.addingTimeInterval(0.001)))
     }
 
@@ -260,46 +298,27 @@ final class JournalStore: ObservableObject {
         }
     }
 
-    private func merge(_ changes: [JournalChange], into next: inout JournalSnapshot) {
-        for change in changes {
-            if let remote = change.entry {
-                if let index = next.entries.firstIndex(where: { $0.id == remote.id }) {
-                    let local = next.entries[index]
-                    if local.mutationId == remote.mutationId || JournalCoding.newer(
-                        remote.editedAt, remote.mutationId, than: local.editedAt, local.mutationId) {
-                        next.entries[index] = remote
-                    }
-                } else { next.entries.append(remote) }
-            }
-            if let remote = change.setting {
-                if let index = next.preferences.firstIndex(where: { $0.key == remote.key }) {
-                    let local = next.preferences[index]
-                    if local.mutationId == remote.mutationId || JournalCoding.newer(
-                        remote.editedAt, remote.mutationId, than: local.editedAt, local.mutationId) {
-                        next.preferences[index] = remote
-                    }
-                } else { next.preferences.append(remote) }
-            }
-            if let remote = change.completion {
-                if let index = next.completions.firstIndex(where: { $0.id == remote.id }) {
-                    let local = next.completions[index]
-                    var winner = local.mutationId == remote.mutationId || JournalCoding.newer(
-                        remote.editedAt, remote.mutationId, than: local.editedAt, local.mutationId) ? remote : local
-                    let earliest = JournalCoding.instant(remote.firstCompletedAt) < JournalCoding.instant(local.firstCompletedAt)
-                        ? remote : local
-                    winner.firstCompletedAt = earliest.firstCompletedAt
-                    winner.timezone = earliest.timezone
-                    next.completions[index] = winner
-                } else { next.completions.append(remote) }
-            }
+    private func persist(applying change: @escaping @Sendable (inout JournalSnapshot) -> Void) async -> Bool {
+        while true {
+            let revision = snapshotRevision
+            let (next, encoded) = await Self.prepare(snapshot, applying: change)
+            if revision == snapshotRevision { return persist(next, encoded: encoded) }
         }
     }
 
-    private func persist(_ next: JournalSnapshot) -> Bool {
+    @concurrent private static func prepare(
+        _ snapshot: JournalSnapshot, applying change: @Sendable (inout JournalSnapshot) -> Void
+    ) async -> (JournalSnapshot, Result<Data, Error>) {
+        var next = snapshot
+        change(&next)
+        return (next, Result { try JournalFile.encode(next) })
+    }
+
+    private func persist(_ next: JournalSnapshot, encoded: Result<Data, Error>? = nil) -> Bool {
         guard !storageBlocked, isActive, authStore.localDataEpoch == dataEpoch else { return false }
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try JournalCoding.encoder().encode(next)
+            let data = try encoded?.get() ?? JournalFile.encode(next)
             try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
             var url = fileURL
             var values = URLResourceValues()
@@ -314,10 +333,10 @@ final class JournalStore: ObservableObject {
         }
     }
 
-    private func get<Response: Decodable>(_ path: String) async throws -> Response {
+    private func get<Response: Decodable & Sendable>(_ path: String) async throws -> Response {
         let request = URLRequest(url: URL(string: path, relativeTo: authStore.baseURL)!.absoluteURL)
         let data = try await perform(request)
-        return try JournalCoding.decoder().decode(Response.self, from: data)
+        return try await JournalCoding.decodeInBackground(Response.self, from: data)
     }
 
     private func send(_ body: JournalPush) async throws -> JournalReceipt {
@@ -326,6 +345,6 @@ final class JournalStore: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JournalCoding.encoder().encode(body)
         let data = try await perform(request)
-        return try JournalCoding.decoder().decode(JournalReceipt.self, from: data)
+        return try await JournalCoding.decodeInBackground(JournalReceipt.self, from: data)
     }
 }
