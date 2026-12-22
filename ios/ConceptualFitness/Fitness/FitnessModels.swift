@@ -1,6 +1,6 @@
 import Foundation
 
-struct FitnessOverview: Decodable {
+struct FitnessOverview: Decodable, Equatable {
     let activeWorkout: FitnessWorkout?
     let dueRoutines: [FitnessRoutine]
     let routines: [FitnessRoutine]
@@ -14,10 +14,46 @@ struct FitnessOverview: Decodable {
     }
 }
 
+extension FitnessOverview {
+    func withRoutinesDue(on date: Date) -> FitnessOverview {
+        let weekday = (Calendar(identifier: .gregorian).component(.weekday, from: date) + 5) % 7 + 1
+        return FitnessOverview(
+            activeWorkout: activeWorkout,
+            dueRoutines: routines.filter { $0.scheduledWeekdays.contains(weekday) },
+            routines: routines,
+            recentWorkouts: recentWorkouts
+        )
+    }
+
+    func including(_ completed: FitnessWorkout) -> FitnessOverview {
+        let workouts = recentWorkouts.filter { $0.id != completed.id } + [completed]
+        let newestFirst = workouts
+            .map { (workout: $0, start: FitnessDate.parse($0.startTime) ?? .distantPast) }
+            .sorted { $0.start > $1.start }
+            .map(\.workout)
+        return FitnessOverview(
+            activeWorkout: activeWorkout?.id == completed.id ? nil : activeWorkout,
+            dueRoutines: dueRoutines,
+            routines: routines,
+            recentWorkouts: Array(newestFirst.prefix(20))
+        )
+    }
+}
+
 struct FitnessWorkoutMatch: Decodable, Hashable {
     let confidence: String
     let score: Double
     let workout: FitnessWorkout
+}
+
+struct FitnessWorkoutMatches: Decodable {
+    let workoutID: String
+    let matches: [FitnessWorkoutMatch]
+
+    enum CodingKeys: String, CodingKey {
+        case workoutID = "workout_id"
+        case matches
+    }
 }
 
 struct FitnessMatchSuggestion: Identifiable, Hashable {

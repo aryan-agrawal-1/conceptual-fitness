@@ -2,25 +2,28 @@ import SwiftUI
 
 struct FitnessView: View {
     @StateObject private var store: FitnessStore
+    @StateObject private var weekStore: FitnessWeekStore
     @State private var showEditor = false
     @State private var showPastWorkout = false
-    @State private var week = FitnessWeek()
     @State private var sceneBehindStatusBar = true
     @Environment(\.profileUnits) private var units
-    private let strainClient: DashboardAPIClient
+
+    private static let sectionSpacing: CGFloat = 28
 
     init(authStore: AuthStore, userID: String) {
-        _store = StateObject(wrappedValue: FitnessStore(authStore: authStore, userID: userID))
-        strainClient = DashboardAPIClient(authStore: authStore)
+        _store = StateObject(
+            wrappedValue: FitnessStore(authStore: authStore, userID: userID, restoringOverview: true)
+        )
+        _weekStore = StateObject(wrappedValue: FitnessWeekStore(authStore: authStore, userID: userID))
     }
 
     var body: some View {
         ZStack {
             AppBackground()
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 28) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     VStack(alignment: .leading, spacing: 10) {
-                        FitnessHero(week: week)
+                        FitnessHero(week: weekStore.week)
                             .padding(.bottom, -18)
                             .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 110 } action: { sceneBehindStatusBar = $0 }
                         if let draft = store.draft {
@@ -40,8 +43,9 @@ struct FitnessView: View {
                 .padding(.bottom, 32)
             }
             .refreshable {
+                async let week: Void = weekStore.load()
                 await store.refresh()
-                await loadWeek()
+                await week
             }
         }
         .navigationTitle("")
@@ -56,9 +60,9 @@ struct FitnessView: View {
             }
             #endif
         }
-        .task { await loadWeek() }
+        .task { await weekStore.load() }
         .onChange(of: showEditor) { _, isShowing in
-            if !isShowing { Task { await loadWeek() } }
+            if !isShowing { Task { await weekStore.load() } }
         }
         .fullScreenCover(isPresented: $showEditor) {
             WorkoutEditorView(store: store)
@@ -72,11 +76,6 @@ struct FitnessView: View {
                 showEditor = true
             }
         }
-    }
-
-    private func loadWeek() async {
-        guard let detail = try? await strainClient.loadStrainDetail(timeframe: .week) else { return }
-        week = FitnessWeek(detail: detail)
     }
 
     private func resumeCard(_ draft: LocalWorkoutDraft) -> some View {
@@ -197,6 +196,7 @@ struct FitnessView: View {
                     .panelSurface(cornerRadius: 22)
                 }
             }
+            .padding(.top, Self.sectionSpacing)
         }
     }
 
@@ -205,7 +205,7 @@ struct FitnessView: View {
         let routines = store.overview?.routines ?? []
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("Saved workouts")
-            if store.loadState == .loading && routines.isEmpty {
+            if store.isAwaitingOverview {
                 placeholder(height: 132)
             } else if routines.isEmpty {
                 Text("Finish a workout and save it as a routine to start it from here.")
@@ -224,6 +224,7 @@ struct FitnessView: View {
                 .panelSurface(cornerRadius: 22)
             }
         }
+        .padding(.top, Self.sectionSpacing)
     }
 
     private var rowDivider: some View {
@@ -311,9 +312,10 @@ struct FitnessView: View {
     @ViewBuilder
     private var recentSection: some View {
         let recent = store.overview?.recentWorkouts ?? []
-        VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Recent")
-            if store.loadState == .loading && recent.isEmpty {
+        sectionTitle("Recent")
+            .padding(.top, Self.sectionSpacing)
+        Group {
+            if store.isAwaitingOverview {
                 placeholder(height: 196)
             } else if case .failed(let message) = store.loadState, recent.isEmpty {
                 ContentUnavailableView("Couldn’t load activities", systemImage: "wifi.slash", description: Text(message))
@@ -326,42 +328,49 @@ struct FitnessView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .panelSurface(cornerRadius: 22)
             } else {
-                ForEach(recentGroups(recent), id: \.title) { group in
-                    Text(group.title)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(HealthTheme.secondaryInk)
-                        .padding(.horizontal, 4)
-                        .padding(.top, 2)
-                    VStack(spacing: 0) {
-                        ForEach(Array(group.workouts.enumerated()), id: \.element.id) { index, workout in
-                            if index > 0 { rowDivider }
-                            NavigationLink(value: AppRoute.workout(workout.id)) {
-                                recentRow(workout)
-                            }
-                            .buttonStyle(.pressScale)
-                            .contextMenu {
-                                Button {
-                                    Task {
-                                        await store.editWorkout(workout)
-                                        if store.draft != nil { showEditor = true }
-                                    }
-                                } label: {
-                                    Label("Edit workout", systemImage: "pencil")
-                                }
-                                Button {
-                                    Task {
-                                        await store.repeatWorkout(workout)
-                                        if store.draft != nil { showEditor = true }
-                                    }
-                                } label: {
-                                    Label("Repeat workout", systemImage: "arrow.counterclockwise")
-                                }
-                            }
-                        }
-                    }
-                    .panelSurface(cornerRadius: 22)
+                ForEach(recentGroups(recent), id: \.workouts.last?.id) { group in
+                    recentGroup(group.title, workouts: group.workouts)
                 }
             }
+        }
+        .padding(.top, 10)
+    }
+
+    private func recentGroup(_ title: String, workouts: [FitnessWorkout]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(HealthTheme.secondaryInk)
+                .padding(.horizontal, 4)
+                .padding(.top, 2)
+            VStack(spacing: 0) {
+                ForEach(Array(workouts.enumerated()), id: \.element.id) { index, workout in
+                    if index > 0 { rowDivider }
+                    NavigationLink(value: AppRoute.workout(workout.id)) {
+                        recentRow(workout)
+                    }
+                    .buttonStyle(.pressScale)
+                    .contextMenu {
+                        Button {
+                            Task {
+                                await store.editWorkout(workout)
+                                if store.draft != nil { showEditor = true }
+                            }
+                        } label: {
+                            Label("Edit workout", systemImage: "pencil")
+                        }
+                        Button {
+                            Task {
+                                await store.repeatWorkout(workout)
+                                if store.draft != nil { showEditor = true }
+                            }
+                        } label: {
+                            Label("Repeat workout", systemImage: "arrow.counterclockwise")
+                        }
+                    }
+                }
+            }
+            .panelSurface(cornerRadius: 22)
         }
     }
 
@@ -393,7 +402,7 @@ struct FitnessView: View {
             intensity: nil,
             strainLoadPoints: nil
         )
-        let extra = week.workouts[workout.id]
+        let extra = weekStore.week.workouts[workout.id]
         return HStack(spacing: 12) {
             rowIcon(presentation.symbolName, tint: presentation.activityAccent)
             VStack(alignment: .leading, spacing: 2) {
@@ -486,6 +495,35 @@ struct FitnessView: View {
             let index = day == 7 ? 0 : day
             return symbols.indices.contains(index) ? symbols[index] : nil
         }.joined(separator: ", ")
+    }
+}
+
+@MainActor
+private final class FitnessWeekStore: ObservableObject {
+    @Published private(set) var week: FitnessWeek
+    private let client: DashboardAPIClient
+
+    init(authStore: AuthStore, userID: String) {
+        client = DashboardAPIClient(authStore: authStore, userID: userID)
+        week = FitnessWeek(detail: Self.latestDetailThisWeek(from: client))
+    }
+
+    func load() async {
+        guard let detail = try? await client.loadStrainDetail(timeframe: .week) else { return }
+        let loaded = FitnessWeek(detail: detail)
+        if loaded != week { week = loaded }
+    }
+
+    private static func latestDetailThisWeek(from client: DashboardAPIClient) -> StrainDetail? {
+        let calendar = ScoreDateFormatters.calendar
+        let today = Date()
+        let weekStart = calendar.dateInterval(of: .weekOfYear, for: today)?.start ?? today
+        let daysElapsed = calendar.dateComponents([.day], from: weekStart, to: today).day ?? 0
+        for daysAgo in 0...daysElapsed {
+            guard let day = calendar.date(byAdding: .day, value: -daysAgo, to: today) else { continue }
+            if let detail: StrainDetail = client.cachedDetail(.strain, date: day, timeframe: .week) { return detail }
+        }
+        return nil
     }
 }
 

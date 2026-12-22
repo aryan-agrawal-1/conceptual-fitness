@@ -2,12 +2,32 @@ import Foundation
 
 struct FitnessAPIClient {
     let authStore: AuthStore
+    let userID: String
+
+    private static let overviewPath = "/fitness/overview"
+    private static let matchSuggestionsPath = "/fitness/match-suggestions"
+    private static let exerciseOptionsPath = "/fitness/exercise-options"
 
     func loadOverview() async throws -> FitnessOverview {
-        try await request(path: "/fitness/overview", method: "GET")
+        try await fetch(Self.overviewPath)
+    }
+
+    @MainActor
+    func cachedOverview() -> FitnessOverview? {
+        cached(Self.overviewPath)
     }
 
     func searchExercises(query: String, includeLongTail: Bool = false) async throws -> [FitnessExercise] {
+        let path = Self.exercisesPath(query: query, includeLongTail: includeLongTail)
+        return query.isEmpty ? try await fetch(path) : try await request(path: path, method: "GET")
+    }
+
+    @MainActor
+    func cachedDefaultExercises() -> [FitnessExercise]? {
+        cached(Self.exercisesPath(query: "", includeLongTail: false))
+    }
+
+    private static func exercisesPath(query: String, includeLongTail: Bool) -> String {
         var components = URLComponents()
         components.path = "/fitness/exercises"
         components.queryItems = [
@@ -15,11 +35,16 @@ struct FitnessAPIClient {
             URLQueryItem(name: "include_long_tail", value: includeLongTail ? "true" : "false"),
             URLQueryItem(name: "limit", value: "120"),
         ].filter { $0.value != nil }
-        return try await request(path: components.string ?? "/fitness/exercises", method: "GET")
+        return components.string ?? "/fitness/exercises"
     }
 
     func loadExerciseOptions() async throws -> FitnessExerciseOptions {
-        try await request(path: "/fitness/exercise-options", method: "GET")
+        try await fetch(Self.exerciseOptionsPath)
+    }
+
+    @MainActor
+    func cachedExerciseOptions() -> FitnessExerciseOptions? {
+        cached(Self.exerciseOptionsPath)
     }
 
     func loadWorkout(id: String) async throws -> FitnessWorkout {
@@ -117,8 +142,26 @@ struct FitnessAPIClient {
         )
     }
 
-    func workoutMatches(id: String) async throws -> [FitnessWorkoutMatch] {
-        try await request(path: "/fitness/workouts/\(id)/matches", method: "GET")
+    func loadMatchSuggestions() async throws -> [FitnessWorkoutMatches] {
+        try await fetch(Self.matchSuggestionsPath)
+    }
+
+    @MainActor
+    func cachedMatchSuggestions() -> [FitnessWorkoutMatches]? {
+        cached(Self.matchSuggestionsPath)
+    }
+
+    func loadPreviousSets(
+        exerciseIDs: [String],
+        excludingWorkoutID: String?
+    ) async throws -> [String: [FitnessWorkoutSet]] {
+        var components = URLComponents()
+        components.path = "/fitness/previous-sets"
+        components.queryItems = exerciseIDs.map { URLQueryItem(name: "exercise_id", value: $0) }
+        if let excludingWorkoutID {
+            components.queryItems?.append(URLQueryItem(name: "exclude_workout_id", value: excludingWorkoutID))
+        }
+        return try await request(path: components.string ?? components.path, method: "GET")
     }
 
     func mergeWorkouts(targetID: String, candidateID: String) async throws -> FitnessWorkout {
@@ -148,6 +191,27 @@ struct FitnessAPIClient {
         )
     }
 
+    @MainActor
+    private func cached<Value: Decodable>(_ path: String) -> Value? {
+        ResponseCache.shared.value(for: path, userID: userID)
+    }
+
+    @MainActor
+    private func remember<Value: Decodable>(_ data: Data, decoded: Value, for path: String) {
+        guard authStore.connectedSession?.user.id == userID else { return }
+        ResponseCache.shared.store(data, decoded: decoded, for: path, userID: userID)
+    }
+
+    private func fetch<Response: Decodable>(_ path: String) async throws -> Response {
+        let (value, data): (Response, Data) = try await response(
+            path: path,
+            method: "GET",
+            body: Optional<EmptyBody>.none
+        )
+        await remember(data, decoded: value, for: path)
+        return value
+    }
+
     private func request<Response: Decodable>(path: String, method: String) async throws -> Response {
         try await request(path: path, method: method, body: Optional<EmptyBody>.none)
     }
@@ -157,6 +221,14 @@ struct FitnessAPIClient {
         method: String,
         body: Body?
     ) async throws -> Response {
+        try await response(path: path, method: method, body: body).0
+    }
+
+    private func response<Response: Decodable, Body: Encodable>(
+        path: String,
+        method: String,
+        body: Body?
+    ) async throws -> (Response, Data) {
         guard let url = URL(string: path, relativeTo: authStore.baseURL)?.absoluteURL else {
             throw URLError(.badURL)
         }
@@ -168,7 +240,7 @@ struct FitnessAPIClient {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let data = try await authStore.authenticatedData(for: request)
-        return try JSONDecoder().decode(Response.self, from: data)
+        return (try JSONDecoder().decode(Response.self, from: data), data)
     }
 }
 

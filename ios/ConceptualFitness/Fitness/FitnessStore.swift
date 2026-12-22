@@ -21,11 +21,24 @@ final class FitnessStore: ObservableObject {
     let client: FitnessAPIClient
     private let persistenceURL: URL?
     private var syncTask: Task<Void, Never>?
+    private var uploadTask: Task<Void, Never>?
+    private var completionTask: Task<Void, Error>?
+    private var latestLoad = 0
+    private var removedDrafts = 0
+    private var requestedPreviousSets: Set<String> = []
 
-    init(authStore: AuthStore, userID: String) {
-        client = FitnessAPIClient(authStore: authStore)
+    init(authStore: AuthStore, userID: String, restoringOverview: Bool = false) {
+        client = FitnessAPIClient(authStore: authStore, userID: userID)
         persistenceURL = Self.persistenceURL(userID: userID)
         draft = Self.loadDraft(from: persistenceURL)
+        if restoringOverview {
+            overview = client.cachedOverview()?.withRoutinesDue(on: Date())
+            showMatches(client.cachedMatchSuggestions() ?? [])
+        }
+    }
+
+    var isAwaitingOverview: Bool {
+        overview == nil && (loadState == .idle || loadState == .loading)
     }
 
     var sourceRoutine: FitnessRoutine? {
@@ -36,21 +49,30 @@ final class FitnessStore: ObservableObject {
     func load() async {
         guard loadState != .loading else { return }
         loadState = .loading
+        latestLoad += 1
+        let currentLoad = latestLoad
+        let draftsRemovedBefore = removedDrafts
+        async let matches = client.loadMatchSuggestions()
         do {
             let response = try await client.loadOverview()
-            overview = response
-            if draft == nil, let active = response.activeWorkout {
+            guard currentLoad == latestLoad else { return }
+            if overview != response { overview = response }
+            if draft == nil, removedDrafts == draftsRemovedBefore, let active = response.activeWorkout {
                 draft = LocalWorkoutDraft(workout: active)
                 persist()
             }
             loadState = .loaded
-            await loadMatchSuggestions(from: response)
+            let loadedMatches = (try? await matches) ?? []
+            guard currentLoad == latestLoad else { return }
+            showMatches(loadedMatches)
             if draft?.pendingCompletion == true {
                 await retryPendingCompletion()
             } else if draft?.serverID == nil {
                 scheduleSync()
             }
+            await loadPreviousSets()
         } catch {
+            guard currentLoad == latestLoad else { return }
             loadState = overview == nil ? .failed("Fitness is offline. Your workout draft is still available.") : .loaded
         }
     }
@@ -77,6 +99,7 @@ final class FitnessStore: ObservableObject {
         local.exercises = routine.exercises.map(LocalWorkoutExercise.init)
         draft = local
         persist()
+        Task { await loadPreviousSets() }
         do {
             let remote = try await client.startRoutine(id: routine.id, clientID: local.clientID)
             var merged = local
@@ -94,21 +117,24 @@ final class FitnessStore: ObservableObject {
     }
 
     func loadPreviousSets() async {
-        guard let draft else { return }
-        let wanted = Set(draft.exercises.compactMap(\.catalogID)).subtracting(previousSets.keys)
+        guard let draft, overview?.recentWorkouts.isEmpty == false else { return }
+        let wanted = Set(draft.exercises.compactMap(\.catalogID))
+            .subtracting(previousSets.keys)
+            .subtracting(requestedPreviousSets)
         guard !wanted.isEmpty else { return }
-        let history = (overview?.recentWorkouts ?? [])
-            .filter { $0.id != draft.serverID && $0.summary.completedSetCount > 0 }
-            .prefix(6)
-        var found: [String: [FitnessWorkoutSet]] = [:]
-        for workout in history where found.count < wanted.count {
-            guard let detail = try? await client.loadWorkout(id: workout.id) else { continue }
-            for exercise in detail.exercises {
-                guard let id = exercise.exerciseID, wanted.contains(id), found[id] == nil else { continue }
-                found[id] = exercise.sets.filter { $0.status == "completed" }.sorted { $0.orderIndex < $1.orderIndex }
-            }
-        }
+        requestedPreviousSets.formUnion(wanted)
+        defer { requestedPreviousSets.subtract(wanted) }
+        guard let found = try? await client.loadPreviousSets(
+            exerciseIDs: wanted.sorted(),
+            excludingWorkoutID: draft.serverID
+        ), !found.isEmpty else { return }
         previousSets.merge(found) { current, _ in current }
+    }
+
+    func prepareExerciseDetails() async {
+        await BodyMap.load()
+        guard client.cachedDefaultExercises() == nil else { return }
+        _ = try? await client.searchExercises(query: "")
     }
 
     func repeatWorkout(_ workout: FitnessWorkout) async {
@@ -131,6 +157,7 @@ final class FitnessStore: ObservableObject {
             draft = repeated
             persist()
             scheduleSync()
+            Task { await loadPreviousSets() }
         } catch {
             syncMessage = "Couldn’t load that workout to repeat."
         }
@@ -142,6 +169,7 @@ final class FitnessStore: ObservableObject {
             let detail = try await client.loadWorkout(id: workout.id)
             draft = LocalWorkoutDraft(workout: detail)
             persist()
+            Task { await loadPreviousSets() }
         } catch {
             syncMessage = "Couldn’t open that workout for editing."
         }
@@ -166,6 +194,7 @@ final class FitnessStore: ObservableObject {
                 candidateID: suggestion.candidate.workout.id
             )
             matchSuggestions.removeAll { $0.id == suggestion.id }
+            if let matches = try? await client.loadMatchSuggestions() { showMatches(matches) }
         } catch {
             syncMessage = "The match choice could not be saved."
         }
@@ -212,20 +241,30 @@ final class FitnessStore: ObservableObject {
     }
 
     func syncNow() async {
-        guard var current = draft,
+        while let uploadTask { await uploadTask.value }
+        guard !Task.isCancelled,
+              let current = draft,
               !current.pendingCompletion,
               !current.isEditingExistingWorkout else { return }
+        let task = Task { await upload(current) }
+        uploadTask = task
+        await task.value
+    }
+
+    private func upload(_ submitted: LocalWorkoutDraft) async {
         isSyncing = true
-        defer { isSyncing = false }
+        defer {
+            uploadTask = nil
+            isSyncing = completionTask != nil
+        }
         do {
             let remote: FitnessWorkout
-            if current.serverID == nil {
-                remote = try await client.createWorkout(current, completed: current.isRetrospective)
+            if submitted.serverID == nil {
+                remote = try await client.createWorkout(submitted, completed: submitted.isRetrospective)
             } else {
-                remote = try await client.updateWorkout(current, completed: current.isRetrospective)
+                remote = try await client.updateWorkout(submitted, completed: submitted.isRetrospective)
             }
-            guard draft?.clientID == current.clientID else { return }
-            current = draft ?? current
+            guard var current = draft, current.clientID == submitted.clientID else { return }
             current.serverID = remote.id
             current.revision = remote.revision
             draft = current
@@ -241,17 +280,45 @@ final class FitnessStore: ObservableObject {
         weekdays: [Int],
         updateSourceRoutine: Bool = false
     ) async throws {
+        if let completionTask { return try await completionTask.value }
         guard var current = draft else { return }
+        syncTask?.cancel()
         current.endTime = current.endTime ?? Date()
         current.pendingCompletion = true
         draft = current
         persist()
         isSyncing = true
-        defer { isSyncing = false }
+        let task = Task {
+            try await complete(
+                saveRoutineName: saveRoutineName,
+                weekdays: weekdays,
+                updateSourceRoutine: updateSourceRoutine
+            )
+        }
+        completionTask = task
+        try await task.value
+    }
+
+    private func complete(
+        saveRoutineName: String?,
+        weekdays: [Int],
+        updateSourceRoutine: Bool
+    ) async throws {
+        defer {
+            completionTask = nil
+            isSyncing = false
+        }
+        await uploadTask?.value
+        guard var current = draft else { return }
         do {
-            let remote: FitnessWorkout
+            var remote: FitnessWorkout
             if current.serverID == nil {
                 remote = try await client.createWorkout(current, completed: true)
+                if remote.status == "active" {
+                    current.serverID = remote.id
+                    current.revision = remote.revision
+                    remote = try await client.updateWorkout(current, completed: true)
+                }
             } else {
                 remote = try await client.updateWorkout(current, completed: true)
             }
@@ -270,10 +337,10 @@ final class FitnessStore: ObservableObject {
                     secondaryWarning = "Workout saved, but the new routine could not be created."
                 }
             }
-            draft = nil
-            persist()
-            await refresh()
+            removeDraft()
             syncMessage = secondaryWarning
+            overview = overview?.including(remote)
+            Task { await refresh() }
         } catch {
             syncMessage = "Completion is saved on this device and will retry later."
             throw error
@@ -282,6 +349,7 @@ final class FitnessStore: ObservableObject {
 
     func discardDraft() async -> Bool {
         syncTask?.cancel()
+        await uploadTask?.value
         let isEditingExistingWorkout = draft?.isEditingExistingWorkout == true
         if !isEditingExistingWorkout, let serverID = draft?.serverID {
             do {
@@ -291,10 +359,15 @@ final class FitnessStore: ObservableObject {
                 return false
             }
         }
-        draft = nil
+        removeDraft()
         syncMessage = nil
-        persist()
         return true
+    }
+
+    private func removeDraft() {
+        draft = nil
+        removedDrafts += 1
+        persist()
     }
 
     private func retryPendingCompletion() async {
@@ -305,17 +378,15 @@ final class FitnessStore: ObservableObject {
         }
     }
 
-    private func loadMatchSuggestions(from overview: FitnessOverview) async {
-        var suggestions: [FitnessMatchSuggestion] = []
-        for workout in overview.recentWorkouts.prefix(8) {
-            guard let matches = try? await client.workoutMatches(id: workout.id) else { continue }
-            suggestions.append(contentsOf: matches.compactMap { match in
-                guard match.confidence == "medium" else { return nil }
-                return FitnessMatchSuggestion(targetWorkout: workout, candidate: match)
-            })
-        }
+    private func showMatches(_ workoutMatches: [FitnessWorkoutMatches]) {
         var seen: Set<String> = []
-        matchSuggestions = suggestions.filter { seen.insert($0.id).inserted }
+        let suggestions = workoutMatches.flatMap { entry -> [FitnessMatchSuggestion] in
+            guard let workout = overview?.recentWorkouts.first(where: { $0.id == entry.workoutID }) else { return [] }
+            return entry.matches
+                .filter { $0.confidence == "medium" }
+                .map { FitnessMatchSuggestion(targetWorkout: workout, candidate: $0) }
+        }.filter { seen.insert($0.id).inserted }
+        if suggestions != matchSuggestions { matchSuggestions = suggestions }
     }
 
     private func mutateDraft(_ change: (inout LocalWorkoutDraft) -> Void) {

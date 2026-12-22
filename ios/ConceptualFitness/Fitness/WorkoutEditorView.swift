@@ -29,6 +29,7 @@ struct WorkoutEditorView: View {
                                         startRest(seconds: exercise.restSeconds)
                                     }
                                 )
+                                .equatable()
                             }
                             addExerciseButton
                             finishButton(draft)
@@ -111,6 +112,7 @@ struct WorkoutEditorView: View {
         } message: {
             Text(discardConfirmationMessage)
         }
+        .task { await store.prepareExerciseDetails() }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
@@ -230,14 +232,20 @@ private enum SetRowLayout {
     static let spacing: CGFloat = 6
 }
 
-private struct ExerciseLogCard: View {
+private struct ExerciseLogCard: View, Equatable {
     @Environment(\.profileUnits) private var units
     let exercise: LocalWorkoutExercise
     let previousSets: [FitnessWorkoutSet]
-    @ObservedObject var store: FitnessStore
+    let store: FitnessStore
     let showsRestControls: Bool
     let onCompletedSet: () -> Void
     @State private var showDetails = ProcessInfo.processInfo.arguments.contains("-OpenExerciseDetails")
+
+    nonisolated static func == (left: ExerciseLogCard, right: ExerciseLogCard) -> Bool {
+        left.exercise == right.exercise
+            && left.previousSets == right.previousSets
+            && left.showsRestControls == right.showsRestControls
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
