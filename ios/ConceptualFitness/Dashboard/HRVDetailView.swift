@@ -11,15 +11,21 @@ struct HRVDetailView: View {
             timeframes: [.week, .month, .year],
             initialTimeframe: .week,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                client.cachedDetail(.heartRateVariability, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 try await client.loadHRVDetail(date: date, timeframe: timeframe)
+            },
+            prepare: { detail, timeframe in
+                HRVDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
             }
-        ) { detail, timeframe in
+        ) { detail, displayPoints, timeframe in
             VStack(alignment: .leading, spacing: 18) {
                 HRVSummaryPanel(detail: detail, timeframe: timeframe)
-                HRVChartPanel(detail: detail, timeframe: timeframe)
+                HRVChartPanel(displayPoints: displayPoints, timeframe: timeframe)
                 HRVExplanationPanel()
-                HRVPatternPanel(detail: detail, timeframe: timeframe)
+                HRVPatternPanel(displayPoints: displayPoints, timeframe: timeframe)
             }
         }
     }
@@ -65,13 +71,9 @@ private struct HRVSummaryPanel: View {
 }
 
 private struct HRVChartPanel: View {
-    let detail: HRVDetail
+    let displayPoints: [HRVDisplayPoint]
     let timeframe: ScoreTimeframe
     @State private var selectedID: String?
-
-    private var displayPoints: [HRVDisplayPoint] {
-        HRVDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     private var selectedPoint: HRVDisplayPoint? {
         if let selectedID, let point = displayPoints.first(where: { $0.id == selectedID }) {
@@ -147,11 +149,6 @@ private struct HRVBaselineChart: View {
         return ((minValue - padding)...(maxValue + padding)).roundedOutward(to: 5)
     }
 
-    private var tickValues: [Double] {
-        let bounds = valueBounds
-        return [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
-    }
-
     private var selectedPoint: HRVDisplayPoint? {
         if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
             return point
@@ -170,38 +167,10 @@ private struct HRVBaselineChart: View {
                 height: max(proxy.size.height - xAxisHeight - 10, 120)
             )
             let bounds = valueBounds
+            let selectedPoint = self.selectedPoint
 
             ZStack(alignment: .topLeading) {
-                ForEach(tickValues, id: \.self) { tick in
-                    let y = yPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
-                    Text(tick.clean)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: yAxisWidth - 6, alignment: .trailing)
-                        .position(x: (yAxisWidth - 6) / 2, y: y)
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(width: plot.width, height: 1)
-                        .position(x: plot.midX, y: y)
-                }
-
-                HRVBaselineBandShape(points: points, bounds: bounds)
-                    .fill(HealthTheme.color(for: .recovery).opacity(0.14))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
-
-                HRVLineShape(points: points, bounds: bounds, valueKind: .baseline, connectsGaps: true)
-                    .stroke(HealthTheme.color(for: .recovery).opacity(0.42), style: StrokeStyle(lineWidth: 1.4, dash: [5, 5]))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
-
-                HRVLineShape(points: points, bounds: bounds, valueKind: .hrv, connectsGaps: false)
-                    .stroke(HealthTheme.color(for: .recovery).gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
+                HRVChartScale(points: points, timeframe: timeframe, plot: plot, bounds: bounds)
 
                 if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
                     let x = xPosition(index: selectedIndex, count: points.count, width: plot.width) + plot.minX
@@ -234,20 +203,6 @@ private struct HRVBaselineChart: View {
                         }
                     }
                 }
-
-                ForEach(xTickItems) { item in
-                    Text(item.label)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: item.width)
-                        .position(
-                            x: xPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
-                            y: plot.maxY + 18
-                        )
-                }
             }
             .contentShape(Rectangle())
             .gesture(
@@ -256,6 +211,75 @@ private struct HRVBaselineChart: View {
                         selectedID = nearestPointID(to: value.location.x - plot.minX, width: plot.width)
                     }
             )
+        }
+    }
+
+    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
+        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
+            return nil
+        }
+        return points[index].id
+    }
+}
+
+private struct HRVChartScale: View {
+    let points: [HRVDisplayPoint]
+    let timeframe: ScoreTimeframe
+    let plot: CGRect
+    let bounds: ClosedRange<Double>
+
+    private var yAxisWidth: CGFloat { plot.minX }
+
+    private var tickValues: [Double] {
+        [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(tickValues, id: \.self) { tick in
+                let y = yPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
+                Text(tick.clean)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: yAxisWidth - 6, alignment: .trailing)
+                    .position(x: (yAxisWidth - 6) / 2, y: y)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: plot.width, height: 1)
+                    .position(x: plot.midX, y: y)
+            }
+
+            HRVBaselineBandShape(points: points, bounds: bounds)
+                .fill(HealthTheme.color(for: .recovery).opacity(0.14))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            HRVLineShape(points: points, bounds: bounds, valueKind: .baseline, connectsGaps: true)
+                .stroke(HealthTheme.color(for: .recovery).opacity(0.42), style: StrokeStyle(lineWidth: 1.4, dash: [5, 5]))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            HRVLineShape(points: points, bounds: bounds, valueKind: .hrv, connectsGaps: false)
+                .stroke(HealthTheme.color(for: .recovery).gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            ForEach(xTickItems) { item in
+                Text(item.label)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: item.width)
+                    .position(
+                        x: xPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
+                        y: plot.maxY + 18
+                    )
+            }
         }
     }
 
@@ -279,13 +303,6 @@ private struct HRVBaselineChart: View {
                 HRVXTick(index: index, label: point.axisLabel(for: timeframe), width: 34)
             }
         }
-    }
-
-    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
-        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
-            return nil
-        }
-        return points[index].id
     }
 }
 
@@ -316,12 +333,8 @@ private struct HRVExplanationPanel: View {
 }
 
 private struct HRVPatternPanel: View {
-    let detail: HRVDetail
+    let displayPoints: [HRVDisplayPoint]
     let timeframe: ScoreTimeframe
-
-    private var displayPoints: [HRVDisplayPoint] {
-        HRVDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -495,7 +508,7 @@ private struct HRVDisplayPoint: Identifiable {
         case .week:
             return ScoreDateFormatters.weekdayLabel(from: date)
         case .month:
-            guard let parsedDate = ScoreDateFormatters.apiDate.date(from: date) else { return date }
+            guard let parsedDate = ScoreDateFormatters.date(fromDay: date) else { return date }
             return String(ScoreDateFormatters.calendar.component(.day, from: parsedDate))
         case .year:
             return ScoreDateFormatters.monthLabel(from: date)

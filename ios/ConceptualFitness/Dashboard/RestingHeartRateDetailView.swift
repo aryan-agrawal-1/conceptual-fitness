@@ -11,15 +11,21 @@ struct RestingHeartRateDetailView: View {
             timeframes: [.week, .month, .year],
             initialTimeframe: .week,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                client.cachedDetail(.restingHeartRate, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 try await client.loadRestingHeartRateDetail(date: date, timeframe: timeframe)
+            },
+            prepare: { detail, timeframe in
+                RHRDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
             }
-        ) { detail, timeframe in
+        ) { detail, displayPoints, timeframe in
             VStack(alignment: .leading, spacing: 18) {
                 RHRSummaryPanel(detail: detail, timeframe: timeframe)
-                RHRChartPanel(detail: detail, timeframe: timeframe)
+                RHRChartPanel(displayPoints: displayPoints, timeframe: timeframe)
                 RHRExplanationPanel()
-                RHRPatternPanel(detail: detail, timeframe: timeframe)
+                RHRPatternPanel(displayPoints: displayPoints, timeframe: timeframe)
                 RHRContextPanel(detail: detail, timeframe: timeframe)
             }
         }
@@ -81,13 +87,9 @@ private struct RHRExplanationPanel: View {
 }
 
 private struct RHRChartPanel: View {
-    let detail: RestingHeartRateDetail
+    let displayPoints: [RHRDisplayPoint]
     let timeframe: ScoreTimeframe
     @State private var selectedID: String?
-
-    private var displayPoints: [RHRDisplayPoint] {
-        RHRDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     private var selectedPoint: RHRDisplayPoint? {
         if let selectedID, let point = displayPoints.first(where: { $0.id == selectedID }) {
@@ -163,11 +165,6 @@ private struct RHRBaselineChart: View {
         return ((minValue - padding)...(maxValue + padding)).roundedOutward(to: 2)
     }
 
-    private var tickValues: [Double] {
-        let bounds = valueBounds
-        return [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
-    }
-
     private var selectedPoint: RHRDisplayPoint? {
         if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
             return point
@@ -186,38 +183,10 @@ private struct RHRBaselineChart: View {
                 height: max(proxy.size.height - xAxisHeight - 10, 120)
             )
             let bounds = valueBounds
+            let selectedPoint = self.selectedPoint
 
             ZStack(alignment: .topLeading) {
-                ForEach(tickValues, id: \.self) { tick in
-                    let y = rhrYPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
-                    Text(tick.clean)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: yAxisWidth - 6, alignment: .trailing)
-                        .position(x: (yAxisWidth - 6) / 2, y: y)
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(width: plot.width, height: 1)
-                        .position(x: plot.midX, y: y)
-                }
-
-                RHRBaselineBandShape(points: points, bounds: bounds)
-                    .fill(Color.teal.opacity(0.14))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
-
-                RHRLineShape(points: points, bounds: bounds, valueKind: .baseline, connectsGaps: true)
-                    .stroke(Color.teal.opacity(0.42), style: StrokeStyle(lineWidth: 1.4, dash: [5, 5]))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
-
-                RHRLineShape(points: points, bounds: bounds, valueKind: .restingHeartRate, connectsGaps: false)
-                    .stroke(Color.red.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
+                RHRChartScale(points: points, timeframe: timeframe, plot: plot, bounds: bounds)
 
                 if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
                     let x = rhrXPosition(index: selectedIndex, count: points.count, width: plot.width) + plot.minX
@@ -250,20 +219,6 @@ private struct RHRBaselineChart: View {
                         }
                     }
                 }
-
-                ForEach(xTickItems) { item in
-                    Text(item.label)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: item.width)
-                        .position(
-                            x: rhrXPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
-                            y: plot.maxY + 18
-                        )
-                }
             }
             .contentShape(Rectangle())
             .gesture(
@@ -272,6 +227,75 @@ private struct RHRBaselineChart: View {
                         selectedID = nearestPointID(to: value.location.x - plot.minX, width: plot.width)
                     }
             )
+        }
+    }
+
+    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
+        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
+            return nil
+        }
+        return points[index].id
+    }
+}
+
+private struct RHRChartScale: View {
+    let points: [RHRDisplayPoint]
+    let timeframe: ScoreTimeframe
+    let plot: CGRect
+    let bounds: ClosedRange<Double>
+
+    private var yAxisWidth: CGFloat { plot.minX }
+
+    private var tickValues: [Double] {
+        [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(tickValues, id: \.self) { tick in
+                let y = rhrYPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
+                Text(tick.clean)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: yAxisWidth - 6, alignment: .trailing)
+                    .position(x: (yAxisWidth - 6) / 2, y: y)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: plot.width, height: 1)
+                    .position(x: plot.midX, y: y)
+            }
+
+            RHRBaselineBandShape(points: points, bounds: bounds)
+                .fill(Color.teal.opacity(0.14))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            RHRLineShape(points: points, bounds: bounds, valueKind: .baseline, connectsGaps: true)
+                .stroke(Color.teal.opacity(0.42), style: StrokeStyle(lineWidth: 1.4, dash: [5, 5]))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            RHRLineShape(points: points, bounds: bounds, valueKind: .restingHeartRate, connectsGaps: false)
+                .stroke(Color.red.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            ForEach(xTickItems) { item in
+                Text(item.label)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: item.width)
+                    .position(
+                        x: rhrXPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
+                        y: plot.maxY + 18
+                    )
+            }
         }
     }
 
@@ -296,13 +320,6 @@ private struct RHRBaselineChart: View {
             }
         }
     }
-
-    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
-        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
-            return nil
-        }
-        return points[index].id
-    }
 }
 
 private struct RHRXTick: Identifiable {
@@ -314,12 +331,8 @@ private struct RHRXTick: Identifiable {
 }
 
 private struct RHRPatternPanel: View {
-    let detail: RestingHeartRateDetail
+    let displayPoints: [RHRDisplayPoint]
     let timeframe: ScoreTimeframe
-
-    private var displayPoints: [RHRDisplayPoint] {
-        RHRDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -544,7 +557,7 @@ private struct RHRDisplayPoint: Identifiable {
         case .week:
             return ScoreDateFormatters.weekdayLabel(from: date)
         case .month:
-            guard let parsedDate = ScoreDateFormatters.apiDate.date(from: date) else { return date }
+            guard let parsedDate = ScoreDateFormatters.date(fromDay: date) else { return date }
             return String(ScoreDateFormatters.calendar.component(.day, from: parsedDate))
         case .year:
             return ScoreDateFormatters.monthLabel(from: date)

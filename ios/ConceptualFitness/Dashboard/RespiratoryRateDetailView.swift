@@ -11,16 +11,22 @@ struct RespiratoryRateDetailView: View {
             timeframes: [.week, .month, .year],
             initialTimeframe: .week,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                client.cachedDetail(.respiratoryRate, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 try await client.loadRespiratoryRateDetail(date: date, timeframe: timeframe)
+            },
+            prepare: { detail, timeframe in
+                RespiratoryDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
             }
-        ) { detail, timeframe in
+        ) { detail, displayPoints, timeframe in
             VStack(alignment: .leading, spacing: 18) {
-                RespiratorySummaryPanel(detail: detail, timeframe: timeframe)
-                RespiratoryChartPanel(detail: detail, timeframe: timeframe)
+                RespiratorySummaryPanel(detail: detail, displayPoints: displayPoints, timeframe: timeframe)
+                RespiratoryChartPanel(displayPoints: displayPoints, timeframe: timeframe)
                 RespiratoryExplanationPanel()
-                RespiratoryPatternPanel(detail: detail, timeframe: timeframe)
-                RespiratoryContextPanel(detail: detail, timeframe: timeframe)
+                RespiratoryPatternPanel(displayPoints: displayPoints, timeframe: timeframe)
+                RespiratoryContextPanel(detail: detail, displayPoints: displayPoints, timeframe: timeframe)
             }
         }
     }
@@ -28,11 +34,8 @@ struct RespiratoryRateDetailView: View {
 
 private struct RespiratorySummaryPanel: View {
     let detail: RespiratoryRateDetail
+    let displayPoints: [RespiratoryDisplayPoint]
     let timeframe: ScoreTimeframe
-
-    private var displayPoints: [RespiratoryDisplayPoint] {
-        RespiratoryDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     var body: some View {
         MetricHeroPanel(
@@ -89,13 +92,9 @@ private struct RespiratoryExplanationPanel: View {
 }
 
 private struct RespiratoryChartPanel: View {
-    let detail: RespiratoryRateDetail
+    let displayPoints: [RespiratoryDisplayPoint]
     let timeframe: ScoreTimeframe
     @State private var selectedID: String?
-
-    private var displayPoints: [RespiratoryDisplayPoint] {
-        RespiratoryDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     private var selectedPoint: RespiratoryDisplayPoint? {
         if let selectedID, let point = displayPoints.first(where: { $0.id == selectedID }) {
@@ -171,11 +170,6 @@ private struct RespiratoryBaselineChart: View {
         return ((minValue - padding)...(maxValue + padding)).roundedOutward(to: 1)
     }
 
-    private var tickValues: [Double] {
-        let bounds = valueBounds
-        return [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
-    }
-
     private var selectedPoint: RespiratoryDisplayPoint? {
         if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
             return point
@@ -194,38 +188,10 @@ private struct RespiratoryBaselineChart: View {
                 height: max(proxy.size.height - xAxisHeight - 10, 120)
             )
             let bounds = valueBounds
+            let selectedPoint = self.selectedPoint
 
             ZStack(alignment: .topLeading) {
-                ForEach(tickValues, id: \.self) { tick in
-                    let y = respiratoryYPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
-                    Text(respiratoryValueText(tick) ?? "--")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: yAxisWidth - 6, alignment: .trailing)
-                        .position(x: (yAxisWidth - 6) / 2, y: y)
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(width: plot.width, height: 1)
-                        .position(x: plot.midX, y: y)
-                }
-
-                RespiratoryBaselineBandShape(points: points, bounds: bounds)
-                    .fill(Color.teal.opacity(0.14))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
-
-                RespiratoryLineShape(points: points, bounds: bounds, valueKind: .baseline, connectsGaps: true)
-                    .stroke(Color.teal.opacity(0.42), style: StrokeStyle(lineWidth: 1.4, dash: [5, 5]))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
-
-                RespiratoryLineShape(points: points, bounds: bounds, valueKind: .respiratoryRate, connectsGaps: false)
-                    .stroke(Color.teal.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
+                RespiratoryChartScale(points: points, timeframe: timeframe, plot: plot, bounds: bounds)
 
                 if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
                     let x = respiratoryXPosition(index: selectedIndex, count: points.count, width: plot.width) + plot.minX
@@ -258,20 +224,6 @@ private struct RespiratoryBaselineChart: View {
                         }
                     }
                 }
-
-                ForEach(xTickItems) { item in
-                    Text(item.label)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: item.width)
-                        .position(
-                            x: respiratoryXPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
-                            y: plot.maxY + 18
-                        )
-                }
             }
             .contentShape(Rectangle())
             .gesture(
@@ -280,6 +232,75 @@ private struct RespiratoryBaselineChart: View {
                         selectedID = nearestPointID(to: value.location.x - plot.minX, width: plot.width)
                     }
             )
+        }
+    }
+
+    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
+        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
+            return nil
+        }
+        return points[index].id
+    }
+}
+
+private struct RespiratoryChartScale: View {
+    let points: [RespiratoryDisplayPoint]
+    let timeframe: ScoreTimeframe
+    let plot: CGRect
+    let bounds: ClosedRange<Double>
+
+    private var yAxisWidth: CGFloat { plot.minX }
+
+    private var tickValues: [Double] {
+        [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(tickValues, id: \.self) { tick in
+                let y = respiratoryYPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
+                Text(respiratoryValueText(tick) ?? "--")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: yAxisWidth - 6, alignment: .trailing)
+                    .position(x: (yAxisWidth - 6) / 2, y: y)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: plot.width, height: 1)
+                    .position(x: plot.midX, y: y)
+            }
+
+            RespiratoryBaselineBandShape(points: points, bounds: bounds)
+                .fill(Color.teal.opacity(0.14))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            RespiratoryLineShape(points: points, bounds: bounds, valueKind: .baseline, connectsGaps: true)
+                .stroke(Color.teal.opacity(0.42), style: StrokeStyle(lineWidth: 1.4, dash: [5, 5]))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            RespiratoryLineShape(points: points, bounds: bounds, valueKind: .respiratoryRate, connectsGaps: false)
+                .stroke(Color.teal.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            ForEach(xTickItems) { item in
+                Text(item.label)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: item.width)
+                    .position(
+                        x: respiratoryXPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
+                        y: plot.maxY + 18
+                    )
+            }
         }
     }
 
@@ -304,13 +325,6 @@ private struct RespiratoryBaselineChart: View {
             }
         }
     }
-
-    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
-        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
-            return nil
-        }
-        return points[index].id
-    }
 }
 
 private struct RespiratoryXTick: Identifiable {
@@ -322,12 +336,8 @@ private struct RespiratoryXTick: Identifiable {
 }
 
 private struct RespiratoryPatternPanel: View {
-    let detail: RespiratoryRateDetail
+    let displayPoints: [RespiratoryDisplayPoint]
     let timeframe: ScoreTimeframe
-
-    private var displayPoints: [RespiratoryDisplayPoint] {
-        RespiratoryDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -389,11 +399,8 @@ private struct RespiratoryPatternPanel: View {
 
 private struct RespiratoryContextPanel: View {
     let detail: RespiratoryRateDetail
+    let displayPoints: [RespiratoryDisplayPoint]
     let timeframe: ScoreTimeframe
-
-    private var displayPoints: [RespiratoryDisplayPoint] {
-        RespiratoryDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     var body: some View {
         RespiratorySection(title: "Breathing context", systemImage: "wind") {
@@ -604,7 +611,7 @@ private struct RespiratoryDisplayPoint: Identifiable {
         case .week:
             return ScoreDateFormatters.weekdayLabel(from: date)
         case .month:
-            guard let parsedDate = ScoreDateFormatters.apiDate.date(from: date) else { return date }
+            guard let parsedDate = ScoreDateFormatters.date(fromDay: date) else { return date }
             return String(ScoreDateFormatters.calendar.component(.day, from: parsedDate))
         case .year:
             return ScoreDateFormatters.monthLabel(from: date)

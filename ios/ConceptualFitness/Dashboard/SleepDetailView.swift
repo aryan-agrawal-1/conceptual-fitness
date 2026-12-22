@@ -11,6 +11,9 @@ struct SleepDetailView: View {
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .day,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                client.cachedDetail(.sleep, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 try await client.loadSleepDetail(date: date, timeframe: timeframe)
             }
@@ -158,93 +161,117 @@ private struct SleepChartPanel: View {
     }
 }
 
-private struct StageLaneTimelineChart: View {
-    let points: [SleepChartPoint]
-    @State private var selectedIndex: Int?
+private let sleepStageLanes = ["AWAKE", "REM", "LIGHT", "DEEP"]
 
-    private let lanes = ["AWAKE", "REM", "LIGHT", "DEEP"]
-    private let labelWidth: CGFloat = 54
+private struct SleepStageItem {
+    let point: SleepChartPoint
+    let stage: String?
 
-    private var totalMinutes: Double {
-        max(1, sortedPoints.compactMap(\.offsetEndMinutes).max() ?? sortedPoints.reduce(0) { $0 + ($1.durationMinutes ?? 0) })
+    var lane: String? {
+        stage.flatMap { sleepStageLanes.contains($0) ? $0 : nil }
     }
+}
 
-    private var sortedPoints: [SleepChartPoint] {
-        points.sorted {
+private struct SleepStageTimeline {
+    let items: [SleepStageItem]
+    let totalMinutes: Double
+
+    init(points: [SleepChartPoint]) {
+        let sortedPoints = points.sorted {
             ($0.offsetStartMinutes ?? 0, $0.offsetEndMinutes ?? 0) < ($1.offsetStartMinutes ?? 0, $1.offsetEndMinutes ?? 0)
         }
+        items = sortedPoints.map { SleepStageItem(point: $0, stage: normalizedStage($0.stage)) }
+        totalMinutes = max(1, sortedPoints.compactMap(\.offsetEndMinutes).max() ?? sortedPoints.reduce(0) { $0 + ($1.durationMinutes ?? 0) })
+    }
+}
+
+private struct SleepStageLayout {
+    let totalMinutes: Double
+    let plotWidth: CGFloat
+    let plotHeight: CGFloat
+
+    func segmentWidth(for point: SleepChartPoint) -> CGFloat {
+        let duration = point.durationMinutes ?? max(0, (point.offsetEndMinutes ?? 0) - (point.offsetStartMinutes ?? 0))
+        return max(3, plotWidth * CGFloat(duration / totalMinutes))
     }
 
-    private var selectedPoint: SleepChartPoint? {
-        guard let selectedIndex = selectedSafeIndex else { return nil }
-        return sortedPoints[selectedIndex]
+    func xOffset(for point: SleepChartPoint) -> CGFloat {
+        plotWidth * CGFloat((point.offsetStartMinutes ?? 0) / totalMinutes)
+    }
+
+    func xPosition(for point: SleepChartPoint) -> CGFloat {
+        let start = point.offsetStartMinutes ?? 0
+        let end = point.offsetEndMinutes ?? start + (point.durationMinutes ?? 0)
+        return plotWidth * CGFloat(((start + end) / 2) / totalMinutes)
+    }
+
+    func yCenter(for stage: String) -> CGFloat {
+        let index = sleepStageLanes.firstIndex(of: stage) ?? sleepStageLanes.count - 1
+        let laneHeight = plotHeight / CGFloat(sleepStageLanes.count)
+        return laneHeight * (CGFloat(index) + 0.5)
+    }
+
+    var segmentHeight: CGFloat {
+        min(28, max(16, plotHeight / CGFloat(sleepStageLanes.count) * 0.44))
+    }
+}
+
+private struct StageLaneTimelineChart: View {
+    private let timeline: SleepStageTimeline
+    @State private var selectedIndex: Int?
+
+    private let labelWidth: CGFloat = 54
+
+    init(points: [SleepChartPoint]) {
+        timeline = SleepStageTimeline(points: points)
     }
 
     private var selectedSafeIndex: Int? {
-        guard !sortedPoints.isEmpty, let selectedIndex else { return nil }
-        return min(max(selectedIndex, 0), sortedPoints.count - 1)
+        guard !timeline.items.isEmpty, let selectedIndex else { return nil }
+        return min(max(selectedIndex, 0), timeline.items.count - 1)
     }
 
     var body: some View {
+        let selectedSafeIndex = self.selectedSafeIndex
         VStack(alignment: .leading, spacing: 16) {
-            selectedReadout
+            readout(for: selectedSafeIndex.map { timeline.items[$0].point })
 
             GeometryReader { proxy in
                 let axisHeight: CGFloat = 22
-                let plotHeight = max(1, proxy.size.height - axisHeight)
-                let plotWidth = max(1, proxy.size.width - labelWidth)
+                let layout = SleepStageLayout(
+                    totalMinutes: timeline.totalMinutes,
+                    plotWidth: max(1, proxy.size.width - labelWidth),
+                    plotHeight: max(1, proxy.size.height - axisHeight)
+                )
 
                 ZStack(alignment: .topLeading) {
-                    laneLabels(plotHeight: plotHeight)
-                    plotBackground(width: plotWidth, height: plotHeight)
-                        .offset(x: labelWidth)
+                    StageLaneBackdrop(timeline: timeline, layout: layout, labelWidth: labelWidth)
 
-                    ForEach(Array(sortedPoints.enumerated().dropFirst()), id: \.offset) { index, point in
-                        if let previousStage = normalizedStage(sortedPoints[index - 1].stage),
-                           let currentStage = normalizedStage(point.stage),
-                           previousStage != currentStage,
-                           lanes.contains(previousStage),
-                           lanes.contains(currentStage) {
-                            transitionConnector(
-                                from: previousStage,
-                                to: currentStage,
-                                point: point,
-                                plotWidth: plotWidth,
-                                plotHeight: plotHeight
-                            )
-                            .offset(x: labelWidth)
-                        }
-                    }
-
-                    ForEach(Array(sortedPoints.enumerated()), id: \.offset) { index, point in
-                        if let stage = normalizedStage(point.stage), lanes.contains(stage) {
-                            stageSegment(
-                                point: point,
+                    ForEach(Array(timeline.items.enumerated()), id: \.offset) { index, item in
+                        if let stage = item.lane {
+                            StageLaneSegment(
+                                point: item.point,
                                 stage: stage,
                                 isSelected: index == selectedSafeIndex,
-                                plotWidth: plotWidth,
-                                plotHeight: plotHeight
+                                layout: layout
                             )
                             .offset(x: labelWidth)
                         }
                     }
 
-                    if let selectedIndex = selectedSafeIndex {
+                    if let selectedSafeIndex {
                         selectionLine(
-                            x: labelWidth + xPosition(for: sortedPoints[selectedIndex], width: plotWidth),
+                            x: labelWidth + layout.xPosition(for: timeline.items[selectedSafeIndex].point),
                             topPadding: 0,
-                            plotHeight: plotHeight
+                            plotHeight: layout.plotHeight
                         )
                     }
-
-                    timelineAxis(plotWidth: plotWidth)
-                        .offset(x: labelWidth, y: plotHeight)
                 }
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            selectSegment(atX: value.location.x - labelWidth, width: plotWidth)
+                            selectSegment(atX: value.location.x - labelWidth, width: layout.plotWidth)
                         }
                 )
             }
@@ -252,7 +279,7 @@ private struct StageLaneTimelineChart: View {
     }
 
     @ViewBuilder
-    private var selectedReadout: some View {
+    private func readout(for selectedPoint: SleepChartPoint?) -> some View {
         if let selectedPoint {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(stageTitle(selectedPoint.stage))
@@ -271,110 +298,12 @@ private struct StageLaneTimelineChart: View {
         }
     }
 
-    private func laneLabels(plotHeight: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(lanes, id: \.self) { lane in
-                Text(stageTitle(lane))
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(width: labelWidth - 8, alignment: .leading)
-                    .position(x: (labelWidth - 8) / 2, y: yCenter(for: lane, height: plotHeight))
-            }
-        }
-    }
-
-    private func plotBackground(width: CGFloat, height: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(.primary.opacity(0.045))
-            ForEach(1..<lanes.count, id: \.self) { index in
-                let y = height * CGFloat(index) / CGFloat(lanes.count)
-                Path { path in
-                    path.move(to: CGPoint(x: 0, y: y))
-                    path.addLine(to: CGPoint(x: width, y: y))
-                }
-                .stroke(.primary.opacity(0.12), lineWidth: 1)
-            }
-        }
-        .frame(width: width, height: height)
-    }
-
-    private func stageSegment(
-        point: SleepChartPoint,
-        stage: String,
-        isSelected: Bool,
-        plotWidth: CGFloat,
-        plotHeight: CGFloat
-    ) -> some View {
-        let x = xOffset(for: point, width: plotWidth)
-        let width = segmentWidth(for: point, width: plotWidth)
-        let height = segmentHeight(for: plotHeight)
-
-        return RoundedRectangle(cornerRadius: height / 2.6, style: .continuous)
-            .fill(stageColor(stage).gradient)
-            .frame(width: width, height: height)
-            .overlay {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: height / 2.6, style: .continuous)
-                        .stroke(HealthTheme.card, lineWidth: 2)
-                }
-            }
-            .shadow(color: stageColor(stage).opacity(isSelected ? 0.35 : 0.16), radius: isSelected ? 8 : 4, y: 2)
-            .position(x: x + width / 2, y: yCenter(for: stage, height: plotHeight))
-            .accessibilityLabel("\(stageTitle(stage)), \(point.startClock ?? "--") to \(point.endClock ?? "--"), \(stageDurationText(point.durationMinutes))")
-    }
-
-    private func transitionConnector(
-        from previousStage: String,
-        to currentStage: String,
-        point: SleepChartPoint,
-        plotWidth: CGFloat,
-        plotHeight: CGFloat
-    ) -> some View {
-        let x = xOffset(for: point, width: plotWidth)
-        let previousY = yCenter(for: previousStage, height: plotHeight)
-        let currentY = yCenter(for: currentStage, height: plotHeight)
-        let segmentHeight = segmentHeight(for: plotHeight)
-        let connectorHeight = max(2, abs(currentY - previousY) - segmentHeight * 0.72)
-
-        return Capsule()
-            .fill(stageColor(currentStage).opacity(0.16))
-            .frame(width: 1.5, height: connectorHeight)
-            .position(x: x, y: (previousY + currentY) / 2)
-            .accessibilityHidden(true)
-    }
-
-    private func segmentWidth(for point: SleepChartPoint, width: CGFloat) -> CGFloat {
-        let duration = point.durationMinutes ?? max(0, (point.offsetEndMinutes ?? 0) - (point.offsetStartMinutes ?? 0))
-        return max(3, width * CGFloat(duration / totalMinutes))
-    }
-
-    private func xOffset(for point: SleepChartPoint, width: CGFloat) -> CGFloat {
-        width * CGFloat((point.offsetStartMinutes ?? 0) / totalMinutes)
-    }
-
-    private func xPosition(for point: SleepChartPoint, width: CGFloat) -> CGFloat {
-        let start = point.offsetStartMinutes ?? 0
-        let end = point.offsetEndMinutes ?? start + (point.durationMinutes ?? 0)
-        return width * CGFloat(((start + end) / 2) / totalMinutes)
-    }
-
-    private func yCenter(for stage: String, height: CGFloat) -> CGFloat {
-        let index = lanes.firstIndex(of: stage) ?? lanes.count - 1
-        let laneHeight = height / CGFloat(lanes.count)
-        return laneHeight * (CGFloat(index) + 0.5)
-    }
-
-    private func segmentHeight(for plotHeight: CGFloat) -> CGFloat {
-        min(28, max(16, plotHeight / CGFloat(lanes.count) * 0.44))
-    }
-
     private func selectSegment(atX x: CGFloat, width: CGFloat) {
-        guard !sortedPoints.isEmpty else { return }
+        guard !timeline.items.isEmpty else { return }
         let clampedX = min(max(x, 0), width)
-        let minute = Double(clampedX / width) * totalMinutes
-        if let containingIndex = sortedPoints.firstIndex(where: { point in
+        let minute = Double(clampedX / width) * timeline.totalMinutes
+        if let containingIndex = timeline.items.firstIndex(where: { item in
+            let point = item.point
             let start = point.offsetStartMinutes ?? 0
             let end = point.offsetEndMinutes ?? start + (point.durationMinutes ?? 0)
             return minute >= start && minute <= end
@@ -382,8 +311,8 @@ private struct StageLaneTimelineChart: View {
             selectedIndex = containingIndex
             return
         }
-        selectedIndex = sortedPoints.enumerated().min { left, right in
-            distance(from: minute, to: left.element) < distance(from: minute, to: right.element)
+        selectedIndex = timeline.items.enumerated().min { left, right in
+            distance(from: minute, to: left.element.point) < distance(from: minute, to: right.element.point)
         }?.offset
     }
 
@@ -394,23 +323,121 @@ private struct StageLaneTimelineChart: View {
         if minute > end { return minute - end }
         return 0
     }
+}
 
-    private func timelineAxis(plotWidth: CGFloat) -> some View {
+private struct StageLaneSegment: View {
+    let point: SleepChartPoint
+    let stage: String
+    let isSelected: Bool
+    let layout: SleepStageLayout
+
+    var body: some View {
+        let x = layout.xOffset(for: point)
+        let width = layout.segmentWidth(for: point)
+        let height = layout.segmentHeight
+
+        RoundedRectangle(cornerRadius: height / 2.6, style: .continuous)
+            .fill(stageColor(stage).gradient)
+            .frame(width: width, height: height)
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: height / 2.6, style: .continuous)
+                        .stroke(HealthTheme.card, lineWidth: 2)
+                }
+            }
+            .shadow(color: stageColor(stage).opacity(isSelected ? 0.35 : 0.16), radius: isSelected ? 8 : 4, y: 2)
+            .position(x: x + width / 2, y: layout.yCenter(for: stage))
+            .accessibilityLabel("\(stageTitle(stage)), \(point.startClock ?? "--") to \(point.endClock ?? "--"), \(stageDurationText(point.durationMinutes))")
+    }
+}
+
+private struct StageLaneBackdrop: View {
+    let timeline: SleepStageTimeline
+    let layout: SleepStageLayout
+    let labelWidth: CGFloat
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            laneLabels
+            plotBackground
+                .offset(x: labelWidth)
+
+            ForEach(Array(timeline.items.enumerated().dropFirst()), id: \.offset) { index, item in
+                if let previousStage = timeline.items[index - 1].lane,
+                   let currentStage = item.lane,
+                   previousStage != currentStage {
+                    transitionConnector(from: previousStage, to: currentStage, point: item.point)
+                        .offset(x: labelWidth)
+                }
+            }
+
+            timelineAxis
+                .offset(x: labelWidth, y: layout.plotHeight)
+        }
+    }
+
+    private var laneLabels: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(sleepStageLanes, id: \.self) { lane in
+                Text(stageTitle(lane))
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(width: labelWidth - 8, alignment: .leading)
+                    .position(x: (labelWidth - 8) / 2, y: layout.yCenter(for: lane))
+            }
+        }
+    }
+
+    private var plotBackground: some View {
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.primary.opacity(0.045))
+            ForEach(1..<sleepStageLanes.count, id: \.self) { index in
+                let y = layout.plotHeight * CGFloat(index) / CGFloat(sleepStageLanes.count)
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: layout.plotWidth, y: y))
+                }
+                .stroke(.primary.opacity(0.12), lineWidth: 1)
+            }
+        }
+        .frame(width: layout.plotWidth, height: layout.plotHeight)
+    }
+
+    private func transitionConnector(
+        from previousStage: String,
+        to currentStage: String,
+        point: SleepChartPoint
+    ) -> some View {
+        let x = layout.xOffset(for: point)
+        let previousY = layout.yCenter(for: previousStage)
+        let currentY = layout.yCenter(for: currentStage)
+        let connectorHeight = max(2, abs(currentY - previousY) - layout.segmentHeight * 0.72)
+
+        return Capsule()
+            .fill(stageColor(currentStage).opacity(0.16))
+            .frame(width: 1.5, height: connectorHeight)
+            .position(x: x, y: (previousY + currentY) / 2)
+            .accessibilityHidden(true)
+    }
+
+    private var timelineAxis: some View {
         HStack {
-            Text(sortedPoints.first?.startClock ?? "--")
+            Text(timeline.items.first?.point.startClock ?? "--")
             Spacer()
             Text(midpointClock)
             Spacer()
-            Text(sortedPoints.last?.endClock ?? "--")
+            Text(timeline.items.last?.point.endClock ?? "--")
         }
         .font(.caption.weight(.bold))
         .foregroundStyle(.secondary)
-        .frame(width: plotWidth)
+        .frame(width: layout.plotWidth)
     }
 
     private var midpointClock: String {
-        guard let first = sortedPoints.first, let start = first.startMinute else { return "--" }
-        let middle = start + Int((totalMinutes / 2).rounded())
+        guard let first = timeline.items.first?.point, let start = first.startMinute else { return "--" }
+        let middle = start + Int((timeline.totalMinutes / 2).rounded())
         return clockText(forAbsoluteMinute: middle)
     }
 }
@@ -556,26 +583,12 @@ private struct StageLegend: View {
 
 private struct WeeklySleepPatternChart: View {
     let points: [SleepChartPoint]
+    private let scale: SleepPatternScale
     @State private var selectedID: String?
 
-    private var validPoints: [SleepChartPoint] {
-        points.filter { $0.sleepStartMinute != nil && $0.sleepEndMinute != nil }
-    }
-
-    private var hasEveningStarts: Bool {
-        validPoints.contains { ($0.sleepStartMinute ?? 0) >= 12 * 60 }
-    }
-
-    private var axisStart: Int {
-        validPoints.compactMap { normalizedSleepStart($0) }.min() ?? 20 * 60
-    }
-
-    private var axisEnd: Int {
-        validPoints.compactMap { normalizedSleepEnd($0) }.max() ?? (10 * 60 + 1440)
-    }
-
-    private var axisSpan: Int {
-        max(60, axisEnd - axisStart)
+    init(points: [SleepChartPoint]) {
+        self.points = points
+        scale = SleepPatternScale(points: points)
     }
 
     private var selectedPoint: SleepChartPoint? {
@@ -590,6 +603,7 @@ private struct WeeklySleepPatternChart: View {
             selectedReadout
 
             GeometryReader { _ in
+                let selectedID = selectedPoint?.id
                 VStack(spacing: 5) {
                     ForEach(points) { point in
                         HStack(spacing: 10) {
@@ -606,17 +620,17 @@ private struct WeeklySleepPatternChart: View {
                                         .frame(height: 10)
                                     if let start = point.sleepStartMinute, let end = point.sleepEndMinute {
                                         Button {
-                                            selectedID = point.id
+                                            self.selectedID = point.id
                                         } label: {
                                             Capsule()
                                                 .fill(sleepColor(point.sleepBand).gradient)
                                                 .frame(
-                                                    width: max(6, barWidth(start: start, end: end, width: railProxy.size.width)),
-                                                    height: point.id == selectedPoint?.id ? 14 : 10
+                                                    width: max(6, scale.barWidth(start: start, end: end, width: railProxy.size.width)),
+                                                    height: point.id == selectedID ? 14 : 10
                                                 )
                                         }
                                         .buttonStyle(.plain)
-                                        .offset(x: barOffset(start: start, width: railProxy.size.width))
+                                        .offset(x: scale.barOffset(start: start, width: railProxy.size.width))
                                         .accessibilityLabel("\(point.label(for: .week)), \(minutesText(point.durationMinutes)) sleep")
                                     }
                                 }
@@ -627,11 +641,11 @@ private struct WeeklySleepPatternChart: View {
                     }
 
                     HStack {
-                        Text(clockText(forAbsoluteMinute: axisStart))
+                        Text(clockText(forAbsoluteMinute: scale.axisStart))
                         Spacer()
-                        Text(clockText(forAbsoluteMinute: axisStart + axisSpan / 2))
+                        Text(clockText(forAbsoluteMinute: scale.axisStart + scale.axisSpan / 2))
                         Spacer()
-                        Text(clockText(forAbsoluteMinute: axisEnd))
+                        Text(clockText(forAbsoluteMinute: scale.axisEnd))
                     }
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.secondary)
@@ -659,33 +673,43 @@ private struct WeeklySleepPatternChart: View {
                 .foregroundStyle(.secondary)
         }
     }
+}
+
+private struct SleepPatternScale {
+    private let hasEveningStarts: Bool
+    private(set) var axisStart = 20 * 60
+    private(set) var axisEnd = 10 * 60 + 1440
+
+    var axisSpan: Int {
+        max(60, axisEnd - axisStart)
+    }
+
+    init(points: [SleepChartPoint]) {
+        let nights = points.compactMap { point -> (start: Int, end: Int)? in
+            guard let start = point.sleepStartMinute, let end = point.sleepEndMinute else { return nil }
+            return (start, end)
+        }
+        hasEveningStarts = nights.contains { $0.start >= 12 * 60 }
+        axisStart = nights.map { normalized($0.start) }.min() ?? axisStart
+        axisEnd = nights.map { normalizedEnd(start: $0.start, end: $0.end) }.max() ?? axisEnd
+    }
 
     private func normalized(_ minute: Int) -> Int {
         hasEveningStarts && minute < 12 * 60 ? minute + 1440 : minute
     }
 
-    private func barOffset(start: Int, width: CGFloat) -> CGFloat {
+    func barOffset(start: Int, width: CGFloat) -> CGFloat {
         let value = max(0, min(axisSpan, normalized(start) - axisStart))
         return width * CGFloat(value) / CGFloat(axisSpan)
     }
 
-    private func barWidth(start: Int, end: Int, width: CGFloat) -> CGFloat {
+    func barWidth(start: Int, end: Int, width: CGFloat) -> CGFloat {
         let normalizedStart = normalized(start)
-        var normalizedEnd = normalized(end)
-        if normalizedEnd <= normalizedStart {
-            normalizedEnd += 1440
-        }
-        let duration = max(1, min(axisSpan, normalizedEnd - normalizedStart))
+        let duration = max(1, min(axisSpan, normalizedEnd(start: start, end: end) - normalizedStart))
         return width * CGFloat(duration) / CGFloat(axisSpan)
     }
 
-    private func normalizedSleepStart(_ point: SleepChartPoint) -> Int? {
-        guard let start = point.sleepStartMinute else { return nil }
-        return normalized(start)
-    }
-
-    private func normalizedSleepEnd(_ point: SleepChartPoint) -> Int? {
-        guard let start = point.sleepStartMinute, let end = point.sleepEndMinute else { return nil }
+    private func normalizedEnd(start: Int, end: Int) -> Int {
         let normalizedStart = normalized(start)
         var normalizedEnd = normalized(end)
         if normalizedEnd <= normalizedStart {
@@ -717,6 +741,8 @@ private struct SleepDailyBarChart: View {
 
             GeometryReader { proxy in
                 let chartHeight = proxy.size.height - 24
+                let selectedPoint = self.selectedPoint
+                let maxMinutes = self.maxMinutes
                 ZStack(alignment: .bottomLeading) {
                     if let target = averageTarget {
                         let y = chartHeight - chartHeight * CGFloat(target / maxMinutes)
@@ -741,25 +767,35 @@ private struct SleepDailyBarChart: View {
 
                     HStack(alignment: .bottom, spacing: points.count > 20 ? 4 : 7) {
                         ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                            VStack(spacing: 6) {
-                                Button {
-                                    selectedID = point.id
-                                } label: {
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(sleepColor(point.sleepBand).gradient)
-                                        .opacity(point.durationMinutes == nil ? 0.22 : 1)
-                                        .frame(height: max(4, chartHeight * CGFloat((point.durationMinutes ?? 0) / maxMinutes)))
-                                }
-                                .buttonStyle(.plain)
+                            let barHeight = max(4, chartHeight * CGFloat((point.durationMinutes ?? 0) / maxMinutes))
+                            ChartMark(key: ChartMarkKey(
+                                id: point.id,
+                                isSelected: point.id == selectedPoint?.id,
+                                value: point.durationMinutes,
+                                band: point.sleepBand,
+                                markCount: points.count,
+                                geometry: CGRect(x: 0, y: 0, width: proxy.size.width, height: barHeight)
+                            )) {
+                                VStack(spacing: 6) {
+                                    Button {
+                                        selectedID = point.id
+                                    } label: {
+                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            .fill(sleepColor(point.sleepBand).gradient)
+                                            .opacity(point.durationMinutes == nil ? 0.22 : 1)
+                                            .frame(height: barHeight)
+                                    }
+                                    .buttonStyle(.plain)
 
-                                Text(xTickLabel(for: point, index: index))
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(point.id == selectedPoint?.id ? .primary : .secondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.58)
-                                    .frame(height: 18)
+                                    Text(xTickLabel(for: point, index: index))
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(point.id == selectedPoint?.id ? .primary : .secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.58)
+                                        .frame(height: 18)
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         }
                     }
                     .contentShape(Rectangle())
@@ -842,6 +878,8 @@ private struct SleepMonthlyBarChart: View {
 
             GeometryReader { proxy in
                 let chartHeight = proxy.size.height - 24
+                let selectedPoint = self.selectedPoint
+                let maxMinutes = self.maxMinutes
                 ZStack(alignment: .bottomLeading) {
                     if let target = averageTarget {
                         let y = chartHeight - chartHeight * CGFloat(target / maxMinutes)
@@ -866,25 +904,35 @@ private struct SleepMonthlyBarChart: View {
 
                     HStack(alignment: .bottom, spacing: 6) {
                         ForEach(points) { point in
-                            VStack(spacing: 7) {
-                                Button {
-                                    selectedID = point.id
-                                } label: {
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(sleepColor(for: point.averageScore).gradient)
-                                        .opacity(point.averageSleepMinutes == nil ? 0.22 : 1)
-                                        .frame(height: max(4, chartHeight * CGFloat((point.averageSleepMinutes ?? 0) / maxMinutes)))
-                                }
-                                .buttonStyle(.plain)
+                            let barHeight = max(4, chartHeight * CGFloat((point.averageSleepMinutes ?? 0) / maxMinutes))
+                            ChartMark(key: ChartMarkKey(
+                                id: point.id,
+                                isSelected: point.id == selectedPoint?.id,
+                                value: point.averageSleepMinutes,
+                                band: point.averageScore.map { "\($0)" },
+                                markCount: points.count,
+                                geometry: CGRect(x: 0, y: 0, width: proxy.size.width, height: barHeight)
+                            )) {
+                                VStack(spacing: 7) {
+                                    Button {
+                                        selectedID = point.id
+                                    } label: {
+                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            .fill(sleepColor(for: point.averageScore).gradient)
+                                            .opacity(point.averageSleepMinutes == nil ? 0.22 : 1)
+                                            .frame(height: barHeight)
+                                    }
+                                    .buttonStyle(.plain)
 
-                                Text(point.label(for: .year))
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(point.id == selectedPoint?.id ? .primary : .secondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.6)
-                                    .frame(height: 18)
+                                    Text(point.label(for: .year))
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(point.id == selectedPoint?.id ? .primary : .secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.6)
+                                        .frame(height: 18)
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         }
                     }
                     .contentShape(Rectangle())

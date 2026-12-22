@@ -13,34 +13,46 @@ struct StepsDetailView: View {
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .day,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                client.cachedDetail(.steps, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 try await client.loadStepsDetail(date: date, timeframe: timeframe)
-            }
-        ) { detail, timeframe in
+            },
+            prepare: StepsChartData.init
+        ) { detail, chartData, timeframe in
             VStack(alignment: .leading, spacing: 18) {
-                StepsSummaryPanel(detail: detail, timeframe: timeframe, dailyGoal: dailyGoal)
-                StepsChartPanel(detail: detail, timeframe: timeframe, dailyGoal: dailyGoal)
-                StepsPatternPanel(detail: detail, timeframe: timeframe, dailyGoal: dailyGoal)
+                StepsSummaryPanel(detail: detail, chartData: chartData, timeframe: timeframe, dailyGoal: dailyGoal)
+                StepsChartPanel(chartData: chartData, timeframe: timeframe, dailyGoal: dailyGoal)
+                StepsPatternPanel(chartData: chartData, timeframe: timeframe, dailyGoal: dailyGoal)
                 if timeframe != .day {
-                    StepsConsistencyPanel(detail: detail, timeframe: timeframe, dailyGoal: dailyGoal)
+                    StepsConsistencyPanel(detail: detail, chartData: chartData, timeframe: timeframe, dailyGoal: dailyGoal)
                 }
             }
         }
     }
 }
 
+private struct StepsChartData {
+    let dailyValues: [Double]
+    let dailyPoints: [StepsDailyPoint]
+    let hourlyPoints: [StepsHourlyPoint]
+
+    init(detail: StepsDetail, timeframe: ScoreTimeframe) {
+        let elapsedPoints = detail.chart.points.elapsedByDate()
+        dailyValues = elapsedPoints.compactMap(\.item.value)
+        dailyPoints = StepsDailyPoint.points(from: elapsedPoints, timeframe: timeframe)
+        hourlyPoints = timeframe == .day ? StepsHourlyPoint.points(from: detail.intraday.points) : []
+    }
+}
+
 private struct StepsSummaryPanel: View {
     let detail: StepsDetail
+    let chartData: StepsChartData
     let timeframe: ScoreTimeframe
     let dailyGoal: Double
 
-    private var dailyPoints: [StepsDailyPoint] {
-        StepsDailyPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
-
-    private var rawDailyValues: [Double] {
-        stepsValues(from: detail.chart.points)
-    }
+    private var rawDailyValues: [Double] { chartData.dailyValues }
 
     private var periodTotal: Double {
         rawDailyValues.reduce(0, +)
@@ -123,18 +135,13 @@ private struct StepsSummaryPanel: View {
 }
 
 private struct StepsChartPanel: View {
-    let detail: StepsDetail
+    let chartData: StepsChartData
     let timeframe: ScoreTimeframe
     let dailyGoal: Double
     @State private var selectedID: String?
 
-    private var dailyPoints: [StepsDailyPoint] {
-        StepsDailyPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
-
-    private var hourlyPoints: [StepsHourlyPoint] {
-        StepsHourlyPoint.points(from: detail.intraday.points)
-    }
+    private var dailyPoints: [StepsDailyPoint] { chartData.dailyPoints }
+    private var hourlyPoints: [StepsHourlyPoint] { chartData.hourlyPoints }
 
     private var selectedDailyPoint: StepsDailyPoint? {
         if let selectedID, let point = dailyPoints.first(where: { $0.id == selectedID }) {
@@ -208,17 +215,6 @@ private struct StepsHourlyBarChart: View {
     let points: [StepsHourlyPoint]
     @Binding var selectedID: String?
 
-    private var selectedPoint: StepsHourlyPoint? {
-        if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
-            return point
-        }
-        return points.max { ($0.value ?? 0) < ($1.value ?? 0) }
-    }
-
-    private var maxValue: Double {
-        max(points.compactMap(\.value).max() ?? 0, 100)
-    }
-
     var body: some View {
         GeometryReader { proxy in
             let yAxisWidth: CGFloat = 38
@@ -229,52 +225,9 @@ private struct StepsHourlyBarChart: View {
                 width: max(proxy.size.width - yAxisWidth, 1),
                 height: max(proxy.size.height - xAxisHeight - 10, 120)
             )
-            let count = max(points.count, 1)
-            let step = plot.width / CGFloat(count)
-            let barWidth = max(4, min(14, step * 0.62))
 
             ZStack(alignment: .topLeading) {
-                ForEach(tickValues, id: \.self) { tick in
-                    let y = plot.minY + plot.height - CGFloat(tick / maxValue) * plot.height
-                    Text(compactStepsText(tick))
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: yAxisWidth - 6, alignment: .trailing)
-                        .position(x: (yAxisWidth - 6) / 2, y: y)
-                    if tick > 0 {
-                        Rectangle()
-                            .fill(Color.primary.opacity(0.08))
-                            .frame(width: plot.width, height: 1)
-                            .position(x: plot.midX, y: y)
-                    }
-                }
-
-                ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                    let value = point.value ?? 0
-                    let height = max(3, CGFloat(value / maxValue) * plot.height)
-                    let x = plot.minX + CGFloat(index) * step + step / 2
-                    let y = plot.maxY - height / 2
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color.blue.opacity(0.76).gradient)
-                        .frame(width: barWidth, height: height)
-                        .position(x: x, y: y)
-                        .accessibilityLabel("\(point.readoutLabel), \(stepsText(point.value))")
-                }
-
-                ForEach(hourTickIndexes, id: \.self) { index in
-                    Text(points[index].axisLabel)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .frame(width: 36)
-                        .position(
-                            x: plot.minX + CGFloat(index) * step + step / 2,
-                            y: plot.maxY + 18
-                        )
-                }
+                StepsHourlyBars(points: points, plot: plot)
             }
             .contentShape(Rectangle())
             .gesture(
@@ -286,12 +239,112 @@ private struct StepsHourlyBarChart: View {
         }
     }
 
-    private var hourTickIndexes: [Int] {
-        [0, 6, 12, 18, 23].filter { $0 < points.count }
+    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
+        guard let index = SharedChartGeometry.nearestBucketIndex(to: x, width: width, count: points.count) else {
+            return nil
+        }
+        return points[index].id
+    }
+}
+
+private struct StepsHourlyBars: View {
+    let points: [StepsHourlyPoint]
+    let plot: CGRect
+
+    private var yAxisWidth: CGFloat { plot.minX }
+
+    private var maxValue: Double {
+        max(points.compactMap(\.value).max() ?? 0, 100)
     }
 
     private var tickValues: [Double] {
         [maxValue, maxValue / 2, 0]
+    }
+
+    var body: some View {
+        let maxValue = self.maxValue
+        let count = max(points.count, 1)
+        let step = plot.width / CGFloat(count)
+        let barWidth = max(4, min(14, step * 0.62))
+
+        ZStack(alignment: .topLeading) {
+            ForEach(tickValues, id: \.self) { tick in
+                let y = plot.minY + plot.height - CGFloat(tick / maxValue) * plot.height
+                Text(compactStepsText(tick))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: yAxisWidth - 6, alignment: .trailing)
+                    .position(x: (yAxisWidth - 6) / 2, y: y)
+                if tick > 0 {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: plot.width, height: 1)
+                        .position(x: plot.midX, y: y)
+                }
+            }
+
+            ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
+                let value = point.value ?? 0
+                let height = max(3, CGFloat(value / maxValue) * plot.height)
+                let x = plot.minX + CGFloat(index) * step + step / 2
+                let y = plot.maxY - height / 2
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(Color.blue.opacity(0.76).gradient)
+                    .frame(width: barWidth, height: height)
+                    .position(x: x, y: y)
+                    .accessibilityLabel("\(point.readoutLabel), \(stepsText(point.value))")
+            }
+
+            ForEach(hourTickIndexes, id: \.self) { index in
+                Text(points[index].axisLabel)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .frame(width: 36)
+                    .position(
+                        x: plot.minX + CGFloat(index) * step + step / 2,
+                        y: plot.maxY + 18
+                    )
+            }
+        }
+    }
+
+    private var hourTickIndexes: [Int] {
+        [0, 6, 12, 18, 23].filter { $0 < points.count }
+    }
+}
+
+private struct StepsDailyBarChart: View {
+    let points: [StepsDailyPoint]
+    let timeframe: ScoreTimeframe
+    let dailyGoal: Double
+    @Binding var selectedID: String?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let yAxisWidth: CGFloat = 38
+            let xAxisHeight: CGFloat = 28
+            let plot = CGRect(
+                x: yAxisWidth,
+                y: 8,
+                width: max(proxy.size.width - yAxisWidth, 1),
+                height: max(proxy.size.height - xAxisHeight - 10, 120)
+            )
+
+            ZStack(alignment: .topLeading) {
+                StepsDailyBars(points: points, timeframe: timeframe, dailyGoal: dailyGoal, plot: plot)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        selectedID = nearestPointID(to: value.location.x - plot.minX, width: plot.width)
+                    }
+            )
+        }
     }
 
     private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
@@ -302,18 +355,13 @@ private struct StepsHourlyBarChart: View {
     }
 }
 
-private struct StepsDailyBarChart: View {
+private struct StepsDailyBars: View {
     let points: [StepsDailyPoint]
     let timeframe: ScoreTimeframe
     let dailyGoal: Double
-    @Binding var selectedID: String?
+    let plot: CGRect
 
-    private var selectedPoint: StepsDailyPoint? {
-        if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
-            return point
-        }
-        return points.last(where: { $0.value != nil })
-    }
+    private var yAxisWidth: CGFloat { plot.minX }
 
     private var rawMaxValue: Double {
         max(points.compactMap(\.value).max() ?? 0, dailyGoal, 100)
@@ -333,71 +381,55 @@ private struct StepsDailyBarChart: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let yAxisWidth: CGFloat = 38
-            let xAxisHeight: CGFloat = 28
-            let plot = CGRect(
-                x: yAxisWidth,
-                y: 8,
-                width: max(proxy.size.width - yAxisWidth, 1),
-                height: max(proxy.size.height - xAxisHeight - 10, 120)
-            )
-            let count = max(points.count, 1)
-            let step = plot.width / CGFloat(count)
-            let barWidth = max(5, min(timeframe == .year ? 18 : 16, step * 0.62))
+        let maxValue = self.maxValue
+        let count = max(points.count, 1)
+        let step = plot.width / CGFloat(count)
+        let barWidth = max(5, min(timeframe == .year ? 18 : 16, step * 0.62))
 
-            ZStack(alignment: .topLeading) {
-                ForEach(tickValues, id: \.self) { tick in
-                    let y = plot.maxY - CGFloat(tick / maxValue) * plot.height
-                    Text(compactStepsText(tick))
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: yAxisWidth - 6, alignment: .trailing)
-                        .position(x: (yAxisWidth - 6) / 2, y: y)
-                    if tick > 0 {
-                        Rectangle()
-                            .fill(Color.primary.opacity(0.08))
-                            .frame(width: plot.width, height: 1)
-                            .position(x: plot.midX, y: y)
-                    }
-                }
-
-                ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                    let value = point.value ?? 0
-                    let height = max(value > 0 ? 3 : 0, CGFloat(value / maxValue) * plot.height)
-                    let x = plot.minX + CGFloat(index) * step + step / 2
-                    let y = plot.maxY - height / 2
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color.blue.opacity(0.76).gradient)
-                        .frame(width: barWidth, height: height)
-                        .position(x: x, y: y)
-                        .accessibilityLabel("\(point.readoutLabel(for: timeframe)), \(stepsText(point.value))")
-                }
-
-                ForEach(xTickIndexes, id: \.self) { index in
-                    Text(points[index].axisLabel(for: timeframe))
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: timeframe == .year ? 30 : 36)
-                        .position(
-                            x: plot.minX + CGFloat(index) * step + step / 2,
-                            y: plot.maxY + 18
-                        )
+        ZStack(alignment: .topLeading) {
+            ForEach(tickValues, id: \.self) { tick in
+                let y = plot.maxY - CGFloat(tick / maxValue) * plot.height
+                Text(compactStepsText(tick))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: yAxisWidth - 6, alignment: .trailing)
+                    .position(x: (yAxisWidth - 6) / 2, y: y)
+                if tick > 0 {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: plot.width, height: 1)
+                        .position(x: plot.midX, y: y)
                 }
             }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        selectedID = nearestPointID(to: value.location.x - plot.minX, width: plot.width)
-                    }
-            )
+
+            ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
+                let value = point.value ?? 0
+                let height = max(value > 0 ? 3 : 0, CGFloat(value / maxValue) * plot.height)
+                let x = plot.minX + CGFloat(index) * step + step / 2
+                let y = plot.maxY - height / 2
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(Color.blue.opacity(0.76).gradient)
+                    .frame(width: barWidth, height: height)
+                    .position(x: x, y: y)
+                    .accessibilityLabel("\(point.readoutLabel(for: timeframe)), \(stepsText(point.value))")
+            }
+
+            ForEach(xTickIndexes, id: \.self) { index in
+                Text(points[index].axisLabel(for: timeframe))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: timeframe == .year ? 30 : 36)
+                    .position(
+                        x: plot.minX + CGFloat(index) * step + step / 2,
+                        y: plot.maxY + 18
+                    )
+            }
         }
     }
 
@@ -414,27 +446,15 @@ private struct StepsDailyBarChart: View {
             return Array(points.indices)
         }
     }
-
-    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
-        guard let index = SharedChartGeometry.nearestBucketIndex(to: x, width: width, count: points.count) else {
-            return nil
-        }
-        return points[index].id
-    }
 }
 
 private struct StepsPatternPanel: View {
-    let detail: StepsDetail
+    let chartData: StepsChartData
     let timeframe: ScoreTimeframe
     let dailyGoal: Double
 
-    private var dailyPoints: [StepsDailyPoint] {
-        StepsDailyPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
-
-    private var hourlyPoints: [StepsHourlyPoint] {
-        StepsHourlyPoint.points(from: detail.intraday.points)
-    }
+    private var dailyPoints: [StepsDailyPoint] { chartData.dailyPoints }
+    private var hourlyPoints: [StepsHourlyPoint] { chartData.hourlyPoints }
 
     var body: some View {
         StepsSection(title: title, systemImage: "square.grid.3x3.fill") {
@@ -609,16 +629,12 @@ private struct StepsGoalLegend: View {
 
 private struct StepsConsistencyPanel: View {
     let detail: StepsDetail
+    let chartData: StepsChartData
     let timeframe: ScoreTimeframe
     let dailyGoal: Double
 
-    private var dailyPoints: [StepsDailyPoint] {
-        StepsDailyPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
-
-    private var rawDailyValues: [Double] {
-        stepsValues(from: detail.chart.points)
-    }
+    private var dailyPoints: [StepsDailyPoint] { chartData.dailyPoints }
+    private var rawDailyValues: [Double] { chartData.dailyValues }
 
     private var periodTotal: Double {
         rawDailyValues.reduce(0, +)
@@ -757,37 +773,23 @@ private struct StepsDailyPoint: Identifiable {
             : ScoreDateFormatters.compactDate.string(from: date)
     }
 
-    static func points(from rawPoints: [BaselineMetricChartPoint], timeframe: ScoreTimeframe) -> [StepsDailyPoint] {
-        let today = ScoreDateFormatters.calendar.startOfDay(for: Date())
-        let daily = rawPoints.compactMap { point -> StepsDailyPoint? in
-            guard let date = ScoreDateFormatters.apiDate.date(from: point.date ?? "") else { return nil }
-            guard ScoreDateFormatters.calendar.startOfDay(for: date) <= today else { return nil }
-            return StepsDailyPoint(
-                id: point.date ?? point.id,
-                date: date,
-                monthStartDate: nil,
-                value: point.value
-            )
-        }
-        guard timeframe == .year else { return daily }
-
-        let calendar = ScoreDateFormatters.calendar
-        let grouped = Dictionary(grouping: daily.compactMap { point -> StepsDailyPoint? in
-            guard let date = point.date else { return nil }
-            let components = calendar.dateComponents([.year, .month], from: date)
-            guard let month = calendar.date(from: components) else { return nil }
-            return StepsDailyPoint(
-                id: point.id,
-                date: point.date,
-                monthStartDate: month,
-                value: point.value
-            )
-        }) { point in
-            point.monthStartDate ?? point.date ?? Date.distantPast
+    static func points(
+        from elapsedPoints: [(date: Date, item: BaselineMetricChartPoint)],
+        timeframe: ScoreTimeframe
+    ) -> [StepsDailyPoint] {
+        guard timeframe == .year else {
+            return elapsedPoints.map { date, point in
+                StepsDailyPoint(
+                    id: point.date ?? point.id,
+                    date: date,
+                    monthStartDate: nil,
+                    value: point.value
+                )
+            }
         }
 
-        return grouped.keys.sorted().map { month in
-            let values = (grouped[month] ?? []).compactMap(\.value)
+        return ScoreDateFormatters.groupedByMonth(elapsedPoints).map { month, points in
+            let values = points.compactMap(\.value)
             return StepsDailyPoint(
                 id: ScoreDateFormatters.apiDate.string(from: month),
                 date: nil,
@@ -816,15 +818,6 @@ private func compactStepsText(_ value: Double?) -> String {
         return String(format: "%.1fk", value / 1_000)
     }
     return "\(Int(value.rounded()))"
-}
-
-private func stepsValues(from rawPoints: [BaselineMetricChartPoint]) -> [Double] {
-    let today = ScoreDateFormatters.calendar.startOfDay(for: Date())
-    return rawPoints.compactMap { point in
-        guard let date = ScoreDateFormatters.apiDate.date(from: point.date ?? "") else { return nil }
-        guard ScoreDateFormatters.calendar.startOfDay(for: date) <= today else { return nil }
-        return point.value
-    }
 }
 
 private let stepsFormatter: NumberFormatter = {

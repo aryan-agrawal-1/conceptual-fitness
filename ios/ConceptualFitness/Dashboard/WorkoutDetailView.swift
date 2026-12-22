@@ -6,7 +6,7 @@ struct WorkoutDetailView: View {
     let client: DashboardAPIClient
 
     @StateObject private var fitnessStore: FitnessStore
-    @State private var loadState: AsyncLoadState<WorkoutDetail> = .loading
+    @State private var loadState: AsyncLoadState<WorkoutDetail>
     @State private var showEditor = false
     @State private var isPreparingAction = false
     @State private var actionMessage: String?
@@ -16,6 +16,7 @@ struct WorkoutDetailView: View {
     init(workoutID: String, client: DashboardAPIClient) {
         self.workoutID = workoutID
         self.client = client
+        _loadState = State(initialValue: Self.cachedState(workoutID: workoutID, client: client))
         let authStore = client.authStore ?? AuthStore(baseURL: client.baseURL, session: client.session)
         _fitnessStore = StateObject(wrappedValue: FitnessStore(authStore: authStore, userID: client.userID ?? "preview"))
     }
@@ -38,7 +39,7 @@ struct WorkoutDetailView: View {
             await load()
         }
         .refreshable {
-            await load()
+            await Task { await load() }.value
         }
         .fullScreenCover(isPresented: $showEditor, onDismiss: {
             Task { await load() }
@@ -89,15 +90,30 @@ struct WorkoutDetailView: View {
         )
     }
 
+    private static func cachedState(workoutID: String, client: DashboardAPIClient) -> AsyncLoadState<WorkoutDetail> {
+        client.cachedWorkoutDetail(id: workoutID).map(AsyncLoadState.loaded) ?? .loading
+    }
+
+    private var showsRequestedWorkout: Bool {
+        if case .loaded(let detail) = loadState { return detail.id == workoutID }
+        return false
+    }
+
     @MainActor
     private func load() async {
-        loadState = .loading
+        let requestedID = workoutID
+        if !showsRequestedWorkout {
+            loadState = Self.cachedState(workoutID: requestedID, client: client)
+        }
         do {
-            loadState = .loaded(try await client.loadWorkoutDetail(id: workoutID))
-        } catch is CancellationError {
-            return
+            let detail = try await client.loadWorkoutDetail(id: requestedID)
+            guard !Task.isCancelled else { return }
+            loadState = .loaded(detail)
         } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
             logger.error("Workout detail request failed: \(String(describing: type(of: error)), privacy: .public)")
+            let isMissing = (error as? HTTPResponseError)?.statusCode == 404
+            guard isMissing || !showsRequestedWorkout else { return }
             loadState = .failed("The backend was unavailable at \(client.baseURL.absoluteString).")
         }
     }
@@ -432,7 +448,7 @@ private struct WorkoutHeartRatePanel: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 150, alignment: .center)
             } else {
-                WorkoutHeartRateChart(detail: detail)
+                WorkoutHeartRateChart(plot: detail.heartRatePlot)
                     .frame(height: 210)
             }
         }
@@ -467,109 +483,30 @@ private struct WorkoutHeartRateStat: View {
 }
 
 private struct WorkoutHeartRateChart: View {
-    let detail: WorkoutDetail
+    let plot: HeartRatePlot
     @State private var selectedProgress: Double?
 
-    private var samples: [WorkoutHeartRatePlotPoint] {
-        detail.heartRatePlotPoints
-    }
-
-    private var selectedPoint: WorkoutHeartRatePlotPoint? {
-        if let selectedProgress {
-            return samples.min { left, right in
-                abs(left.progress - selectedProgress) < abs(right.progress - selectedProgress)
-            }
-        }
-        return nil
-    }
-
     var body: some View {
+        let selectedPoint = selectedProgress.flatMap(plot.nearestPoint)
         VStack(alignment: .leading, spacing: 12) {
-            selectedReadout
+            readout(for: selectedPoint)
 
             GeometryReader { proxy in
-                let chartSamples = samples
-                let topPadding: CGFloat = 14
-                let bottomPadding: CGFloat = 28
-                let labelGutter: CGFloat = 34
-                let plotWidth = max(1, proxy.size.width - labelGutter)
-                let plotHeight = max(1, proxy.size.height - topPadding - bottomPadding)
-                let bounds = heartRateBounds(for: chartSamples)
-                let bands = zoneBands(bounds: bounds)
+                let frame = HeartRatePlotFrame(size: proxy.size, topPadding: 14)
 
                 ZStack(alignment: .topLeading) {
-                    ForEach(bands) { band in
-                        zoneBand(
-                            band,
-                            bounds: bounds,
-                            plotWidth: plotWidth,
-                            labelGutter: labelGutter,
-                            plotHeight: plotHeight,
-                            topPadding: topPadding
-                        )
-                    }
-
-                    ForEach(lineSegments(for: chartSamples, bands: bands)) { segment in
-                        Path { path in
-                            path.move(to: location(
-                                for: segment.start,
-                                bounds: bounds,
-                                plotWidth: plotWidth,
-                                plotHeight: plotHeight,
-                                topPadding: topPadding
-                            ))
-                            path.addLine(to: location(
-                                for: segment.end,
-                                bounds: bounds,
-                                plotWidth: plotWidth,
-                                plotHeight: plotHeight,
-                                topPadding: topPadding
-                            ))
-                        }
-                        .stroke(heartRateZoneColor(segment.zone), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                    }
-
+                    WorkoutHeartRateBands(plot: plot, frame: frame)
+                    HeartRatePlotLine(plot: plot, frame: frame, lineWidth: 3)
                     if let selectedPoint {
-                        let selectedLocation = location(
-                            for: selectedPoint,
-                            bounds: bounds,
-                            plotWidth: plotWidth,
-                            plotHeight: plotHeight,
-                            topPadding: topPadding
-                        )
-                        Path { path in
-                            path.move(to: CGPoint(x: selectedLocation.x, y: topPadding))
-                            path.addLine(to: CGPoint(x: selectedLocation.x, y: topPadding + plotHeight))
-                        }
-                        .stroke(.primary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                        Circle()
-                            .fill(heartRateZoneColor(zone(for: selectedPoint.value, in: bands)))
-                            .overlay {
-                                Circle().stroke(.white, lineWidth: 2)
-                            }
-                            .frame(width: 12, height: 12)
-                            .position(selectedLocation)
+                        HeartRatePlotMarker(point: selectedPoint, plot: plot, frame: frame)
                     }
-
-                    if let first = chartSamples.first {
-                        Text(first.timeLabel)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.secondary)
-                            .position(x: 0, y: topPadding + plotHeight + 18)
-                    }
-                    if let last = chartSamples.last {
-                        Text(last.timeLabel)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.secondary)
-                            .position(x: plotWidth, y: topPadding + plotHeight + 18)
-                    }
+                    HeartRatePlotAxis(plot: plot, frame: frame)
                 }
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            selectedProgress = min(1, max(0, value.location.x / plotWidth))
+                            selectedProgress = min(1, max(0, value.location.x / frame.plotWidth))
                         }
                 )
             }
@@ -577,7 +514,7 @@ private struct WorkoutHeartRateChart: View {
     }
 
     @ViewBuilder
-    private var selectedReadout: some View {
+    private func readout(for selectedPoint: HeartRatePlotPoint?) -> some View {
         if let selectedPoint {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -598,131 +535,38 @@ private struct WorkoutHeartRateChart: View {
                 .foregroundStyle(.secondary)
         }
     }
+}
 
-    @ViewBuilder
-    private func zoneBand(
-        _ band: WorkoutZoneBand,
-        bounds: WorkoutHeartRateBounds,
-        plotWidth: CGFloat,
-        labelGutter: CGFloat,
-        plotHeight: CGFloat,
-        topPadding: CGFloat
-    ) -> some View {
-        let top = yPosition(for: band.upperBound, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
-        let bottom = yPosition(for: band.lowerBound, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
-        let height = max(1, bottom - top)
+private struct WorkoutHeartRateBands: View {
+    let plot: HeartRatePlot
+    let frame: HeartRatePlotFrame
+
+    var body: some View {
         ZStack(alignment: .topLeading) {
-            Rectangle()
-                .fill(heartRateZoneColor(band.zone).opacity(0.1))
-                .frame(width: plotWidth, height: height)
-                .position(x: plotWidth / 2, y: top + height / 2)
+            ForEach(plot.bands) { band in
+                let top = frame.y(for: band.upperBound, in: plot.bounds)
+                let bottom = frame.y(for: band.lowerBound, in: plot.bounds)
+                let height = max(1, bottom - top)
+                Rectangle()
+                    .fill(heartRateZoneColor(band.zone).opacity(0.1))
+                    .frame(width: frame.plotWidth, height: height)
+                    .position(x: frame.plotWidth / 2, y: top + height / 2)
 
-            Path { path in
-                path.move(to: CGPoint(x: 0, y: top))
-                path.addLine(to: CGPoint(x: plotWidth, y: top))
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: top))
+                    path.addLine(to: CGPoint(x: frame.plotWidth, y: top))
+                }
+                .stroke(HealthTheme.card, lineWidth: 1)
+
+                Text(heartRateZoneShortLabel(band.zone))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(heartRateZoneColor(band.zone))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .position(x: frame.plotWidth + frame.labelGutter / 2, y: top + height / 2)
             }
-            .stroke(HealthTheme.card, lineWidth: 1)
-
-            Text(band.shortLabel)
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(heartRateZoneColor(band.zone))
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .position(x: plotWidth + labelGutter / 2, y: top + height / 2)
         }
     }
-
-    private func location(
-        for point: WorkoutHeartRatePlotPoint,
-        bounds: WorkoutHeartRateBounds,
-        plotWidth: CGFloat,
-        plotHeight: CGFloat,
-        topPadding: CGFloat
-    ) -> CGPoint {
-        CGPoint(
-            x: plotWidth * CGFloat(point.progress),
-            y: yPosition(for: point.value, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
-        )
-    }
-
-    private func yPosition(
-        for value: Double,
-        bounds: WorkoutHeartRateBounds,
-        plotHeight: CGFloat,
-        topPadding: CGFloat
-    ) -> CGFloat {
-        topPadding + plotHeight - plotHeight * CGFloat((value - bounds.min) / max(1, bounds.max - bounds.min))
-    }
-
-    private func heartRateBounds(for samples: [WorkoutHeartRatePlotPoint]) -> WorkoutHeartRateBounds {
-        let values = samples.map(\.value)
-        let minValue = values.min() ?? 0
-        let maxValue = values.max() ?? 1
-        let thresholdValues = detail.zoneThresholdValues
-        let lower = min(minValue, thresholdValues.min() ?? minValue)
-        let upper = max(maxValue, thresholdValues.max() ?? maxValue)
-        if upper - lower < 10 {
-            return WorkoutHeartRateBounds(min: max(0, lower - 5), max: upper + 5)
-        }
-        return WorkoutHeartRateBounds(min: max(0, lower - 8), max: upper + 8)
-    }
-
-    private func zoneBands(bounds: WorkoutHeartRateBounds) -> [WorkoutZoneBand] {
-        if let thresholdBands = detail.thresholdZoneBands(bounds: bounds), !thresholdBands.isEmpty {
-            return thresholdBands
-        }
-        let span = max(1, bounds.max - bounds.min)
-        return ["zone_1", "zone_2", "zone_3", "zone_4"].enumerated().map { index, zone in
-            let lower = bounds.min + span * Double(index) / 4
-            let upper = bounds.min + span * Double(index + 1) / 4
-            return WorkoutZoneBand(zone: zone, lowerBound: lower, upperBound: upper)
-        }
-    }
-
-    private func lineSegments(
-        for samples: [WorkoutHeartRatePlotPoint],
-        bands: [WorkoutZoneBand]
-    ) -> [WorkoutHeartRateSegment] {
-        zip(samples, samples.dropFirst()).enumerated().map { index, pair in
-            let midpoint = (pair.0.value + pair.1.value) / 2
-            return WorkoutHeartRateSegment(
-                id: "\(pair.0.id)-\(pair.1.id)-\(index)",
-                start: pair.0,
-                end: pair.1,
-                zone: zone(for: midpoint, in: bands)
-            )
-        }
-    }
-
-    private func zone(for value: Double, in bands: [WorkoutZoneBand]) -> String {
-        bands.first { value >= $0.lowerBound && value <= $0.upperBound }?.zone
-            ?? bands.last?.zone
-            ?? "zone_1"
-    }
-}
-
-private struct WorkoutHeartRateBounds {
-    let min: Double
-    let max: Double
-}
-
-private struct WorkoutZoneBand: Identifiable {
-    let zone: String
-    let lowerBound: Double
-    let upperBound: Double
-
-    var id: String { zone }
-
-    var shortLabel: String {
-        heartRateZoneShortLabel(zone)
-    }
-}
-
-private struct WorkoutHeartRateSegment: Identifiable {
-    let id: String
-    let start: WorkoutHeartRatePlotPoint
-    let end: WorkoutHeartRatePlotPoint
-    let zone: String
 }
 
 private struct WorkoutZonesPanel: View {
@@ -838,13 +682,6 @@ private struct WorkoutMetricTileData: Identifiable {
     let tint: Color
 }
 
-private struct WorkoutHeartRatePlotPoint: Identifiable {
-    let id: String
-    let value: Double
-    let progress: Double
-    let timeLabel: String
-}
-
 private extension WorkoutDetail {
     var presentation: WorkoutPresentation {
         WorkoutPresentationFactory.make(type: workoutType, intensity: intensity, strainLoadPoints: strainLoadPoints)
@@ -913,7 +750,31 @@ private extension WorkoutDetail {
         heartRateSamples.filter { $0.value != nil }
     }
 
-    var heartRatePlotPoints: [WorkoutHeartRatePlotPoint] {
+    var heartRatePlot: HeartRatePlot {
+        let points = heartRatePlotPoints
+        let bounds = heartRateBounds(for: points)
+        let thresholdBands = thresholdZoneBands(bounds: bounds) ?? []
+        return HeartRatePlot(
+            points: points,
+            bounds: bounds,
+            bands: thresholdBands.isEmpty ? HeartRateZoneBand.equalBands(in: bounds) : thresholdBands
+        )
+    }
+
+    private func heartRateBounds(for points: [HeartRatePlotPoint]) -> ClosedRange<Double> {
+        let values = points.map(\.value)
+        let minValue = values.min() ?? 0
+        let maxValue = values.max() ?? 1
+        let thresholdValues = zoneThresholdValues
+        let lower = min(minValue, thresholdValues.min() ?? minValue)
+        let upper = max(maxValue, thresholdValues.max() ?? maxValue)
+        if upper - lower < 10 {
+            return max(0, lower - 5)...(upper + 5)
+        }
+        return max(0, lower - 8)...(upper + 8)
+    }
+
+    private var heartRatePlotPoints: [HeartRatePlotPoint] {
         let samples = plottableHeartRateSamples
         guard !samples.isEmpty else { return [] }
         let parsedDates = samples.map { DashboardFormatters.parseBackendDateTime($0.observedAt) }
@@ -932,12 +793,7 @@ private extension WorkoutDetail {
             } else {
                 progress = 0.5
             }
-            return WorkoutHeartRatePlotPoint(
-                id: "\(sample.observedAt ?? "sample")-\(index)",
-                value: value,
-                progress: progress,
-                timeLabel: sampleDate.map(DashboardFormatters.workoutTime.string) ?? "\(index + 1)"
-            )
+            return HeartRatePlotPoint(index: index, date: sampleDate, value: value, progress: progress)
         }
     }
 
@@ -949,18 +805,18 @@ private extension WorkoutDetail {
         }
     }
 
-    func thresholdZoneBands(bounds: WorkoutHeartRateBounds) -> [WorkoutZoneBand]? {
+    func thresholdZoneBands(bounds: ClosedRange<Double>) -> [HeartRateZoneBand]? {
         guard let thresholds = heartRateZones.compactMap(\.thresholds).first else { return nil }
         let orderedZones = ["zone_1", "zone_2", "zone_3", "zone_4"]
-        let bands = orderedZones.compactMap { zone -> WorkoutZoneBand? in
+        let bands = orderedZones.compactMap { zone -> HeartRateZoneBand? in
             guard let threshold = thresholds[zone] else { return nil }
-            let lower = threshold.minBPM ?? bounds.min
-            let upper = threshold.maxBPM ?? bounds.max
+            let lower = threshold.minBPM ?? bounds.lowerBound
+            let upper = threshold.maxBPM ?? bounds.upperBound
             guard upper > lower else { return nil }
-            return WorkoutZoneBand(
+            return HeartRateZoneBand(
                 zone: zone,
-                lowerBound: max(bounds.min, lower),
-                upperBound: min(bounds.max, upper)
+                lowerBound: max(bounds.lowerBound, lower),
+                upperBound: min(bounds.upperBound, upper)
             )
         }
         return bands.count == orderedZones.count ? bands : nil
@@ -981,7 +837,6 @@ private extension WorkoutDetail {
         case .none: return "Unknown"
         }
     }
-
 }
 
 private extension WorkoutHeartRateZone {

@@ -11,6 +11,9 @@ struct StrainDetailView: View {
             timeframes: StrainTimeframe.allCases,
             initialTimeframe: .week,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                client.cachedDetail(.strain, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 try await client.loadStrainDetail(date: date, timeframe: timeframe)
             }
@@ -150,8 +153,8 @@ private struct StrainSummaryPanel: View {
     }
 
     private var expectedProgressForCurrentPeriod: Double? {
-        guard let startDate = ScoreDateFormatters.apiDate.date(from: detail.start),
-              let endDate = ScoreDateFormatters.apiDate.date(from: detail.end)
+        guard let startDate = ScoreDateFormatters.date(fromDay: detail.start),
+              let endDate = ScoreDateFormatters.date(fromDay: detail.end)
         else { return nil }
 
         let calendar = ScoreDateFormatters.calendar
@@ -214,7 +217,6 @@ private struct StrainSummaryPanel: View {
         guard let band = detail.summary.loadBand ?? detail.trainingContext.latestLoadBand else { return nil }
         return (band.displayTitle, bandColor(band))
     }
-
 }
 
 private struct StrainChartPanel: View {
@@ -254,13 +256,20 @@ private struct StrainChartPanel: View {
 }
 
 private struct WeeklyStrainLineChart: View {
-    let points: [StrainChartPoint]
     let targetLoadPoints: Double?
+    private let cumulativePoints: [WeeklyLinePoint]
+    private let guides: [Double]
     @State private var selectedID: String?
 
-    private var cumulativePoints: [WeeklyLinePoint] {
+    init(points: [StrainChartPoint], targetLoadPoints: Double?) {
+        self.targetLoadPoints = targetLoadPoints
+        cumulativePoints = Self.cumulativePoints(from: points)
+        guides = Self.guideValues(for: cumulativePoints, targetLoadPoints: targetLoadPoints)
+    }
+
+    private static func cumulativePoints(from points: [StrainChartPoint]) -> [WeeklyLinePoint] {
         var runningTotal = 0.0
-        return occurredPoints.enumerated().map { index, point in
+        return occurredPoints(in: points).enumerated().map { index, point in
             let dailyLoad = point.loadPoints ?? 0
             runningTotal += dailyLoad
             return WeeklyLinePoint(
@@ -274,14 +283,15 @@ private struct WeeklyStrainLineChart: View {
         }
     }
 
-    private var occurredPoints: [StrainChartPoint] {
-        points.filter { point in
+    private static func occurredPoints(in points: [StrainChartPoint]) -> [StrainChartPoint] {
+        let tomorrow = ScoreDateFormatters.startOfTomorrow()
+        return points.filter { point in
             guard let value = point.date,
-                  let date = ScoreDateFormatters.apiDate.date(from: value)
+                  let date = ScoreDateFormatters.date(fromDay: value)
             else {
                 return true
             }
-            return ScoreDateFormatters.calendar.startOfDay(for: date) <= ScoreDateFormatters.calendar.startOfDay(for: Date())
+            return date < tomorrow
         }
     }
 
@@ -291,64 +301,32 @@ private struct WeeklyStrainLineChart: View {
 
             GeometryReader { proxy in
                 let chartPoints = cumulativePoints
-                let guides = guideValues(for: chartPoints)
                 let maxValue = max((guides + chartPoints.map(\.cumulativeLoad)).max() ?? 1, 1)
                 let topPadding: CGFloat = 26
                 let bottomPadding: CGFloat = 34
                 let plotHeight = proxy.size.height - topPadding - bottomPadding
                 let labelGutter: CGFloat = 50
                 let plotWidth = max(1, proxy.size.width - labelGutter)
-                let targetY = targetLoadPoints.map {
-                    yPosition(for: $0, maxValue: maxValue, plotHeight: plotHeight, topPadding: topPadding)
-                }
-                let line = Path { path in
-                    for (index, point) in chartPoints.enumerated() {
-                        let location = location(
-                            for: point,
-                            totalCount: chartPoints.count,
-                            plotWidth: plotWidth,
-                            plotHeight: plotHeight,
-                            maxValue: maxValue,
-                            topPadding: topPadding
-                        )
-                        if index == 0 {
-                            path.move(to: location)
-                        } else {
-                            path.addLine(to: location)
-                        }
-                    }
-                }
-                let lineStyle = StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round)
 
                 ZStack(alignment: .topLeading) {
-                    Rectangle()
-                        .fill(HealthTheme.hairline)
-                        .frame(width: plotWidth, height: 1)
-                        .offset(y: topPadding + plotHeight)
-                    ForEach(guides, id: \.self) { guide in
-                        guideLine(
-                            value: guide,
-                            y: yPosition(for: guide, maxValue: maxValue, plotHeight: plotHeight, topPadding: topPadding),
-                            plotWidth: plotWidth,
-                            labelGutter: labelGutter
-                        )
-                    }
-
-                    line.stroke(HealthTheme.strain, style: lineStyle)
-                    if let targetY {
-                        line.stroke(HealthTheme.color(for: .risk), style: lineStyle)
-                            .mask(alignment: .top) {
-                                Rectangle().frame(width: plotWidth + 20, height: max(targetY, 0)).offset(x: -10)
-                            }
-                    }
+                    WeeklyStrainLine(
+                        points: chartPoints,
+                        targetLoadPoints: targetLoadPoints,
+                        guides: guides,
+                        maxValue: maxValue,
+                        plotWidth: plotWidth,
+                        plotHeight: plotHeight,
+                        topPadding: topPadding,
+                        labelGutter: labelGutter
+                    )
 
                     if let selectedPoint {
-                        let selectedX = xPosition(for: selectedPoint.index, totalCount: chartPoints.count, width: plotWidth)
+                        let selectedX = weeklyStrainX(for: selectedPoint.index, totalCount: chartPoints.count, width: plotWidth)
                         selectionLine(x: selectedX, topPadding: topPadding, plotHeight: plotHeight)
                     }
 
                     ForEach(chartPoints) { point in
-                        let location = location(
+                        let location = weeklyStrainLocation(
                             for: point,
                             totalCount: chartPoints.count,
                             plotWidth: plotWidth,
@@ -382,7 +360,7 @@ private struct WeeklyStrainLineChart: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.6)
                             .position(
-                                x: xPosition(for: point.index, totalCount: chartPoints.count, width: plotWidth),
+                                x: weeklyStrainX(for: point.index, totalCount: chartPoints.count, width: plotWidth),
                                 y: topPadding + plotHeight + 18
                             )
                     }
@@ -425,7 +403,7 @@ private struct WeeklyStrainLineChart: View {
         return cumulativePoints.first { $0.id == selectedID }
     }
 
-    private func guideValues(for points: [WeeklyLinePoint]) -> [Double] {
+    private static func guideValues(for points: [WeeklyLinePoint], targetLoadPoints: Double?) -> [Double] {
         let maxObserved = points.map(\.cumulativeLoad).max() ?? 0
         var values: [Double] = []
         if let targetLoadPoints, targetLoadPoints > 0 {
@@ -441,6 +419,76 @@ private struct WeeklyStrainLineChart: View {
         return Array(Set(values.map { round($0 * 10) / 10 }))
             .filter { $0 > 0 }
             .sorted(by: >)
+    }
+
+    private func pointTint(_ point: WeeklyLinePoint) -> Color {
+        guard let targetLoadPoints, point.cumulativeLoad > targetLoadPoints else { return HealthTheme.strain }
+        return HealthTheme.color(for: .risk)
+    }
+
+    private func selectPoint(atX x: CGFloat, plotWidth: CGFloat, points: [WeeklyLinePoint]) {
+        guard let index = SharedChartGeometry.nearestIndex(to: x, width: plotWidth, count: points.count) else {
+            return
+        }
+        selectedID = points[index].id
+    }
+}
+
+private struct WeeklyStrainLine: View {
+    let points: [WeeklyLinePoint]
+    let targetLoadPoints: Double?
+    let guides: [Double]
+    let maxValue: Double
+    let plotWidth: CGFloat
+    let plotHeight: CGFloat
+    let topPadding: CGFloat
+    let labelGutter: CGFloat
+
+    var body: some View {
+        let targetY = targetLoadPoints.map {
+            weeklyStrainY(for: $0, maxValue: maxValue, plotHeight: plotHeight, topPadding: topPadding)
+        }
+        let line = Path { path in
+            for (index, point) in points.enumerated() {
+                let location = weeklyStrainLocation(
+                    for: point,
+                    totalCount: points.count,
+                    plotWidth: plotWidth,
+                    plotHeight: plotHeight,
+                    maxValue: maxValue,
+                    topPadding: topPadding
+                )
+                if index == 0 {
+                    path.move(to: location)
+                } else {
+                    path.addLine(to: location)
+                }
+            }
+        }
+        let lineStyle = StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round)
+
+        ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(HealthTheme.hairline)
+                .frame(width: plotWidth, height: 1)
+                .offset(y: topPadding + plotHeight)
+            ForEach(guides, id: \.self) { guide in
+                guideLine(
+                    value: guide,
+                    y: weeklyStrainY(for: guide, maxValue: maxValue, plotHeight: plotHeight, topPadding: topPadding),
+                    plotWidth: plotWidth,
+                    labelGutter: labelGutter
+                )
+            }
+
+            line.stroke(HealthTheme.strain, style: lineStyle)
+            if let targetY {
+                line.stroke(HealthTheme.color(for: .risk), style: lineStyle)
+                    .mask(alignment: .top) {
+                        Rectangle().frame(width: plotWidth + 20, height: max(targetY, 0)).offset(x: -10)
+                    }
+            }
+        }
     }
 
     private func guideLine(value: Double, y: CGFloat, plotWidth: CGFloat, labelGutter: CGFloat) -> some View {
@@ -470,40 +518,28 @@ private struct WeeklyStrainLineChart: View {
                 .offset(x: plotWidth + 6, y: y - 8)
         }
     }
+}
 
-    private func pointTint(_ point: WeeklyLinePoint) -> Color {
-        guard let targetLoadPoints, point.cumulativeLoad > targetLoadPoints else { return HealthTheme.strain }
-        return HealthTheme.color(for: .risk)
-    }
+private func weeklyStrainLocation(
+    for point: WeeklyLinePoint,
+    totalCount: Int,
+    plotWidth: CGFloat,
+    plotHeight: CGFloat,
+    maxValue: Double,
+    topPadding: CGFloat
+) -> CGPoint {
+    CGPoint(
+        x: weeklyStrainX(for: point.index, totalCount: totalCount, width: plotWidth),
+        y: weeklyStrainY(for: point.cumulativeLoad, maxValue: maxValue, plotHeight: plotHeight, topPadding: topPadding)
+    )
+}
 
-    private func location(
-        for point: WeeklyLinePoint,
-        totalCount: Int,
-        plotWidth: CGFloat,
-        plotHeight: CGFloat,
-        maxValue: Double,
-        topPadding: CGFloat
-    ) -> CGPoint {
-        CGPoint(
-            x: xPosition(for: point.index, totalCount: totalCount, width: plotWidth),
-            y: yPosition(for: point.cumulativeLoad, maxValue: maxValue, plotHeight: plotHeight, topPadding: topPadding)
-        )
-    }
+private func weeklyStrainX(for index: Int, totalCount: Int, width: CGFloat) -> CGFloat {
+    SharedChartGeometry.xPosition(index: index, count: totalCount, width: width)
+}
 
-    private func xPosition(for index: Int, totalCount: Int, width: CGFloat) -> CGFloat {
-        SharedChartGeometry.xPosition(index: index, count: totalCount, width: width)
-    }
-
-    private func yPosition(for value: Double, maxValue: Double, plotHeight: CGFloat, topPadding: CGFloat) -> CGFloat {
-        topPadding + plotHeight - (plotHeight * CGFloat(value / maxValue))
-    }
-
-    private func selectPoint(atX x: CGFloat, plotWidth: CGFloat, points: [WeeklyLinePoint]) {
-        guard let index = SharedChartGeometry.nearestIndex(to: x, width: plotWidth, count: points.count) else {
-            return
-        }
-        selectedID = points[index].id
-    }
+private func weeklyStrainY(for value: Double, maxValue: Double, plotHeight: CGFloat, topPadding: CGFloat) -> CGFloat {
+    topPadding + plotHeight - (plotHeight * CGFloat(value / maxValue))
 }
 
 private struct WeeklyLinePoint: Identifiable {
@@ -532,6 +568,7 @@ private struct LoadBarChart: View {
             selectedReadout
 
             GeometryReader { proxy in
+                let selectedPoint = self.selectedPoint
                 let maxValue = max(points.map(\.chartValue).max() ?? 1, 1)
                 let chartHeight = max(1, proxy.size.height - 24)
                 ZStack(alignment: .bottomLeading) {
@@ -541,35 +578,45 @@ private struct LoadBarChart: View {
 
                     HStack(alignment: .bottom, spacing: barSpacing(for: proxy.size.width)) {
                         ForEach(points) { point in
-                            VStack(spacing: 7) {
-                                Button {
-                                    selectedID = point.id
-                                } label: {
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(barColor(for: point).gradient)
-                                        .overlay {
-                                            if point.id == selectedPoint?.id {
-                                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                    .stroke(.primary.opacity(0.35), lineWidth: 2)
-                                            }
-                                        }
-                                        .frame(height: max(4, proxy.size.height * 0.68 * CGFloat(point.chartValue / maxValue)))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("\(point.label(for: timeframe)), \(point.readoutValue(for: timeframe).clean) load")
-
-                                Text(point.label(for: timeframe))
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(point.id == selectedPoint?.id ? .primary : .secondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.55)
-                                    .frame(maxWidth: .infinity)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
+                            let barHeight = max(4, proxy.size.height * 0.68 * CGFloat(point.chartValue / maxValue))
+                            ChartMark(key: ChartMarkKey(
+                                id: point.id,
+                                isSelected: point.id == selectedPoint?.id,
+                                value: point.readoutValue(for: timeframe),
+                                band: point.loadBand,
+                                markCount: points.count,
+                                geometry: CGRect(x: 0, y: 0, width: proxy.size.width, height: barHeight)
+                            )) {
+                                VStack(spacing: 7) {
+                                    Button {
                                         selectedID = point.id
+                                    } label: {
+                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            .fill(barColor(for: point).gradient)
+                                            .overlay {
+                                                if point.id == selectedPoint?.id {
+                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                        .stroke(.primary.opacity(0.35), lineWidth: 2)
+                                                }
+                                            }
+                                            .frame(height: barHeight)
                                     }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("\(point.label(for: timeframe)), \(point.readoutValue(for: timeframe).clean) load")
+
+                                    Text(point.label(for: timeframe))
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(point.id == selectedPoint?.id ? .primary : .secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.55)
+                                        .frame(maxWidth: .infinity)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture {
+                                            selectedID = point.id
+                                        }
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         }
                     }
                     .contentShape(Rectangle())

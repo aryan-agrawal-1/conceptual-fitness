@@ -11,16 +11,22 @@ struct SkinTemperatureVariationDetailView: View {
             timeframes: [.week, .month, .year],
             initialTimeframe: .week,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                client.cachedDetail(.skinTemperatureVariation, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 try await client.loadSkinTemperatureVariationDetail(date: date, timeframe: timeframe)
+            },
+            prepare: { detail, timeframe in
+                SkinTempDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
             }
-        ) { detail, timeframe in
+        ) { detail, displayPoints, timeframe in
             VStack(alignment: .leading, spacing: 18) {
                 SkinTempSummaryPanel(detail: detail, timeframe: timeframe)
-                SkinTempChartPanel(detail: detail, timeframe: timeframe)
+                SkinTempChartPanel(displayPoints: displayPoints, timeframe: timeframe)
                 SkinTempExplanationPanel()
-                SkinTempPatternPanel(detail: detail, timeframe: timeframe)
-                SkinTempContextPanel(detail: detail, timeframe: timeframe)
+                SkinTempPatternPanel(displayPoints: displayPoints, timeframe: timeframe)
+                SkinTempContextPanel(detail: detail, displayPoints: displayPoints, timeframe: timeframe)
             }
         }
     }
@@ -83,13 +89,9 @@ private struct SkinTempExplanationPanel: View {
 
 private struct SkinTempChartPanel: View {
     @Environment(\.profileUnits) private var units
-    let detail: SkinTemperatureVariationDetail
+    let displayPoints: [SkinTempDisplayPoint]
     let timeframe: ScoreTimeframe
     @State private var selectedID: String?
-
-    private var displayPoints: [SkinTempDisplayPoint] {
-        SkinTempDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     private var selectedPoint: SkinTempDisplayPoint? {
         if let selectedID, let point = displayPoints.first(where: { $0.id == selectedID }) {
@@ -166,11 +168,6 @@ private struct SkinTempBaselineChart: View {
         return ((minValue - padding)...(maxValue + padding)).roundedOutward(to: 0.5)
     }
 
-    private var tickValues: [Double] {
-        let bounds = valueBounds
-        return [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
-    }
-
     private var selectedPoint: SkinTempDisplayPoint? {
         if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
             return point
@@ -189,45 +186,10 @@ private struct SkinTempBaselineChart: View {
                 height: max(proxy.size.height - xAxisHeight - 10, 120)
             )
             let bounds = valueBounds
+            let selectedPoint = self.selectedPoint
 
             ZStack(alignment: .topLeading) {
-                ForEach(tickValues, id: \.self) { tick in
-                    let y = skinTempYPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
-                    Text(units.temperatureVariationText(tick) ?? "--")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: yAxisWidth - 6, alignment: .trailing)
-                        .position(x: (yAxisWidth - 6) / 2, y: y)
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(width: plot.width, height: 1)
-                        .position(x: plot.midX, y: y)
-                }
-
-                if bounds.contains(0) {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.16))
-                        .frame(width: plot.width, height: 1.2)
-                        .position(x: plot.midX, y: skinTempYPosition(value: 0, bounds: bounds, height: plot.height) + plot.minY)
-                }
-
-                SkinTempBaselineBandShape(points: points, bounds: bounds)
-                    .fill(Color.teal.opacity(0.15))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
-
-                SkinTempLineShape(points: points, bounds: bounds, valueKind: .baseline, connectsGaps: true)
-                    .stroke(Color.teal.opacity(0.48), style: StrokeStyle(lineWidth: 1.5, dash: [5, 5]))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
-
-                SkinTempLineShape(points: points, bounds: bounds, valueKind: .variation, connectsGaps: false)
-                    .stroke(Color.orange.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
+                SkinTempChartScale(points: points, timeframe: timeframe, plot: plot, bounds: bounds)
 
                 if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
                     let x = skinTempXPosition(index: selectedIndex, count: points.count, width: plot.width) + plot.minX
@@ -260,20 +222,6 @@ private struct SkinTempBaselineChart: View {
                         }
                     }
                 }
-
-                ForEach(xTickItems) { item in
-                    Text(item.label)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: item.width)
-                        .position(
-                            x: skinTempXPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
-                            y: plot.maxY + 18
-                        )
-                }
             }
             .contentShape(Rectangle())
             .gesture(
@@ -282,6 +230,83 @@ private struct SkinTempBaselineChart: View {
                         selectedID = nearestPointID(to: value.location.x - plot.minX, width: plot.width)
                     }
             )
+        }
+    }
+
+    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
+        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
+            return nil
+        }
+        return points[index].id
+    }
+}
+
+private struct SkinTempChartScale: View {
+    @Environment(\.profileUnits) private var units
+    let points: [SkinTempDisplayPoint]
+    let timeframe: ScoreTimeframe
+    let plot: CGRect
+    let bounds: ClosedRange<Double>
+
+    private var yAxisWidth: CGFloat { plot.minX }
+
+    private var tickValues: [Double] {
+        [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(tickValues, id: \.self) { tick in
+                let y = skinTempYPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
+                Text(units.temperatureVariationText(tick) ?? "--")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: yAxisWidth - 6, alignment: .trailing)
+                    .position(x: (yAxisWidth - 6) / 2, y: y)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: plot.width, height: 1)
+                    .position(x: plot.midX, y: y)
+            }
+
+            if bounds.contains(0) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.16))
+                    .frame(width: plot.width, height: 1.2)
+                    .position(x: plot.midX, y: skinTempYPosition(value: 0, bounds: bounds, height: plot.height) + plot.minY)
+            }
+
+            SkinTempBaselineBandShape(points: points, bounds: bounds)
+                .fill(Color.teal.opacity(0.15))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            SkinTempLineShape(points: points, bounds: bounds, valueKind: .baseline, connectsGaps: true)
+                .stroke(Color.teal.opacity(0.48), style: StrokeStyle(lineWidth: 1.5, dash: [5, 5]))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            SkinTempLineShape(points: points, bounds: bounds, valueKind: .variation, connectsGaps: false)
+                .stroke(Color.orange.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            ForEach(xTickItems) { item in
+                Text(item.label)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: item.width)
+                    .position(
+                        x: skinTempXPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
+                        y: plot.maxY + 18
+                    )
+            }
         }
     }
 
@@ -306,22 +331,11 @@ private struct SkinTempBaselineChart: View {
             }
         }
     }
-
-    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
-        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
-            return nil
-        }
-        return points[index].id
-    }
 }
 
 private struct SkinTempPatternPanel: View {
-    let detail: SkinTemperatureVariationDetail
+    let displayPoints: [SkinTempDisplayPoint]
     let timeframe: ScoreTimeframe
-
-    private var displayPoints: [SkinTempDisplayPoint] {
-        SkinTempDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -384,11 +398,8 @@ private struct SkinTempPatternPanel: View {
 private struct SkinTempContextPanel: View {
     @Environment(\.profileUnits) private var units
     let detail: SkinTemperatureVariationDetail
+    let displayPoints: [SkinTempDisplayPoint]
     let timeframe: ScoreTimeframe
-
-    private var displayPoints: [SkinTempDisplayPoint] {
-        SkinTempDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     var body: some View {
         SkinTempSection(title: "Temperature context", systemImage: "thermometer.medium") {
@@ -621,7 +632,7 @@ private struct SkinTempDisplayPoint: Identifiable {
         case .week:
             return ScoreDateFormatters.weekdayLabel(from: date)
         case .month:
-            guard let parsedDate = ScoreDateFormatters.apiDate.date(from: date) else { return date }
+            guard let parsedDate = ScoreDateFormatters.date(fromDay: date) else { return date }
             return String(ScoreDateFormatters.calendar.component(.day, from: parsedDate))
         case .year:
             return ScoreDateFormatters.monthLabel(from: date)

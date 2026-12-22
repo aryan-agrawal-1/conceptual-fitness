@@ -4,14 +4,12 @@ struct VO2MaxDetailView: View {
     let client: DashboardAPIClient
 
     private let initialSelectedDate: Date
-    private let initialLoadState: AsyncLoadState<VO2MaxMetricDetail>
     private let usesPreviewData: Bool
 
     init(client: DashboardAPIClient, previewDetail: VO2MaxMetricDetail? = nil) {
         self.client = client
         self.usesPreviewData = previewDetail != nil
         self.initialSelectedDate = previewDetail == nil ? Date() : VO2PreviewData.anchorDate
-        self.initialLoadState = previewDetail.map(AsyncLoadState.loaded) ?? .loading
     }
 
     var body: some View {
@@ -22,20 +20,28 @@ struct VO2MaxDetailView: View {
             timeframes: [.week, .month, .year],
             initialTimeframe: .year,
             initialSelectedDate: initialSelectedDate,
-            initialLoadState: initialLoadState,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                if usesPreviewData {
+                    return VO2PreviewData.detail(for: timeframe)
+                }
+                return client.cachedDetail(.vo2Max, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 if usesPreviewData {
                     return VO2PreviewData.detail(for: timeframe)
                 }
                 return try await client.loadVO2MaxDetail(date: date, timeframe: timeframe)
+            },
+            prepare: { detail, timeframe in
+                VO2DisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
             }
-        ) { detail, timeframe in
+        ) { detail, displayPoints, timeframe in
             VStack(alignment: .leading, spacing: 18) {
-                VO2SummaryPanel(detail: detail, timeframe: timeframe)
-                VO2ChartPanel(detail: detail, timeframe: timeframe)
+                VO2SummaryPanel(detail: detail, points: displayPoints, timeframe: timeframe)
+                VO2ChartPanel(displayPoints: displayPoints, timeframe: timeframe)
                 VO2ExplanationPanel()
-                VO2EstimateContextPanel(detail: detail, timeframe: timeframe)
+                VO2EstimateContextPanel(detail: detail, points: displayPoints, timeframe: timeframe)
                 VO2HowToPanel(hasEstimate: detail.current?.value != nil || detail.summary.latestValue != nil)
             }
         }
@@ -44,11 +50,8 @@ struct VO2MaxDetailView: View {
 
 private struct VO2SummaryPanel: View {
     let detail: VO2MaxMetricDetail
+    let points: [VO2DisplayPoint]
     let timeframe: ScoreTimeframe
-
-    private var points: [VO2DisplayPoint] {
-        VO2DisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     private var estimatePoints: [VO2DisplayPoint] {
         points.filter { $0.value != nil }
@@ -140,13 +143,9 @@ private struct VO2SummaryPanel: View {
 }
 
 private struct VO2ChartPanel: View {
-    let detail: VO2MaxMetricDetail
+    let displayPoints: [VO2DisplayPoint]
     let timeframe: ScoreTimeframe
     @State private var selectedID: String?
-
-    private var displayPoints: [VO2DisplayPoint] {
-        VO2DisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     private var estimatePoints: [VO2DisplayPoint] {
         displayPoints.filter { $0.value != nil }
@@ -221,11 +220,8 @@ private struct VO2ChartPanel: View {
 
 private struct VO2EstimateContextPanel: View {
     let detail: VO2MaxMetricDetail
+    let points: [VO2DisplayPoint]
     let timeframe: ScoreTimeframe
-
-    private var points: [VO2DisplayPoint] {
-        VO2DisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     private var estimatePoints: [VO2DisplayPoint] {
         points.filter { $0.value != nil }
@@ -330,11 +326,6 @@ private struct VO2EstimateChart: View {
         return (minValue - padding)...(maxValue + padding)
     }
 
-    private var tickValues: [Double] {
-        let bounds = valueBounds
-        return [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
-    }
-
     private var selectedPoint: VO2DisplayPoint? {
         if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
             return point
@@ -353,28 +344,10 @@ private struct VO2EstimateChart: View {
                 height: max(proxy.size.height - xAxisHeight - 10, 120)
             )
             let bounds = valueBounds
+            let selectedPoint = self.selectedPoint
 
             ZStack(alignment: .topLeading) {
-                ForEach(tickValues, id: \.self) { tick in
-                    let y = vo2YPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
-                    Text(tick.clean)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: yAxisWidth - 6, alignment: .trailing)
-                        .position(x: (yAxisWidth - 6) / 2, y: y)
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(width: plot.width, height: 1)
-                        .position(x: plot.midX, y: y)
-                }
-
-                VO2LineShape(points: points, bounds: bounds)
-                    .stroke(Color.green.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
+                VO2ChartScale(points: points, timeframe: timeframe, plot: plot, bounds: bounds)
 
                 ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
                     if let value = point.value {
@@ -399,20 +372,6 @@ private struct VO2EstimateChart: View {
                         .frame(width: 1, height: plot.height)
                         .position(x: x, y: plot.midY)
                 }
-
-                ForEach(xTickItems) { item in
-                    Text(item.label)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: item.width)
-                        .position(
-                            x: vo2XPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
-                            y: plot.maxY + 18
-                        )
-                }
             }
             .contentShape(Rectangle())
             .gesture(
@@ -421,6 +380,65 @@ private struct VO2EstimateChart: View {
                         selectedID = nearestPointID(to: value.location.x - plot.minX, width: plot.width)
                     }
             )
+        }
+    }
+
+    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
+        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
+            return nil
+        }
+        return points[index].id
+    }
+}
+
+private struct VO2ChartScale: View {
+    let points: [VO2DisplayPoint]
+    let timeframe: ScoreTimeframe
+    let plot: CGRect
+    let bounds: ClosedRange<Double>
+
+    private var yAxisWidth: CGFloat { plot.minX }
+
+    private var tickValues: [Double] {
+        [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(tickValues, id: \.self) { tick in
+                let y = vo2YPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
+                Text(tick.clean)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: yAxisWidth - 6, alignment: .trailing)
+                    .position(x: (yAxisWidth - 6) / 2, y: y)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: plot.width, height: 1)
+                    .position(x: plot.midX, y: y)
+            }
+
+            VO2LineShape(points: points, bounds: bounds)
+                .stroke(Color.green.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            ForEach(xTickItems) { item in
+                Text(item.label)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: item.width)
+                    .position(
+                        x: vo2XPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
+                        y: plot.maxY + 18
+                    )
+            }
         }
     }
 
@@ -442,13 +460,6 @@ private struct VO2EstimateChart: View {
         case .day:
             return []
         }
-    }
-
-    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
-        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
-            return nil
-        }
-        return points[index].id
     }
 }
 
@@ -497,7 +508,7 @@ private struct VO2DisplayPoint: Identifiable {
         case .week:
             return ScoreDateFormatters.weekdayLabel(from: date)
         case .month:
-            guard let parsedDate = ScoreDateFormatters.apiDate.date(from: date) else { return date }
+            guard let parsedDate = ScoreDateFormatters.date(fromDay: date) else { return date }
             return String(ScoreDateFormatters.calendar.component(.day, from: parsedDate))
         case .year:
             return ScoreDateFormatters.monthLabel(from: date)

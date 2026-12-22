@@ -216,6 +216,28 @@ private struct MonospacedDigitsModifier: ViewModifier {
     }
 }
 
+struct ChartMarkKey: Equatable {
+    let id: String
+    let isSelected: Bool
+    let value: Double?
+    let band: String?
+    let markCount: Int
+    let geometry: CGRect
+}
+
+struct ChartMark<Content: View>: View, Equatable {
+    let key: ChartMarkKey
+    @ViewBuilder let content: () -> Content
+
+    nonisolated static func == (left: Self, right: Self) -> Bool {
+        left.key == right.key
+    }
+
+    var body: some View {
+        content()
+    }
+}
+
 extension ClosedRange where Bound == Double {
     func roundedOutward(to step: Double) -> ClosedRange<Double> {
         let lower = (lowerBound / step).rounded(.down) * step
