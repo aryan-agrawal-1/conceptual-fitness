@@ -25,6 +25,7 @@ dependencies = [
 dev = [
   "pytest>=8.0",
   "pytest-asyncio>=0.23",
+  "pytest-xdist>=3.6",
   "ruff>=0.5",
 ]
 
@@ -38,3 +39,6 @@ packages = ["app"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E9", "F"]

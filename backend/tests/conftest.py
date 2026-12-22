@@ -4,6 +4,7 @@ import os
 import base64
 from collections.abc import Generator
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -11,6 +12,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 
 APPLE_TEST_KEY = ec.generate_private_key(ec.SECP256R1())
+TEST_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "main")
+TEST_DATABASE = Path(__file__).with_name(f"{TEST_WORKER}.sqlite3")
 
 os.environ.update(
     {
@@ -33,7 +36,7 @@ os.environ.update(
         "POSTGRES_USER": "health",
         "POSTGRES_PASSWORD": "health",
         "POSTGRES_PORT": "5432",
-        "DATABASE_URL": "sqlite:////tmp/personal_health_backend_test.sqlite3",
+        "DATABASE_URL": f"sqlite:///{TEST_DATABASE}",
         "REDIS_URL": "redis://localhost:6379/15",
         "REDIS_PORT": "6379",
         "GOOGLE_HEALTH_CLIENT_ID": "test-client-id.apps.googleusercontent.com",
