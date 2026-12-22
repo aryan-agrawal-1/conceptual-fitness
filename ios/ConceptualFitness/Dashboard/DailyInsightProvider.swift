@@ -26,6 +26,11 @@ struct DailyInsightProvider {
         cachedLastText(userID: userID, for: BriefSlot(date: now), kind: .dailyBrief, now: now)
     }
 
+    func cachedDailyBrief(for snapshot: DashboardSnapshot, now: Date = Date()) -> String? {
+        if let missing = missingScoreBrief(for: snapshot) { return missing }
+        return cachedInsight(for: snapshot, slot: BriefSlot(date: now), kind: .dailyBrief)?.entry.text
+    }
+
     func dailyBrief(for bundle: DashboardBundle, now: Date = Date()) async -> String? {
         let slot = BriefSlot(date: now)
         debugLog("dailyBrief requested user=\(bundle.snapshot.userID) date=\(bundle.snapshot.date) slot=\(slot.rawValue) cacheable=\(bundle.snapshot.isCacheableForDailyInsight)")
@@ -243,6 +248,18 @@ struct DailyInsightProvider {
     }
 
     private func cachedText(for snapshot: DashboardSnapshot, slot: BriefSlot, kind: CacheKind, fingerprint: String) -> String? {
+        guard let (entry, data) = cachedInsight(for: snapshot, slot: slot, kind: kind),
+              entry.fingerprint == fingerprint
+        else {
+            return nil
+        }
+        UserDefaults.standard.set(data, forKey: lastCacheKey(userID: snapshot.userID, for: slot, kind: kind))
+        return entry.text
+    }
+
+    private func cachedInsight(
+        for snapshot: DashboardSnapshot, slot: BriefSlot, kind: CacheKind
+    ) -> (entry: CachedInsight, data: Data)? {
         guard snapshot.isCacheableForDailyInsight else { return nil }
         guard let data = UserDefaults.standard.data(forKey: cacheKey(for: snapshot, slot: slot, kind: kind)),
               let entry = try? JSONDecoder().decode(CachedInsight.self, from: data)
@@ -251,15 +268,13 @@ struct DailyInsightProvider {
         }
         guard entry.userID == snapshot.userID,
               entry.date == snapshot.date,
-              entry.fingerprint == fingerprint,
               entry.slot == slot.rawValue,
               entry.kind == kind.rawValue,
               !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
             return nil
         }
-        UserDefaults.standard.set(data, forKey: lastCacheKey(userID: snapshot.userID, for: slot, kind: kind))
-        return entry.text
+        return (entry, data)
     }
 
     private func cache(_ text: String, for snapshot: DashboardSnapshot, slot: BriefSlot, kind: CacheKind, fingerprint: String) {

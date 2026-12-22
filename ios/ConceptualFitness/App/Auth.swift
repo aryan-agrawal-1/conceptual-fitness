@@ -175,6 +175,8 @@ final class AuthStore: ObservableObject {
     private let appleAuthorization = AppleAuthorizationRequester()
     private var accessToken: String?
     private var refreshTask: Task<TokenResponse, Error>?
+    private var bootstrapTask: Task<Void, Never>?
+    private var credentialRevision = 0
     private static let deletionDeadlineKey = "accountDeletion.scheduledFor"
     private static let deletionProviderKey = "accountDeletion.signInProvider"
 
@@ -202,9 +204,26 @@ final class AuthStore: ObservableObject {
             AppleHealthSync.shared.disable()
         }
         #endif
+        if UserDefaults.standard.object(forKey: Self.deletionDeadlineKey) == nil,
+           keychain.refreshToken != nil,
+           let cached = onboardedCachedSession {
+            state = .authenticated(cached)
+        }
+    }
+
+    private var onboardedCachedSession: AuthSession? {
+        guard let cached = keychain.cachedSession(baseURL: baseURL),
+              cached.profile.onboardingCompletedAt != nil else { return nil }
+        return cached
     }
 
     func bootstrap() async {
+        let task = bootstrapTask ?? Task { await verifySession() }
+        bootstrapTask = task
+        await task.value
+    }
+
+    private func verifySession() async {
         if let deadline = UserDefaults.standard.object(forKey: Self.deletionDeadlineKey) as? Date {
             state = .deletionScheduled(deadline, nil)
             return
@@ -213,23 +232,22 @@ final class AuthStore: ObservableObject {
             state = .signedOut
             return
         }
+        let revision = credentialRevision
         if await appleCredentialWasRevoked() {
+            guard revision == credentialRevision else { return }
             await signOut()
             return
         }
         do {
-            _ = try await refreshAccessToken()
             try await loadMe()
         } catch {
+            guard revision == credentialRevision else { return }
             let status = (error as? HTTPResponseError)?.statusCode
             if status == 401 || status == 403 {
-                keychain.clearTokens()
-                accessToken = nil
+                clearCredentials()
                 state = .signedOut
-            } else if (error is URLError || (status ?? 0) >= 500),
-                      let cached = keychain.cachedSession(baseURL: baseURL),
-                      cached.profile.onboardingCompletedAt != nil {
-                state = .authenticated(cached)
+            } else if error is URLError || (status ?? 0) >= 500, let cached = onboardedCachedSession {
+                publishAuthenticated(cached)
             } else {
                 state = .failed("Your session couldn’t be checked. Reconnect and reopen the app to retry. Your saved journal is preserved.")
             }
@@ -355,6 +373,7 @@ final class AuthStore: ObservableObject {
     }
 
     func signOut() async {
+        if let refreshTask { _ = try? await refreshTask.value }
         let body = [
             "refresh_token": keychain.refreshToken ?? "",
             "device_id": keychain.deviceID,
@@ -368,10 +387,18 @@ final class AuthStore: ObservableObject {
         if let request {
             _ = try? await session.data(for: request)
         }
-        keychain.clearTokens()
-        accessToken = nil
+        clearCredentials()
         AppleHealthSync.shared.disable()
         state = .signedOut
+    }
+
+    private func clearCredentials() {
+        credentialRevision += 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        accessToken = nil
+        keychain.clearTokens()
+        ResponseCache.shared.removeAll()
     }
 
     func authenticatedData(for url: URL) async throws -> Data {
@@ -464,11 +491,8 @@ final class AuthStore: ObservableObject {
             UserDefaults.standard.set(provider.rawValue, forKey: Self.deletionProviderKey)
         }
         clearLocalData(userID: userID)
-        keychain.clearTokens()
+        clearCredentials()
         signingKeys.deleteKey()
-        accessToken = nil
-        refreshTask?.cancel()
-        refreshTask = nil
         UserDefaults.standard.set(scheduledFor, forKey: Self.deletionDeadlineKey)
         state = .deletionScheduled(scheduledFor, nil)
     }
@@ -663,19 +687,21 @@ final class AuthStore: ObservableObject {
             throw AuthError.missingRefreshToken
         }
         let deviceID = keychain.deviceID
+        let revision = credentialRevision
         let task = Task<TokenResponse, Error> {
-            try await Self.postToken(
+            defer { if revision == credentialRevision { refreshTask = nil } }
+            let response: TokenResponse = try await Self.postToken(
                 baseURL: baseURL,
                 session: session,
                 path: "/auth/refresh",
                 body: ["refresh_token": refreshToken, "device_id": deviceID]
             )
+            guard revision == credentialRevision else { throw CancellationError() }
+            apply(response)
+            return response
         }
         refreshTask = task
-        defer { refreshTask = nil }
-        let response = try await task.value
-        apply(response)
-        return response
+        return try await task.value
     }
 
     private func apply(_ response: TokenResponse) {
@@ -685,13 +711,22 @@ final class AuthStore: ObservableObject {
 
     @discardableResult
     private func loadMe() async throws -> AuthSession {
+        let revision = credentialRevision
         let me: AuthMeResponse = try await authenticatedRequest(path: "/auth/me")
+        guard revision == credentialRevision else { throw CancellationError() }
         setAuthenticated(me.session)
         return me.session
     }
 
     private func setAuthenticated(_ session: AuthSession) {
-        keychain.cacheSession(session, baseURL: baseURL)
+        if keychain.cachedSession(baseURL: baseURL) != session {
+            keychain.cacheSession(session, baseURL: baseURL)
+        }
+        publishAuthenticated(session)
+    }
+
+    private func publishAuthenticated(_ session: AuthSession) {
+        guard state != .authenticated(session) else { return }
         state = .authenticated(session)
     }
 
@@ -972,6 +1007,7 @@ struct AuthGateView: View {
     private var authContent: some View {
         authStates
             .modifier(AppleHealthAccessModifier())
+            .task { await authStore.bootstrap() }
             .onReceive(appleCredentialRevocations) { _ in
                 Task { await authStore.handleAppleCredentialRevoked() }
             }
@@ -982,7 +1018,6 @@ struct AuthGateView: View {
         switch authStore.state {
         case .checking:
             ProgressView()
-                .task { await authStore.bootstrap() }
         case .signedOut:
             signInView(errorMessage: nil)
         case .failed(let message):
@@ -1407,7 +1442,7 @@ final class DeviceSigningKeyStore {
 }
 
 final class KeychainStore {
-    private let service = "com.conceptualfitness.auth"
+    private let service: String
     private let refreshAccount = "refresh-token"
     private let deviceAccount = "device-id"
     private let cachedSessionAccount = "verified-session"
@@ -1415,6 +1450,10 @@ final class KeychainStore {
     #if DEBUG
     private let debugSeedAccount = "debug-seed-refresh-token"
     #endif
+
+    init(service: String = "com.conceptualfitness.auth") {
+        self.service = service
+    }
 
     var appleUserID: String? {
         get { read(account: appleUserAccount) }

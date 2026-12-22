@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import ConceptualFitness
 
@@ -135,4 +136,209 @@ final class AuthTests: XCTestCase {
 
         XCTAssertTrue(message.contains("signs in to a different"))
     }
+}
+
+@MainActor
+final class OptimisticStartTests: XCTestCase {
+    private let baseURL = URL(string: "http://auth.test")!
+    private let keychain = KeychainStore(service: "com.conceptualfitness.auth.tests")
+
+    override func setUp() async throws {
+        keychain.clearTokens()
+        AuthStubProtocol.reset()
+        ResponseCache.shared.removeAll()
+    }
+
+    override func tearDown() async throws {
+        keychain.clearTokens()
+        ResponseCache.shared.removeAll()
+    }
+
+    func testAnOnboardedCachedSessionStartsAuthenticated() {
+        seed()
+
+        XCTAssertEqual(makeStore().state, .authenticated(.preview))
+        XCTAssertEqual(AuthStubProtocol.count("/auth/refresh"), 0)
+    }
+
+    func testStartWaitsForVerificationWithoutATokenOrFinishedOnboarding() {
+        keychain.cacheSession(.preview, baseURL: baseURL)
+        XCTAssertEqual(makeStore().state, .checking)
+
+        keychain.refreshToken = "refresh-1"
+        keychain.cacheSession(AuthSession(
+            user: AuthSession.preview.user,
+            healthConnection: AuthSession.preview.healthConnection,
+            profile: AuthProfileStatus(onboardingCompletedAt: nil, weatherEnabled: true)
+        ), baseURL: baseURL)
+        XCTAssertEqual(makeStore().state, .checking)
+    }
+
+    func testAScheduledDeletionIsNotStartedOptimistically() async {
+        seed()
+        let key = "accountDeletion.scheduledFor"
+        let deadline = Date(timeIntervalSinceNow: 3600)
+        UserDefaults.standard.set(deadline, forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let store = makeStore()
+
+        XCTAssertEqual(store.state, .checking)
+        await store.bootstrap()
+        XCTAssertEqual(store.state, .deletionScheduled(deadline, nil))
+    }
+
+    func testVerifyingTheSameSessionDoesNotPublishAgain() async {
+        seed()
+        let store = makeStore()
+        var published = 0
+        let observation = store.objectWillChange.sink { published += 1 }
+
+        await store.bootstrap()
+
+        XCTAssertEqual(store.state, .authenticated(.preview))
+        XCTAssertEqual(published, 0)
+        XCTAssertEqual(keychain.refreshToken, "refresh-2")
+        observation.cancel()
+    }
+
+    func testARejectedRefreshSignsOutAndClearsTheCache() async {
+        for status in [401, 403] {
+            seed()
+            ResponseCache.shared.store(Data("1".utf8), decoded: 1, for: "/profile", userID: "preview")
+            AuthStubProtocol.respond(to: "/auth/refresh", status: status, body: "{}")
+            let store = makeStore()
+
+            await store.bootstrap()
+
+            XCTAssertEqual(store.state, .signedOut)
+            XCTAssertNil(keychain.refreshToken)
+            XCTAssertNil(keychain.cachedSession(baseURL: baseURL))
+            let cached: Int? = ResponseCache.shared.value(for: "/profile", userID: "preview")
+            XCTAssertNil(cached)
+        }
+    }
+
+    func testOfflineKeepsTheSession() async {
+        seed()
+        AuthStubProtocol.fail("/auth/refresh")
+        let store = makeStore()
+
+        await store.bootstrap()
+
+        XCTAssertEqual(store.state, .authenticated(.preview))
+        XCTAssertEqual(keychain.refreshToken, "refresh-1")
+    }
+
+    func testRequestsDuringVerificationShareOneRefresh() async throws {
+        seed()
+        let store = makeStore()
+        let url = baseURL.appending(path: "/data")
+
+        async let verification: Void = store.bootstrap()
+        try await withThrowingTaskGroup(of: Data.self) { group in
+            for _ in 0..<12 {
+                group.addTask { try await store.authenticatedData(for: url) }
+            }
+            for try await data in group {
+                XCTAssertEqual(data, Data("{}".utf8))
+            }
+        }
+        await verification
+        _ = try await store.authenticatedData(for: url)
+
+        XCTAssertEqual(AuthStubProtocol.count("/auth/refresh"), 1)
+        XCTAssertEqual(AuthStubProtocol.count("/auth/me"), 1)
+        XCTAssertEqual(AuthStubProtocol.authorizations("/data"), Array(repeating: "Bearer access-2", count: 13))
+    }
+
+    func testSigningOutDuringVerificationStaysSignedOut() async {
+        seed()
+        let store = makeStore()
+
+        async let verification: Void = store.bootstrap()
+        await Task.yield()
+        await store.signOut()
+        await verification
+
+        XCTAssertEqual(store.state, .signedOut)
+        XCTAssertNil(keychain.refreshToken)
+        XCTAssertNil(keychain.cachedSession(baseURL: baseURL))
+    }
+
+    private func seed() {
+        keychain.refreshToken = "refresh-1"
+        keychain.cacheSession(.preview, baseURL: baseURL)
+        AuthStubProtocol.respond(
+            to: "/auth/refresh", status: 200,
+            body: #"{"access_token": "access-2", "refresh_token": "refresh-2", "token_type": "bearer", "expires_in": 900}"#
+        )
+        let session = try? JSONEncoder().encode(AuthSession.preview)
+        AuthStubProtocol.respond(to: "/auth/me", status: 200, body: String(decoding: session ?? Data(), as: UTF8.self))
+    }
+
+    private func makeStore() -> AuthStore {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AuthStubProtocol.self]
+        return AuthStore(baseURL: baseURL, session: URLSession(configuration: configuration), keychain: keychain)
+    }
+}
+
+private final class AuthStubProtocol: URLProtocol {
+    private struct Stub {
+        let status: Int
+        let body: String
+    }
+
+    private static let lock = NSLock()
+    private static var stubs: [String: Stub?] = [:]
+    private static var requests: [URLRequest] = []
+
+    static func reset() {
+        lock.withLock {
+            stubs = [:]
+            requests = []
+        }
+    }
+
+    static func respond(to path: String, status: Int, body: String) {
+        lock.withLock { stubs[path] = Stub(status: status, body: body) }
+    }
+
+    static func fail(_ path: String) {
+        lock.withLock { stubs[path] = .some(nil) }
+    }
+
+    static func count(_ path: String) -> Int {
+        lock.withLock { requests.filter { $0.url?.path == path }.count }
+    }
+
+    static func authorizations(_ path: String) -> [String?] {
+        lock.withLock {
+            requests.filter { $0.url?.path == path }.map { $0.value(forHTTPHeaderField: "Authorization") }
+        }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let path = request.url?.path ?? ""
+        let stub = Self.lock.withLock {
+            Self.requests.append(request)
+            return Self.stubs[path] ?? Stub(status: 200, body: "{}")
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { [self] in
+            guard let stub, let url = request.url,
+                  let response = HTTPURLResponse(url: url, statusCode: stub.status, httpVersion: nil, headerFields: nil)
+            else {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(stub.body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
 }

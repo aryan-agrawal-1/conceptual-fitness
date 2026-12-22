@@ -21,14 +21,15 @@ struct AppShellView: View {
     @ObservedObject private var notificationRouter = JournalNotificationRouter.shared
     @State private var checkIn: JournalCheckInSelection?
 
+    @StateObject private var locationProvider = LocationProvider()
+
     private let weatherProvider = WeatherProvider()
-    private let locationProvider = LocationProvider()
     private let insightProvider = DailyInsightProvider()
 
     init(authStore: AuthStore, session: AuthSession) {
         self.authStore = authStore
         self.session = session
-        _profileStore = StateObject(wrappedValue: ProfileStore(authStore: authStore))
+        _profileStore = StateObject(wrappedValue: ProfileStore(authStore: authStore, userID: session.user.id))
         _journalStore = StateObject(wrappedValue: JournalStore(authStore: authStore, userID: session.user.id))
         _journalReminders = StateObject(wrappedValue: JournalReminders(userID: session.user.id))
         _patternsStore = StateObject(wrappedValue: PatternsStore(authStore: authStore))
@@ -95,9 +96,6 @@ struct AppShellView: View {
         .task { await experimentStore.load() }
         .task { await profileStore.load() }
         .task {
-            if UIApplication.shared.applicationState == .active { await journalStore.synchronize() }
-            journalReminders.refresh(journalStore.snapshot)
-            presentCheckInIfNeeded()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(30)) } catch { return }
                 if UIApplication.shared.applicationState == .active, journalStore.needsRetry {
@@ -114,20 +112,16 @@ struct AppShellView: View {
         .onChange(of: selectedTab) { _, _ in presentCheckInIfNeeded() }
         .onChange(of: profileStore.revision) { _, _ in syncCoordinator.profileDidChange() }
         .onChange(of: session.healthConnection) { _, connection in syncCoordinator.updateConnection(connection) }
-        .task {
-            await syncCoordinator.syncIfNeeded()
-        }
         .task { await syncCoordinator.monitorHistory() }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .background { syncCoordinator.scheduleHistoryCheck() }
             guard phase == .active else { return }
             Task {
                 await journalStore.synchronize()
                 journalReminders.refresh(journalStore.snapshot)
                 presentCheckInIfNeeded()
-                await syncCoordinator.checkHistory()
-                await syncCoordinator.syncIfNeeded()
             }
+            Task { await syncCoordinator.refresh() }
         }
     }
 
@@ -226,10 +220,24 @@ final class AppSyncCoordinator: ObservableObject {
 
     func monitorHistory() async {
         while !Task.isCancelled {
-            await checkHistory()
-            if history?.status == "complete" { return }
             do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            if history?.status == "complete" { return }
+            await checkHistory()
         }
+    }
+
+    func refresh() async {
+        let client = client
+        let status = connection?.activeDevice == .fitbit ? Task { try await client.currentSyncStatus() } : nil
+        async let history: Void = checkHistory(status: status)
+        async let sync: Void = syncIfNeeded(status: status)
+        _ = await (history, sync)
+    }
+
+    private func publish<Value: Equatable>(
+        _ value: Value, to property: ReferenceWritableKeyPath<AppSyncCoordinator, Value>
+    ) {
+        if self[keyPath: property] != value { self[keyPath: property] = value }
     }
 
     var hasActiveSource: Bool {
@@ -247,30 +255,34 @@ final class AppSyncCoordinator: ObservableObject {
         refreshToken += 1
     }
 
-    func checkHistory() async {
+    func checkHistory(status sharedStatus: Task<CurrentSyncStatus, Error>? = nil) async {
         if connection?.activeDevice == .appleWatch, let userID = client.authStore?.connectedSession?.user.id {
             let state = AppleHealthSync.shared.state(for: userID)
-            history = state.progress.backfillStatus(window: state.window(), failedType: appleHealthFailedType)
-            historyLoaded = true
-            historyError = nil
+            publish(state.progress.backfillStatus(window: state.window(), failedType: appleHealthFailedType), to: \.history)
+            publish(true, to: \.historyLoaded)
+            publish(nil, to: \.historyError)
             return
         }
         guard connection?.activeDevice == .fitbit else {
-            historyLoaded = true
+            publish(true, to: \.historyLoaded)
             return
         }
         historyRequestRevision += 1
         let revision = historyRequestRevision
         do {
-            let status = try await client.currentSyncStatus()
+            let status = if let sharedStatus {
+                try await sharedStatus.value
+            } else {
+                try await client.currentSyncStatus()
+            }
             guard !Task.isCancelled, revision == historyRequestRevision else { return }
             let previousCheckpoint = history?.checkpointAt
             accountID = status.accountID
-            notifyOnCompletion = UserDefaults.standard.bool(forKey: "historyNotify.\(status.accountID)")
-            currentScoresAvailable = status.currentScoresAvailable ?? false
-            history = status.historicalBackfill
-            historyLoaded = true
-            historyError = nil
+            publish(UserDefaults.standard.bool(forKey: "historyNotify.\(status.accountID)"), to: \.notifyOnCompletion)
+            publish(status.currentScoresAvailable ?? false, to: \.currentScoresAvailable)
+            publish(status.historicalBackfill, to: \.history)
+            publish(true, to: \.historyLoaded)
+            publish(nil, to: \.historyError)
             if let checkpoint = history?.checkpointAt, checkpoint != previousCheckpoint {
                 refreshToken += 1
             }
@@ -281,7 +293,7 @@ final class AppSyncCoordinator: ObservableObject {
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled, revision == historyRequestRevision else { return }
-            historyError = "Import progress couldn’t update. Check your connection and try again."
+            publish("Import progress couldn’t update. Check your connection and try again.", to: \.historyError)
             logger.error("Historical progress request failed: \(String(describing: type(of: error)), privacy: .public)")
         }
     }
@@ -365,7 +377,7 @@ final class AppSyncCoordinator: ObservableObject {
         }
     }
 
-    func syncIfNeeded() async {
+    func syncIfNeeded(status: Task<CurrentSyncStatus, Error>? = nil) async {
         if let runTask {
             await runTask.value
             return
@@ -373,14 +385,14 @@ final class AppSyncCoordinator: ObservableObject {
 
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.performSyncIfNeeded()
+            await self.performSyncIfNeeded(status: status)
         }
         runTask = task
         await task.value
         runTask = nil
     }
 
-    private func performSyncIfNeeded() async {
+    private func performSyncIfNeeded(status sharedStatus: Task<CurrentSyncStatus, Error>?) async {
         guard hasActiveSource else { return }
         if connection?.activeDevice == .appleWatch {
             await syncAppleHealth()
@@ -391,7 +403,11 @@ final class AppSyncCoordinator: ObservableObject {
         defer { isSyncing = false }
 
         do {
-            let current = try await client.currentSyncStatus()
+            let current = if let sharedStatus {
+                try await sharedStatus.value
+            } else {
+                try await client.currentSyncStatus()
+            }
             if apply(lastSyncAt: current.lastSyncAt) {
                 refreshToken += 1
             }
