@@ -6,8 +6,10 @@ from fastapi import APIRouter, Query
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession
-from app.api.routes.metrics import dashboard_metric_summaries, _workout_summary_payload
-from app.models import DailyScore, DailySummary, HealthConnection, StrainTarget, SyncCursor, Workout
+from app.api.routes.metrics import dashboard_metric_reads, dashboard_metric_summaries, _workout_summary_payloads
+from app.models import DailyScore, DailySummary, HealthConnection, StrainTarget, SyncCursor, UserProfile
+from app.services.detail_metrics import summaries_by_date
+from app.services.detail_workouts import completed_workouts
 from app.services.health_dates import get_or_create_profile, local_date_for_profile, local_week_start
 from app.services.scores import SCORE_VERSIONS, STRAIN_LOAD_VERSION
 
@@ -48,18 +50,18 @@ def _score_payload(score: DailyScore | None) -> dict[str, object] | None:
     }
 
 def _scores_for_day(session: DbSession, user_id: str, day: date) -> dict[str, object]:
-    scores: dict[str, object] = {}
-    for score_type, version in SCORE_VERSIONS.items():
-        score = session.scalar(
+    scores = {
+        score.score_type: score
+        for score in session.scalars(
             select(DailyScore).where(
                 DailyScore.user_id == user_id,
                 DailyScore.score_date == day,
-                DailyScore.score_type == score_type,
-                DailyScore.algorithm_version == version,
+                DailyScore.algorithm_version.in_(SCORE_VERSIONS.values()),
             )
         )
-        scores[score_type] = _score_payload(score)
-    return scores
+        if score.algorithm_version == SCORE_VERSIONS.get(score.score_type)
+    }
+    return {score_type: _score_payload(scores.get(score_type)) for score_type in SCORE_VERSIONS}
 
 def _strain_target_payload(target: StrainTarget | None) -> dict[str, object] | None:
     if target is None:
@@ -83,7 +85,9 @@ def _strain_target_payload(target: StrainTarget | None) -> dict[str, object] | N
 def dashboard_today(session: DbSession, user: CurrentUser) -> dict[str, object]:
     profile = get_or_create_profile(session, user.id)
     today = local_date_for_profile(profile)
-    return _dashboard_snapshot(session, user.id, today)
+    return _dashboard_snapshot(
+        session, user.id, today, summaries_by_date(session, user.id, today, today).get(today)
+    )
 
 
 @router.get("/dashboard/bundle")
@@ -110,24 +114,26 @@ def dashboard_bundle(
         "total_calories",
         "distance",
     ]
-    metric_summaries = dashboard_metric_summaries(
-        session,
-        user_id=user.id,
-        metric_names=metric_names,
-        end=day,
-        window_days=metrics_window_days,
-        preview_style="detail_default",
-    )
-    snapshot = _dashboard_snapshot(session, user.id, day)
+    metrics_window = {
+        "user_id": user.id,
+        "metric_names": metric_names,
+        "end": day,
+        "window_days": metrics_window_days,
+        "preview_style": "detail_default",
+    }
+    reads = dashboard_metric_reads(session, **metrics_window)
+    metric_summaries = dashboard_metric_summaries(session, **metrics_window, reads=reads)
+    snapshot = _dashboard_snapshot(session, user.id, day, reads.summaries.get(day))
     recent_workouts = _recent_workouts_payload(
         session,
-        user.id,
+        profile,
         end=day,
         workout_days=workout_days,
         workout_limit=workout_limit,
     )
-    sync_status = _sync_status_payload(session, user.id)
-    connections = _connection_payloads(session, user.id)
+    accounts = _health_connections(session, user.id)
+    sync_status = _sync_status_payload(session, accounts)
+    connections = _connection_payloads(accounts)
     profile_payload = _profile_payload(profile)
     section_quality = {
         "snapshot": snapshot.get("data_quality", "missing"),
@@ -157,13 +163,12 @@ def dashboard_bundle(
     }
 
 
-def _dashboard_snapshot(session: DbSession, user_id: str, day: date) -> dict[str, object]:
-    summary = session.scalar(
-        select(DailySummary).where(
-            DailySummary.user_id == user_id,
-            DailySummary.summary_date == day,
-        )
-    )
+def _dashboard_snapshot(
+    session: DbSession,
+    user_id: str,
+    day: date,
+    summary: DailySummary | None,
+) -> dict[str, object]:
     target = session.scalar(
         select(StrainTarget).where(
             StrainTarget.user_id == user_id,
@@ -192,7 +197,7 @@ def _dashboard_snapshot(session: DbSession, user_id: str, day: date) -> dict[str
 
 def _recent_workouts_payload(
     session: DbSession,
-    user_id: str,
+    profile: UserProfile,
     *,
     end: date,
     workout_days: int,
@@ -201,31 +206,19 @@ def _recent_workouts_payload(
     if workout_limit == 0:
         return []
     start = end - timedelta(days=workout_days - 1)
-    workouts = session.scalars(
-        select(Workout)
-        .where(
-            Workout.user_id == user_id,
-            Workout.civil_date >= start,
-            Workout.civil_date <= end,
-            Workout.status == "completed",
-            Workout.deleted_at.is_(None),
-        )
-        .order_by(Workout.start_time.desc())
-        .limit(workout_limit)
-    ).all()
-    profile = get_or_create_profile(session, user_id)
-    return [
-        _workout_summary_payload(session, user_id, profile, workout)
-        for workout in workouts
-    ]
+    workouts = completed_workouts(session, profile.user_id, start, end, limit=workout_limit)
+    return _workout_summary_payloads(session, profile.user_id, profile, workouts)
 
 
-def _connection_payloads(session: DbSession, user_id: str) -> list[dict[str, object]]:
-    accounts = session.scalars(
+def _health_connections(session: DbSession, user_id: str) -> list[HealthConnection]:
+    return session.scalars(
         select(HealthConnection)
         .where(HealthConnection.user_id == user_id)
         .order_by(HealthConnection.connected_at.desc())
     ).all()
+
+
+def _connection_payloads(accounts: list[HealthConnection]) -> list[dict[str, object]]:
     return [
         {
             "account_id": account.id,
@@ -242,16 +235,12 @@ def _connection_payloads(session: DbSession, user_id: str) -> list[dict[str, obj
     ]
 
 
-def _sync_status_payload(session: DbSession, user_id: str) -> list[dict[str, object]]:
-    account_ids = [
-        account.id
-        for account in session.scalars(select(HealthConnection).where(HealthConnection.user_id == user_id))
-    ]
-    if not account_ids:
+def _sync_status_payload(session: DbSession, accounts: list[HealthConnection]) -> list[dict[str, object]]:
+    if not accounts:
         return []
     cursors = session.scalars(
         select(SyncCursor)
-        .where(SyncCursor.connection_id.in_(account_ids))
+        .where(SyncCursor.connection_id.in_([account.id for account in accounts]))
         .order_by(SyncCursor.updated_at.desc())
     ).all()
     return [

@@ -233,20 +233,19 @@ def _current_status_payload(
         backfills = prepare_historical_backfill(session, account=account)
     historical_backfill = _historical_backfill_payload(backfills)
     today = local_date_for_profile(get_or_create_profile(session, account.user_id))
-    if historical_backfill is not None:
+    if historical_backfill is not None and all(
+        row.status.value not in {"succeeded", "running"}
+        and row.last_error in {None, "QueueUnavailable"}
+        and row.last_successful_start is None
+        and row.completed_at is None and row.last_page_token is None
+        for row in backfills
+    ):
         dates = union_all(*[
             select(model.civil_date.label("day")).where(model.user_id == account.user_id)
             for model in (MetricDailyRollup, MetricSample, MetricInterval, SleepSession, Workout)
         ]).subquery()
         first, last = session.execute(select(func.min(dates.c.day), func.max(dates.c.day))).one()
-        untracked = first is not None and first < historical_backfill["range_end"] - timedelta(days=13) and all(
-            row.status.value not in {"succeeded", "running"}
-            and row.last_error in {None, "QueueUnavailable"}
-            and row.last_successful_start is None
-            and row.completed_at is None and row.last_page_token is None
-            for row in backfills
-        )
-        if untracked:
+        if first is not None and first < historical_backfill["range_end"] - timedelta(days=13):
             historical_backfill.update(
                 coverage_state="untracked", stored_from=first, stored_through=last,
             )

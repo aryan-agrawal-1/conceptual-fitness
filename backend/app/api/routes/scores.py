@@ -7,10 +7,13 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from app.api.deps import CurrentUser, DbSession
-from app.api.routes.metrics import _workout_summary_payload
+from app.api.routes.metrics import _workout_summary_payloads
 from app.models import DailyScore, StrainTarget, Workout
+from app.services.detail_scores import daily_scores as daily_score_rows
+from app.services.detail_workouts import completed_workouts
 from app.services.health_dates import get_or_create_profile, local_date_for_profile, local_week_start
 from app.services.scores import (
     READINESS_SCORE_VERSION,
@@ -21,6 +24,7 @@ from app.services.scores import (
 
 
 router = APIRouter(tags=["scores"])
+STRAIN_SCORE_FIELDS = ("value", "status", "confidence_phase", "data_quality", "components")
 
 @router.get("/scores/daily")
 def daily_scores(
@@ -113,9 +117,9 @@ def strain_detail(
     profile = get_or_create_profile(session, user.id)
     anchor = selected_date or local_date_for_profile(profile)
     start, end = _strain_window(anchor, timeframe)
-    scores = _strain_scores(session, user.id, start, end)
+    scores = daily_score_rows(session, user.id, "strain", start, end, fields=STRAIN_SCORE_FIELDS)
     targets = _strain_targets_for_window(session, user.id, start, end)
-    workouts = _strain_workouts(session, user.id, start, end)
+    workouts = completed_workouts(session, user.id, start, end)
     component_items = _strain_component_items(scores)
     target_band_counts = Counter(target.load_band for target in targets if target.load_band)
     summary = _strain_detail_summary(timeframe, scores, targets, start, end)
@@ -158,7 +162,7 @@ def readiness_detail(
     profile = get_or_create_profile(session, user.id)
     anchor = selected_date or local_date_for_profile(profile)
     start, end = _strain_window(anchor, timeframe)
-    scores = _readiness_scores(session, user.id, start, end)
+    scores = daily_score_rows(session, user.id, "readiness", start, end)
     summary = _readiness_detail_summary(timeframe, scores, start, end)
 
     return {
@@ -227,34 +231,6 @@ def _strain_window(anchor: date, timeframe: str) -> tuple[date, date]:
     return start, date(anchor.year, 12, 31)
 
 
-def _strain_scores(session: DbSession, user_id: str, start: date, end: date) -> list[DailyScore]:
-    return session.scalars(
-        select(DailyScore)
-        .where(
-            DailyScore.user_id == user_id,
-            DailyScore.score_type == "strain",
-            DailyScore.algorithm_version == STRAIN_LOAD_VERSION,
-            DailyScore.score_date >= start,
-            DailyScore.score_date <= end,
-        )
-        .order_by(DailyScore.score_date)
-    ).all()
-
-
-def _readiness_scores(session: DbSession, user_id: str, start: date, end: date) -> list[DailyScore]:
-    return session.scalars(
-        select(DailyScore)
-        .where(
-            DailyScore.user_id == user_id,
-            DailyScore.score_type == "readiness",
-            DailyScore.algorithm_version == READINESS_SCORE_VERSION,
-            DailyScore.score_date >= start,
-            DailyScore.score_date <= end,
-        )
-        .order_by(DailyScore.score_date)
-    ).all()
-
-
 def _strain_targets_for_window(
     session: DbSession,
     user_id: str,
@@ -262,7 +238,9 @@ def _strain_targets_for_window(
     end: date,
 ) -> list[StrainTarget]:
     return session.scalars(
-        select(StrainTarget)
+        select(StrainTarget).options(
+            defer(StrainTarget.components), defer(StrainTarget.inputs)
+        )
         .where(
             StrainTarget.user_id == user_id,
             StrainTarget.algorithm_version == STRAIN_LOAD_VERSION,
@@ -270,20 +248,6 @@ def _strain_targets_for_window(
             StrainTarget.week_start_date <= local_week_start(end),
         )
         .order_by(StrainTarget.week_start_date)
-    ).all()
-
-
-def _strain_workouts(session: DbSession, user_id: str, start: date, end: date) -> list[Workout]:
-    return session.scalars(
-        select(Workout)
-        .where(
-            Workout.user_id == user_id,
-            Workout.civil_date >= start,
-            Workout.civil_date <= end,
-            Workout.status == "completed",
-            Workout.deleted_at.is_(None),
-        )
-        .order_by(Workout.start_time.desc())
     ).all()
 
 
@@ -501,13 +465,13 @@ def _strain_contributor_payloads(
     workouts: list[Workout],
     workout_contributions: dict[str, dict[str, object]],
 ) -> list[dict[str, object]]:
-    payloads = []
-    for workout in workouts:
-        payload = _workout_summary_payload(session, user_id, profile, workout)
+    payloads = _workout_summary_payloads(
+        session, user_id, profile, workouts, known_strain_loads=workout_contributions.keys()
+    )
+    for workout, payload in zip(workouts, payloads):
         contribution = workout_contributions.get(workout.id)
         if contribution is not None:
             payload.update(contribution)
-        payloads.append(payload)
     return payloads
 
 
@@ -706,10 +670,10 @@ def _readiness_components(scores: list[DailyScore]) -> dict[str, object]:
     latest_items = _readiness_component_items(latest)
     averages: dict[str, list[float]] = defaultdict(list)
     for score in valid_scores:
-        for item in _readiness_component_items(score):
-            component_score = item.get("score")
+        for key in _READINESS_COMPONENT_LABELS:
+            component_score = _readiness_component(score, key).get("score")
             if isinstance(component_score, int | float):
-                averages[item["key"]].append(float(component_score))
+                averages[key].append(round(float(component_score), 1))
     return {
         "items": latest_items,
         "average_items": [
