@@ -102,6 +102,7 @@
 		01000000000000000000F001 /* JournalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000F001 /* JournalTests.swift */; };
 		01000000000000000E0E0E04 /* ExperimentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000E0E0E04 /* ExperimentTests.swift */; };
 		0100000000000000000AF001 /* PatternsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000AF001 /* PatternsTests.swift */; };
+		0100000000000000000AF101 /* FitnessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000AF101 /* FitnessTests.swift */; };
 		010000000000000000B00001 /* DataSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000B00001 /* DataSourceTests.swift */; };
 		010000000000000000B00003 /* AppleHealthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000B00003 /* AppleHealthTests.swift */; };
 		0100000000000000000AF003 /* AuthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000AF003 /* AuthTests.swift */; };
@@ -233,6 +234,7 @@
 		02000000000000000000F001 /* JournalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalTests.swift; sourceTree = "<group>"; };
 		02000000000000000E0E0E04 /* ExperimentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExperimentTests.swift; sourceTree = "<group>"; };
 		0200000000000000000AF001 /* PatternsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PatternsTests.swift; sourceTree = "<group>"; };
+		0200000000000000000AF101 /* FitnessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitnessTests.swift; sourceTree = "<group>"; };
 		020000000000000000B00001 /* DataSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataSourceTests.swift; sourceTree = "<group>"; };
 		020000000000000000B00003 /* AppleHealthTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleHealthTests.swift; sourceTree = "<group>"; };
 		0200000000000000000AF003 /* AuthTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthTests.swift; sourceTree = "<group>"; };
@@ -484,6 +486,7 @@
 			children = (
 				02000000000000000000F001 /* JournalTests.swift */,
 				0200000000000000000AF001 /* PatternsTests.swift */,
+				0200000000000000000AF101 /* FitnessTests.swift */,
 				020000000000000000B00001 /* DataSourceTests.swift */,
 				020000000000000000B00003 /* AppleHealthTests.swift */,
 				0200000000000000000AF003 /* AuthTests.swift */,
@@ -752,6 +755,7 @@
 			files = (
 				01000000000000000000F001 /* JournalTests.swift in Sources */,
 				0100000000000000000AF001 /* PatternsTests.swift in Sources */,
+				0100000000000000000AF101 /* FitnessTests.swift in Sources */,
 				010000000000000000B00001 /* DataSourceTests.swift in Sources */,
 				010000000000000000B00003 /* AppleHealthTests.swift in Sources */,
 				0100000000000000000AF003 /* AuthTests.swift in Sources */,

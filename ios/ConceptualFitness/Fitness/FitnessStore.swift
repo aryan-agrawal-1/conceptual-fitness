@@ -240,6 +240,33 @@ final class FitnessStore: ObservableObject {
         mutateDraft(change)
     }
 
+    subscript(exerciseID: UUID, setID: UUID, field: WritableKeyPath<LocalWorkoutSet, String>) -> String {
+        get { (draftSet(setID, in: exerciseID) ?? LocalWorkoutSet())[keyPath: field] }
+        set { updateSet(setID, in: exerciseID) { $0[keyPath: field] = newValue } }
+    }
+
+    subscript(completed exerciseID: UUID, setID: UUID) -> Bool {
+        get { draftSet(setID, in: exerciseID)?.isCompleted ?? false }
+        set {
+            updateSet(setID, in: exerciseID) {
+                $0.isCompleted = newValue
+                $0.completedAt = newValue ? Date() : nil
+            }
+        }
+    }
+
+    private func draftSet(_ setID: UUID, in exerciseID: UUID) -> LocalWorkoutSet? {
+        draft?.exercises.first { $0.id == exerciseID }?.sets.first { $0.id == setID }
+    }
+
+    private func updateSet(_ setID: UUID, in exerciseID: UUID, _ change: (inout LocalWorkoutSet) -> Void) {
+        updateDraft { draft in
+            guard let exerciseIndex = draft.exercises.firstIndex(where: { $0.id == exerciseID }),
+                  let setIndex = draft.exercises[exerciseIndex].sets.firstIndex(where: { $0.id == setID }) else { return }
+            change(&draft.exercises[exerciseIndex].sets[setIndex])
+        }
+    }
+
     func syncNow() async {
         while let uploadTask { await uploadTask.value }
         guard !Task.isCancelled,

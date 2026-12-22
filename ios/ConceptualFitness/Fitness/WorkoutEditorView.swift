@@ -24,10 +24,7 @@ struct WorkoutEditorView: View {
                                     previousSets: exercise.catalogID.flatMap { store.previousSets[$0] } ?? [],
                                     store: store,
                                     showsRestControls: !draft.isEditingExistingWorkout,
-                                    onCompletedSet: {
-                                        guard !draft.isEditingExistingWorkout else { return }
-                                        startRest(seconds: exercise.restSeconds)
-                                    }
+                                    onCompletedSet: { startRest(afterSetIn: exercise.id) }
                                 )
                                 .equatable()
                             }
@@ -214,8 +211,10 @@ struct WorkoutEditorView: View {
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
 
-    private func startRest(seconds: Int) {
-        guard seconds > 0 else { return }
+    private func startRest(afterSetIn exerciseID: UUID) {
+        guard let draft = store.draft, !draft.isEditingExistingWorkout,
+              let seconds = draft.exercises.first(where: { $0.id == exerciseID })?.restSeconds,
+              seconds > 0 else { return }
         restEnd = Date().addingTimeInterval(TimeInterval(seconds))
     }
 
@@ -285,21 +284,27 @@ private struct ExerciseLogCard: View, Equatable {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 4)
 
+            let bindings = ObservedObject(wrappedValue: store).projectedValue
             ForEach(Array(exercise.sets.enumerated()), id: \.element.id) { index, set in
                 SetInputRow(
                     number: index + 1,
+                    set: set,
                     schema: exercise.measurementSchema,
                     perImplement: exercise.recordsPerImplement,
                     previous: previousText(index),
-                    setType: setBinding(set.id, \.setType, default: "working"),
-                    reps: setBinding(set.id, \.reps, default: ""),
-                    load: setBinding(set.id, \.load, default: ""),
-                    duration: setBinding(set.id, \.durationSeconds, default: ""),
-                    distance: setBinding(set.id, \.distanceMeters, default: ""),
-                    isCompleted: completedBinding(set.id),
+                    inputs: SetInputs(
+                        setType: bindings[exercise.id, set.id, \.setType],
+                        reps: bindings[exercise.id, set.id, \.reps],
+                        load: bindings[exercise.id, set.id, \.load],
+                        duration: bindings[exercise.id, set.id, \.durationSeconds],
+                        distance: bindings[exercise.id, set.id, \.distanceMeters],
+                        isCompleted: bindings[completed: exercise.id, set.id]
+                    ),
                     canDelete: exercise.sets.count > 1,
+                    onCompleted: onCompletedSet,
                     onDelete: { store.removeSet(set.id, from: exercise.id) }
                 )
+                .equatable()
                 .padding(.horizontal, 8)
                 .padding(.bottom, 4)
             }
@@ -415,44 +420,6 @@ private struct ExerciseLogCard: View, Equatable {
         }
     }
 
-    private func setBinding<Value>(
-        _ setID: UUID,
-        _ keyPath: WritableKeyPath<LocalWorkoutSet, Value>,
-        default fallback: Value
-    ) -> Binding<Value> {
-        Binding(
-            get: {
-                currentSet(setID)?[keyPath: keyPath] ?? fallback
-            },
-            set: { value in
-                store.updateDraft { draft in
-                    guard let exerciseIndex = draft.exercises.firstIndex(where: { $0.id == exercise.id }),
-                          let setIndex = draft.exercises[exerciseIndex].sets.firstIndex(where: { $0.id == setID }) else { return }
-                    draft.exercises[exerciseIndex].sets[setIndex][keyPath: keyPath] = value
-                }
-            }
-        )
-    }
-
-    private func completedBinding(_ setID: UUID) -> Binding<Bool> {
-        Binding(
-            get: { currentSet(setID)?.isCompleted ?? false },
-            set: { completed in
-                store.updateDraft { draft in
-                    guard let exerciseIndex = draft.exercises.firstIndex(where: { $0.id == exercise.id }),
-                          let setIndex = draft.exercises[exerciseIndex].sets.firstIndex(where: { $0.id == setID }) else { return }
-                    draft.exercises[exerciseIndex].sets[setIndex].isCompleted = completed
-                    draft.exercises[exerciseIndex].sets[setIndex].completedAt = completed ? Date() : nil
-                }
-                if completed { onCompletedSet() }
-            }
-        )
-    }
-
-    private func currentSet(_ setID: UUID) -> LocalWorkoutSet? {
-        store.draft?.exercises.first(where: { $0.id == exercise.id })?.sets.first(where: { $0.id == setID })
-    }
-
     private func restLabel(_ seconds: Int) -> String {
         seconds >= 60 && seconds % 60 == 0 ? "\(seconds / 60) min rest" : "\(seconds)s rest"
     }
@@ -462,36 +429,51 @@ private struct ExerciseLogCard: View, Equatable {
     }
 }
 
-private struct SetInputRow: View {
+private struct SetInputs {
+    let setType: Binding<String>
+    let reps: Binding<String>
+    let load: Binding<String>
+    let duration: Binding<String>
+    let distance: Binding<String>
+    let isCompleted: Binding<Bool>
+}
+
+private struct SetInputRow: View, Equatable {
     @Environment(\.profileUnits) private var units
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let number: Int
+    let set: LocalWorkoutSet
     let schema: String
     let perImplement: Bool
     let previous: String
-    @Binding var setType: String
-    @Binding var reps: String
-    @Binding var load: String
-    @Binding var duration: String
-    @Binding var distance: String
-    @Binding var isCompleted: Bool
+    let inputs: SetInputs
     let canDelete: Bool
+    let onCompleted: () -> Void
     let onDelete: () -> Void
+
+    nonisolated static func == (left: SetInputRow, right: SetInputRow) -> Bool {
+        left.number == right.number
+            && left.set == right.set
+            && left.schema == right.schema
+            && left.perImplement == right.perImplement
+            && left.previous == right.previous
+            && left.canDelete == right.canDelete
+    }
 
     var body: some View {
         HStack(spacing: SetRowLayout.spacing) {
             Menu {
-                Button("Working") { setType = "working" }
-                Button("Warm-up") { setType = "warmup" }
-                Button("Drop") { setType = "drop" }
+                Button("Working") { inputs.setType.wrappedValue = "working" }
+                Button("Warm-up") { inputs.setType.wrappedValue = "warmup" }
+                Button("Drop") { inputs.setType.wrappedValue = "drop" }
             } label: {
                 Text(setBadge)
                     .font(.system(.subheadline, design: .rounded, weight: .bold))
-                    .foregroundStyle(setType == "working" ? HealthTheme.ink : HealthTheme.secondaryInk)
+                    .foregroundStyle(set.setType == "working" ? HealthTheme.ink : HealthTheme.secondaryInk)
                     .frame(width: SetRowLayout.badge, height: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("Set \(number), \(setType)")
+            .accessibilityLabel("Set \(number), \(set.setType)")
 
             Text(previous)
                 .font(.system(.subheadline, design: .rounded))
@@ -504,27 +486,29 @@ private struct SetInputRow: View {
 
             switch schema {
             case "duration", "duration_load":
-                SetNumberField(title: "Seconds", text: $duration, isCompleted: isCompleted)
+                SetNumberField(title: "Seconds", text: inputs.duration, isCompleted: set.isCompleted)
                 if schema == "duration_load" {
-                    WorkoutMeasurementField(title: units.massSymbol, canonical: $load, units: units, isDistance: false, setNumber: number, isCompleted: isCompleted)
+                    WorkoutMeasurementField(title: units.massSymbol, canonical: inputs.load, units: units, isDistance: false, setNumber: number, isCompleted: set.isCompleted)
                 }
             case "carry", "cardio":
-                WorkoutMeasurementField(title: units.shortDistanceSymbol, canonical: $distance, units: units, isDistance: true, setNumber: number, isCompleted: isCompleted)
-                SetNumberField(title: "Seconds", text: $duration, isCompleted: isCompleted)
+                WorkoutMeasurementField(title: units.shortDistanceSymbol, canonical: inputs.distance, units: units, isDistance: true, setNumber: number, isCompleted: set.isCompleted)
+                SetNumberField(title: "Seconds", text: inputs.duration, isCompleted: set.isCompleted)
             default:
-                WorkoutMeasurementField(title: perImplement ? "\(units.massSymbol) each" : units.massSymbol, canonical: $load, units: units, isDistance: false, setNumber: number, isCompleted: isCompleted)
-                SetNumberField(title: "Reps", text: $reps, isCompleted: isCompleted)
+                WorkoutMeasurementField(title: perImplement ? "\(units.massSymbol) each" : units.massSymbol, canonical: inputs.load, units: units, isDistance: false, setNumber: number, isCompleted: set.isCompleted)
+                SetNumberField(title: "Reps", text: inputs.reps, isCompleted: set.isCompleted)
             }
 
             Button {
                 withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.2)) {
-                    isCompleted.toggle()
+                    let completes = !set.isCompleted
+                    inputs.isCompleted.wrappedValue = completes
+                    if completes { onCompleted() }
                 }
             } label: {
                 ZStack {
                     Circle()
                         .strokeBorder(HealthTheme.secondaryInk, lineWidth: 2)
-                    if isCompleted {
+                    if set.isCompleted {
                         Image(systemName: "checkmark")
                             .font(.caption.weight(.heavy))
                             .foregroundStyle(HealthTheme.inverseInk)
@@ -538,13 +522,13 @@ private struct SetInputRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .sensoryFeedback(.impact(weight: .light), trigger: isCompleted) { _, completed in completed }
-            .accessibilityLabel(isCompleted ? "Mark set incomplete" : "Complete set")
+            .sensoryFeedback(.impact(weight: .light), trigger: set.isCompleted) { _, completed in completed }
+            .accessibilityLabel(set.isCompleted ? "Mark set incomplete" : "Complete set")
         }
         .padding(.horizontal, 4)
         .frame(minHeight: 46)
         .background {
-            if isCompleted {
+            if set.isCompleted {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .fill(HealthTheme.track)
                     .transition(.opacity)
@@ -558,7 +542,7 @@ private struct SetInputRow: View {
     }
 
     private var setBadge: String {
-        switch setType {
+        switch set.setType {
         case "warmup": return "W"
         case "drop": return "D"
         default: return "\(number)"
@@ -610,8 +594,25 @@ private struct WorkoutMeasurementField: View {
     let isDistance: Bool
     let setNumber: Int
     let isCompleted: Bool
-    @State private var text = ""
+    @State private var text: String
     @FocusState private var isFocused: Bool
+
+    init(
+        title: String,
+        canonical: Binding<String>,
+        units: ProfileUnits,
+        isDistance: Bool,
+        setNumber: Int,
+        isCompleted: Bool
+    ) {
+        self.title = title
+        _canonical = canonical
+        self.units = units
+        self.isDistance = isDistance
+        self.setNumber = setNumber
+        self.isCompleted = isCompleted
+        _text = State(initialValue: Self.displayText(canonical.wrappedValue, units: units, isDistance: isDistance))
+    }
 
     var body: some View {
         TextField("", text: $text)
@@ -633,8 +634,12 @@ private struct WorkoutMeasurementField: View {
     }
 
     private func displayCanonical() {
-        guard let value = Double(canonical) else { text = canonical; return }
-        text = ProfileInput.number(isDistance ? units.shortDistance(value) : units.mass(value))
+        text = Self.displayText(canonical, units: units, isDistance: isDistance)
+    }
+
+    private static func displayText(_ canonical: String, units: ProfileUnits, isDistance: Bool) -> String {
+        guard let value = Double(canonical) else { return canonical }
+        return ProfileInput.number(isDistance ? units.shortDistance(value) : units.mass(value))
     }
 }
 
