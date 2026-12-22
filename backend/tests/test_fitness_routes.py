@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 
+from app.db.session import engine
 from app.main import app
 from app.models import (
     DailyScore,
@@ -86,6 +88,31 @@ def _workout_payload(item: ExerciseCatalogItem, *, client_id: str = "client-work
             }
         ],
     }
+
+
+@contextmanager
+def _counted_queries():
+    statements = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, "after_cursor_execute", record)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "after_cursor_execute", record)
+
+
+def _logged_workout(client, headers, item, client_id, *, start, sets, minutes=60, workout_type="strength"):
+    payload = _workout_payload(item, client_id=client_id)
+    payload["workout_type"] = workout_type
+    payload["start_time"] = start.isoformat()
+    payload["end_time"] = (start + timedelta(minutes=minutes)).isoformat()
+    payload["exercises"][0]["sets"] = sets
+    response = client.post("/fitness/workouts", headers=headers, json=payload)
+    assert response.status_code == 201
+    return response.json()
 
 
 def test_custom_exercise_is_private_and_searchable(session, auth_headers) -> None:
@@ -483,3 +510,128 @@ def test_deleted_workout_is_hidden_but_retains_source_tombstone(session, auth_he
     assert retained is not None
     assert retained.deleted_at is not None
     assert session.query(WorkoutSource).filter_by(workout_id=workout.id).count() == 1
+
+
+def test_match_suggestions_agree_with_each_workouts_matches(session, auth_headers) -> None:
+    user = _user(session)
+    other = _user(session)
+    item = _catalog_item(session)
+    session.commit()
+    client = TestClient(app)
+    headers = auth_headers(user)
+    start = datetime(2026, 7, 22, 17, 0, tzinfo=UTC)
+    sets = [{"status": "completed", "reps": 8}]
+    first = _logged_workout(client, headers, item, "overlap-0001", start=start, sets=sets)
+    second = _logged_workout(
+        client,
+        headers,
+        item,
+        "overlap-0002",
+        start=start + timedelta(minutes=12),
+        sets=sets,
+        workout_type="run",
+    )
+    _logged_workout(client, headers, item, "separate-0001", start=start - timedelta(days=1), sets=sets)
+    _logged_workout(client, auth_headers(other), item, "overlap-0003", start=start, sets=sets)
+
+    expected = [
+        {
+            "workout_id": workout["id"],
+            "matches": client.get(f"/fitness/workouts/{workout['id']}/matches", headers=headers).json(),
+        }
+        for workout in (second, first)
+    ]
+    suggestions = client.get("/fitness/match-suggestions", headers=headers)
+
+    assert suggestions.status_code == 200
+    assert suggestions.json() == expected
+    assert [match["workout"]["id"] for match in expected[0]["matches"]] == [first["id"]]
+    assert expected[0]["matches"][0]["confidence"] == "medium"
+    assert client.get("/fitness/match-suggestions", headers=auth_headers(other)).json() == []
+
+    assert client.post(
+        f"/fitness/workouts/{first['id']}/reject-match/{second['id']}", headers=headers
+    ).status_code == 204
+    assert client.get("/fitness/match-suggestions", headers=headers).json() == []
+
+
+def test_previous_sets_come_from_the_latest_workout_with_each_exercise(session, auth_headers) -> None:
+    user = _user(session)
+    other = _user(session)
+    item = _catalog_item(session)
+    session.commit()
+    client = TestClient(app)
+    headers = auth_headers(user)
+    start = datetime(2026, 7, 22, 17, 0, tzinfo=UTC)
+
+    def logged(client_id, days_ago, reps, status="completed"):
+        return _logged_workout(
+            client,
+            headers,
+            item,
+            client_id,
+            start=start - timedelta(days=days_ago),
+            sets=[{"status": status, "reps": reps}, {"status": "planned", "reps": 99}],
+        )
+
+    logged("previous-0001", 3, 5)
+    latest = logged("previous-0002", 1, 7)
+    logged("previous-0003", 0, 9, status="planned")
+    path = f"/fitness/previous-sets?exercise_id={item.id}&exercise_id=missing"
+
+    newest = client.get(path, headers=headers)
+    assert newest.status_code == 200
+    assert list(newest.json()) == [item.id]
+    assert [row["reps"] for row in newest.json()[item.id]] == [7]
+    assert newest.json()[item.id][0] == latest["exercises"][0]["sets"][0]
+    older = client.get(f"{path}&exclude_workout_id={latest['id']}", headers=headers).json()
+    assert [row["reps"] for row in older[item.id]] == [5]
+    assert client.get(path, headers=auth_headers(other)).json() == {}
+
+
+def test_fitness_reads_use_a_fixed_number_of_queries(session, auth_headers) -> None:
+    user = _user(session)
+    item = _catalog_item(session)
+    session.commit()
+    client = TestClient(app)
+    headers = auth_headers(user)
+    start = datetime(2026, 7, 22, 17, 0, tzinfo=UTC)
+    sets = [{"status": "completed", "reps": 8}] * 3
+    for index in range(6):
+        _logged_workout(
+            client,
+            headers,
+            item,
+            f"query-cap-{index:04d}",
+            start=start + timedelta(days=index // 2, minutes=index % 2 * 12),
+            sets=sets,
+            workout_type="run" if index % 2 else "strength",
+        )
+        routine = client.post(
+            "/fitness/routines",
+            headers=headers,
+            json={
+                "name": f"Routine {index}",
+                "exercises": [
+                    {"exercise_id": item.id, "name": item.name, "measurement_schema": "reps_load"}
+                ]
+                * 3,
+            },
+        )
+        assert routine.status_code == 201
+    active = client.post(
+        f"/fitness/routines/{routine.json()['id']}/start?client_id=query-cap-active", headers=headers
+    )
+    assert active.status_code == 201
+
+    for path in (
+        "/fitness/overview",
+        "/fitness/match-suggestions",
+        f"/fitness/previous-sets?exercise_id={item.id}",
+        "/fitness/routines",
+    ):
+        with _counted_queries() as statements:
+            response = client.get(path, headers=headers)
+        assert response.status_code == 200
+        assert response.json()
+        assert len(statements) < 10, path
