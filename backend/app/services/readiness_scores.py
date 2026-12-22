@@ -5,19 +5,20 @@ from datetime import date, timedelta
 from math import log
 from statistics import median
 from typing import Any
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from app.models import (
-    DailyContext,
     DailyScore,
-    MetricSample,
     ScoreStatus,
     SleepSession,
     UserProfile,
 )
-from app.services.score_helpers import (
+from app.services.score_data import (
     READINESS_SCORE_VERSION,
     STRAIN_LOAD_VERSION,
+    cached_during_rebuild,
+    score_data,
+)
+from app.services.score_helpers import (
     _baseline_for_metric,
     _baseline_value,
     _clamp,
@@ -263,14 +264,8 @@ def _sleep_burden_state(
     profile: UserProfile,
     day: date,
 ) -> dict[str, Any]:
-    first_sleep_day = session.scalar(
-        select(func.min(SleepSession.civil_date)).where(
-            SleepSession.user_id == user_id,
-            SleepSession.civil_date.is_not(None),
-            SleepSession.civil_date <= day,
-        )
-    )
-    if first_sleep_day is None:
+    data = score_data(session, user_id, day)
+    if data.first_sleep_day is None or data.first_sleep_day > day:
         return {
             "current_burden_minutes": 0.0,
             "burden_before_latest_shortfall_minutes": 0.0,
@@ -278,9 +273,8 @@ def _sleep_burden_state(
             "precise": False,
         }
 
-    burden = 0.0
-    latest_shortfall = 0.0
-    for current in _date_range(first_sleep_day, day):
+    first_day, burden, latest_shortfall = data.sleep_burden or (data.first_sleep_day, 0.0, 0.0)
+    for current in _date_range(first_day, day):
         sleep = _main_sleep(session, user_id, current)
         if sleep is None or not _valid_main_sleep(sleep):
             continue
@@ -289,6 +283,7 @@ def _sleep_burden_state(
         latest_shortfall = max(0.0, need - achieved - 30)
         extra_sleep = min(120.0, max(0.0, achieved - need))
         burden = max(0.0, 0.90 * burden + latest_shortfall - 0.50 * extra_sleep)
+    data.sleep_burden = (day + timedelta(days=1), burden, latest_shortfall)
 
     missing_nights = sum(
         (
@@ -362,6 +357,7 @@ def _autonomic_metric_component(
     }
 
 
+@cached_during_rebuild
 def _metric_z_for_day(
     session: Session,
     user_id: str,
@@ -510,6 +506,7 @@ def _local_muscle_warnings(
     return sorted(warnings, key=lambda item: item["adverse_deviation"], reverse=True)
 
 
+@cached_during_rebuild
 def _local_muscle_residuals(
     session: Session,
     user_id: str,
@@ -659,6 +656,7 @@ def _temperature_group(session: Session, user_id: str, day: date) -> dict[str, A
     }
 
 
+@cached_during_rebuild
 def _metric_alert(
     session: Session,
     user_id: str,
@@ -668,13 +666,7 @@ def _metric_alert(
 ) -> dict[str, Any]:
     baseline = _baseline_for_metric(session, user_id, day, metric)
     if metric == "skin_temperature_variation":
-        value = session.scalar(
-            select(func.avg(MetricSample.value)).where(
-                MetricSample.user_id == user_id,
-                MetricSample.metric == metric,
-                MetricSample.civil_date == day,
-            )
-        )
+        value = score_data(session, user_id, day).average_skin_temperatures.get(day)
     else:
         summary = _summary_for_day(session, user_id, day)
         value = getattr(summary, metric, None) if summary is not None else None
@@ -780,16 +772,8 @@ def _adjusted_sleep_need_minutes(
 
 
 def _has_context(session: Session, user_id: str, day: date, context_type: str) -> bool:
-    return (
-        session.scalar(
-            select(DailyContext).where(
-                DailyContext.user_id == user_id,
-                DailyContext.context_date == day,
-                DailyContext.context_type == context_type,
-            )
-        )
-        is not None
-    )
+    contexts = score_data(session, user_id, day).contexts.get(day, [])
+    return any(context.context_type == context_type for context in contexts)
 
 
 def _readiness_reasons(

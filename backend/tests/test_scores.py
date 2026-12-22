@@ -3,8 +3,9 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, time, timedelta
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 
+from app.db.session import engine
 from app.main import app
 from app.models import (
     DailyBaseline,
@@ -13,6 +14,7 @@ from app.models import (
     ExerciseCatalogItem,
     HealthConnection,
     MetricSample,
+    RawHealthRecord,
     ScoreStatus,
     SleepSession,
     SyncCursor,
@@ -28,6 +30,7 @@ from app.services.scores import (
     READINESS_SCORE_VERSION,
     SLEEP_SCORE_VERSION,
     STRAIN_LOAD_VERSION,
+    rebuild_after_health_edit,
     rebuild_daily_baselines,
     rebuild_derived_scores,
 )
@@ -1411,8 +1414,6 @@ def test_rest_day_confidence_uses_hr_coverage_and_keeps_zero_load(session) -> No
 
 
 def test_historical_edit_rebuilds_later_baseline_and_preserves_earlier_scores(session):
-    from app.services.scores import rebuild_after_health_edit
-
     user = _user_with_profile(session)
     edited = date(2026, 6, 1)
     previous_day = edited - timedelta(days=1)
@@ -1436,3 +1437,92 @@ def test_historical_edit_rebuilds_later_baseline_and_preserves_earlier_scores(se
     assert baseline.valid_day_count == 1
     assert earlier.computed_at == stamp
     assert session.scalar(select(DailyScore).where(DailyScore.score_date > dependent_day)) is None
+
+
+def _rebuild_query_count(session, history_days: int) -> int:
+    user = _user_with_profile(session)
+    account = session.scalar(select(HealthConnection).where(HealthConnection.user_id == user.id))
+    end = date.today() - timedelta(days=1)
+    for offset in range(history_days):
+        day = end - timedelta(days=offset)
+        _add_sleep(session, user, day)
+        _add_summary(session, user, day)
+        for metric in ("heart_rate_variability", "resting_heart_rate"):
+            record = RawHealthRecord(
+                user_id=user.id,
+                connection_id=account.id,
+                data_type=metric,
+                source_record_id=f"{user.id}-{metric}-{day}",
+                source_platform="FITBIT",
+                raw_json={},
+                content_hash="hash",
+            )
+            session.add(record)
+            session.flush()
+            session.add(
+                MetricSample(
+                    user_id=user.id,
+                    raw_record_id=record.id,
+                    metric=metric,
+                    measurement_type="rmssd" if metric == "heart_rate_variability" else None,
+                    observed_at=_dt(day, 3),
+                    civil_date=day,
+                    value=58,
+                    unit="unit",
+                    source_platform="FITBIT",
+                )
+            )
+    session.commit()
+    user_id = user.id
+    session.expunge_all()
+
+    statements = []
+
+    def record_statement(*args) -> None:
+        statements.append(args[2])
+
+    event.listen(engine, "before_cursor_execute", record_statement)
+    try:
+        rebuild_after_health_edit(session, user_id=user_id, days={end})
+    finally:
+        event.remove(engine, "before_cursor_execute", record_statement)
+    baseline = session.scalar(select(DailyBaseline).where(
+        DailyBaseline.user_id == user_id, DailyBaseline.baseline_date == end,
+        DailyBaseline.metric == "resting_heart_rate",
+    ))
+    assert baseline.valid_day_count == min(history_days - 1, 60)
+    return len(statements)
+
+
+def test_one_day_rebuild_query_count_does_not_grow_with_history(session) -> None:
+    three_weeks = _rebuild_query_count(session, 21)
+
+    assert three_weeks <= 60
+    assert _rebuild_query_count(session, 84) == three_weeks
+
+
+def test_equally_common_sources_resolve_to_the_first_stored_sample(session) -> None:
+    user = _user_with_profile(session)
+    day = date(2026, 6, 1)
+    _add_summary(session, user, day)
+    for device in ("Zephyr", "Aria"):
+        session.add(
+            MetricSample(
+                user_id=user.id,
+                metric="resting_heart_rate",
+                observed_at=_dt(day, 3),
+                civil_date=day,
+                value=56,
+                unit="bpm",
+                source_platform="FITBIT",
+                source_device=device,
+            )
+        )
+        session.flush()
+
+    rebuild_derived_scores(session, user_id=user.id, start=day + timedelta(days=1), end=day + timedelta(days=1))
+
+    baseline = session.scalar(select(DailyBaseline).where(
+        DailyBaseline.user_id == user.id, DailyBaseline.metric == "resting_heart_rate",
+    ))
+    assert baseline.metadata_json["source"] == "unknown_account:FITBIT:Zephyr"

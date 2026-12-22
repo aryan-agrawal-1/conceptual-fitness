@@ -323,23 +323,6 @@ def rebuild_wrist_temperature_variation(session: Session, *, user_id: str, start
     return last
 
 
-def nightly_window_mean(
-    session: Session, user_id: str, sleep: SleepSession | None, metric: str
-) -> float | None:
-    if sleep is None:
-        return None
-    values = session.scalars(
-        select(MetricSample.value).where(
-            MetricSample.user_id == user_id,
-            MetricSample.metric == metric,
-            MetricSample.source_platform == APPLE_HEALTH_PLATFORM,
-            MetricSample.observed_at >= sleep.start_time,
-            MetricSample.observed_at <= sleep.end_time,
-        )
-    ).all()
-    return float(mean(values)) if values else None
-
-
 def rebuild_apple_activity_rollups(session: Session, *, user_id: str, start: date, end: date) -> int:
     zone = timezone_for_profile(get_or_create_profile(session, user_id))
     range_start = datetime.combine(start, time.min, zone)

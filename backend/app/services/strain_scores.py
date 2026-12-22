@@ -5,16 +5,12 @@ from datetime import date, datetime, timedelta
 from math import exp, log
 from statistics import mean, median
 from typing import Any
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.security import utcnow
 from app.models import (
     DailyScore,
     DailySummary,
-    ExerciseCatalogItem,
-    MetricInterval,
     MetricSample,
-    RawHealthRecord,
     ScoreStatus,
     StrainTarget,
     UserProfile,
@@ -26,24 +22,28 @@ from app.services.health_dates import (
     estimated_max_heart_rate,
     local_date_for_profile,
 )
-from app.services.score_helpers import (
+from app.services.score_data import (
+    PRIOR_SET_WINDOW,
     STRAIN_LOAD_VERSION,
+    STRAIN_WINDOW,
+    ScoreData,
+    score_data,
+)
+from app.services.score_helpers import (
+    _date_range,
     _baseline_value,
     _clamp,
+    _comparable_datetime,
     _extract_zone_summaries,
     _get_or_create_score,
     _get_or_create_strain_target,
-    _heart_rate_samples,
     _mark_score_waiting,
     _phase_for_count,
     _reason,
     _set_score,
     _strain_loads,
-    _summary_for_day,
-    _workouts_for_day,
     _zone_minutes,
 )
-from app.services.metric_rollups import rollup_points_for_metric
 
 
 STRAIN_V2_CONFIG = {
@@ -78,9 +78,10 @@ def _upsert_strain_score(
     day: date,
 ) -> DailyScore:
     score = _get_or_create_score(session, user_id, day, "strain", STRAIN_LOAD_VERSION)
-    samples = _heart_rate_samples(session, user_id, day)
-    workouts = _workouts_for_day(session, user_id, day)
-    summary = _summary_for_day(session, user_id, day)
+    data = score_data(session, user_id, day)
+    samples = data.heart_rates.get(day, [])
+    workouts = data.workouts.get(day, [])
+    summary = data.summaries.get(day)
     today = local_date_for_profile(profile)
 
     if not samples and not workouts and summary is None:
@@ -364,22 +365,7 @@ def _cardio_dose(hrr: float, k: float) -> float:
 
 
 def _movement_minutes(session: Session, user_id: str, day: date) -> set[datetime]:
-    points = []
-    for metric in ("steps", "distance"):
-        points.extend(
-            rollup_points_for_metric(
-                session,
-                user_id=user_id,
-                metric=metric,
-                start=day,
-                end=day,
-            )
-        )
-    return {
-        point.observed_at.replace(second=0, microsecond=0)
-        for point in points
-        if point.value > 0
-    }
+    return score_data(session, user_id, day).movement_minutes.get(day, set())
 
 
 def _resting_hr_for_strain(
@@ -418,14 +404,12 @@ def _muscular_load(
 ) -> dict[str, Any]:
     total = 0.0
     contributing: list[dict[str, Any]] = []
+    data = score_data(session, user_id, day)
     for workout in workouts:
-        exercises = session.scalars(
-            select(WorkoutExercise)
-            .where(WorkoutExercise.workout_id == workout.id)
-            .order_by(WorkoutExercise.order_index)
-        ).all()
+        exercises = data.exercises.get(workout.id, [])
         detailed = _detailed_muscular_load(
             session,
+            data,
             profile=profile,
             workout=workout,
             exercises=exercises,
@@ -459,6 +443,7 @@ def _muscular_load(
 
 def _detailed_muscular_load(
     session: Session,
+    data: ScoreData,
     *,
     profile: UserProfile,
     workout: Workout,
@@ -473,18 +458,11 @@ def _detailed_muscular_load(
     for exercise in exercises:
         if exercise.measurement_schema == "cardio":
             continue
-        sets = session.scalars(
-            select(WorkoutSet)
-            .where(
-                WorkoutSet.workout_exercise_id == exercise.id,
-                WorkoutSet.status == "completed",
-            )
-            .order_by(WorkoutSet.order_index)
-        ).all()
+        sets = data.completed_sets.get(exercise.id, [])
         if not sets:
             continue
         e1rm, e1rm_source = _exercise_e1rm(session, workout, exercise, sets, profile)
-        involvement = _exercise_involvement(session, exercise)
+        involvement = _exercise_involvement(exercise, data.exercise_mechanics.get(exercise.exercise_id))
         exercise_dose = 0.0
         for item in sets:
             dose = _set_dose(item, exercise, profile, e1rm, involvement)
@@ -521,7 +499,7 @@ def _detailed_muscular_load(
         effort_modifier = _session_effort_modifier(workout.session_rpe)
         load *= effort_modifier
     category = _muscular_category(workout, exercises)
-    active_minutes = _detailed_active_minutes(session, exercises)
+    active_minutes = _detailed_active_minutes(data, exercises)
     return {
         "workout_id": workout.id,
         "workout_type": workout.workout_type,
@@ -591,35 +569,20 @@ def _exercise_e1rm(
     current_sets: list[WorkoutSet],
     profile: UserProfile,
 ) -> tuple[float | None, str]:
-    start = workout.start_time - timedelta(days=90)
-    identity = (
-        WorkoutExercise.exercise_id == exercise.exercise_id
-        if exercise.exercise_id is not None
-        else WorkoutExercise.name_snapshot == exercise.name_snapshot
-    )
-    historical = session.execute(
-        select(WorkoutSet, Workout)
-        .join(WorkoutExercise, WorkoutSet.workout_exercise_id == WorkoutExercise.id)
-        .join(Workout, WorkoutExercise.workout_id == Workout.id)
-        .where(
-            Workout.user_id == workout.user_id,
-            Workout.deleted_at.is_(None),
-            Workout.status == "completed",
-            Workout.start_time >= start,
-            Workout.start_time < workout.start_time,
-            WorkoutSet.status == "completed",
-            identity,
-        )
-        .order_by(Workout.start_time.desc())
-    ).all()
+    data = score_data(session, workout.user_id, workout.civil_date)
+    identity = exercise.name_snapshot if exercise.exercise_id is None else exercise.exercise_id
+    workout_start = _comparable_datetime(workout.start_time)
     estimates = [
-        (estimate, prior_workout.start_time)
-        for item, prior_workout in historical
-        if (estimate := _set_e1rm(item, exercise, profile)) is not None
+        (estimate, prior_start)
+        for item, prior_workout in data.prior_sets.get(identity, [])
+        if workout_start - PRIOR_SET_WINDOW
+        <= (prior_start := _comparable_datetime(prior_workout.start_time))
+        < workout_start
+        and (estimate := _set_e1rm(item, exercise, profile)) is not None
     ]
     if estimates:
         best, observed_at = max(estimates, key=lambda value: (value[0], value[1]))
-        inactive_days = (workout.start_time - observed_at).days
+        inactive_days = (workout_start - observed_at).days
         if inactive_days > 42:
             decay_weeks = (inactive_days - 42) / 7
             best *= max(0.90, 1 - 0.005 * decay_weeks)
@@ -674,13 +637,10 @@ def _relative_load(load: float | None, e1rm: float | None) -> float | None:
     return _clamp(load / e1rm, 0.0, 1.5)
 
 
-def _exercise_involvement(session: Session, exercise: WorkoutExercise) -> float:
-    catalog = (
-        session.get(ExerciseCatalogItem, exercise.exercise_id) if exercise.exercise_id else None
-    )
+def _exercise_involvement(exercise: WorkoutExercise, mechanic: str | None) -> float:
     primary = {str(muscle).lower() for muscle in exercise.primary_muscles or []}
     lower = {"quadriceps", "hamstrings", "glutes", "calves", "adductors"}
-    if catalog and catalog.mechanic == "compound":
+    if mechanic == "compound":
         return 1.2 if primary & lower else 1.0
     if len(primary) > 1:
         return 1.2 if primary & lower else 1.0
@@ -757,19 +717,12 @@ def _personal_category_rate(
     day: date,
     category: str,
 ) -> tuple[float, str]:
-    scores = session.scalars(
-        select(DailyScore)
-        .where(
-            DailyScore.user_id == user_id,
-            DailyScore.score_type == "strain",
-            DailyScore.algorithm_version == STRAIN_LOAD_VERSION,
-            DailyScore.score_date >= day - timedelta(days=90),
-            DailyScore.score_date < day,
-        )
-        .order_by(DailyScore.score_date.desc())
-    ).all()
+    scores = score_data(session, user_id, day).scores
     rates = []
-    for score in scores:
+    for score_day in reversed(_date_range(day - STRAIN_WINDOW, day - timedelta(days=1))):
+        score = scores.get((score_day, "strain"))
+        if score is None:
+            continue
         workouts = ((score.components or {}).get("muscular_load") or {}).get("workouts") or []
         for item in workouts:
             if item.get("source") != "detailed_sets" or item.get("category") != category:
@@ -785,17 +738,11 @@ def _personal_category_rate(
     return STRAIN_V2_CONFIG["generic_points_per_active_minute"][category], "generic_category_prior"
 
 
-def _detailed_active_minutes(session: Session, exercises: list[WorkoutExercise]) -> float:
+def _detailed_active_minutes(data: ScoreData, exercises: list[WorkoutExercise]) -> float:
     seconds = 0.0
     completed_count = 0
     for exercise in exercises:
-        sets = session.scalars(
-            select(WorkoutSet).where(
-                WorkoutSet.workout_exercise_id == exercise.id,
-                WorkoutSet.status == "completed",
-            )
-        ).all()
-        for item in sets:
+        for item in data.completed_sets.get(exercise.id, []):
             completed_count += 1
             seconds += item.duration_seconds or 30
     return seconds / 60 if seconds else completed_count * 0.5
@@ -904,15 +851,6 @@ def _source_zone_load_from_intervals(
     movement_minutes: set[datetime],
     sex: str | None,
 ) -> dict[str, Any] | None:
-    rows = session.execute(
-        select(MetricInterval, RawHealthRecord)
-        .join(RawHealthRecord, MetricInterval.raw_record_id == RawHealthRecord.id)
-        .where(
-            MetricInterval.user_id == user_id,
-            MetricInterval.metric == "time_in_heart_rate_zone",
-            MetricInterval.civil_date == day,
-        )
-    ).all()
     hrr_midpoints = {
         "LIGHT": 0.35,
         "MODERATE": 0.50,
@@ -926,8 +864,8 @@ def _source_zone_load_from_intervals(
     general_activity_total = 0.0
     workout_contributions: dict[str, float] = {}
     zones_seen = 0
-    for interval, raw_record in rows:
-        payload = raw_record.raw_json.get("timeInHeartRateZone") or {}
+    for interval in score_data(session, user_id, day).zone_intervals.get(day, []):
+        payload = interval.raw_json.get("timeInHeartRateZone") or {}
         zone_type = payload.get("heartRateZoneType")
         midpoint = hrr_midpoints.get(str(zone_type))
         if midpoint is None:

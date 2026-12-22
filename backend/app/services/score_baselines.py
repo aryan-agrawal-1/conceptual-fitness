@@ -1,26 +1,22 @@
 from __future__ import annotations
 
 
-from collections import Counter
 from dataclasses import dataclass
 from datetime import date, timedelta
 from math import exp, isfinite, log
 from statistics import mean, median
 from typing import Any
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.models import (
     DailyContext,
-    DailySummary,
-    MetricSample,
-    RawHealthRecord,
     UserProfile,
 )
 from app.services.apple_health_mapping import APPLE_HEALTH_PLATFORM
 from app.services.health_dates import (
     timezone_for_profile,
 )
-from app.services.hrv import HRV_METRIC, RMSSD, SDNN, approved_hrv_platforms
+from app.services.hrv import HRV_METRIC, RMSSD, SDNN
+from app.services.score_data import cached_during_rebuild, loaded_score_data, score_data
 from app.services.score_helpers import (
     STRAIN_LOAD_VERSION,
     _circular_mean_minutes,
@@ -83,6 +79,22 @@ def rebuild_daily_baselines(
     profile: UserProfile,
     baseline_date: date,
 ) -> int:
+    with loaded_score_data(session, user_id, baseline_date) as data:
+        data.load_through(baseline_date)
+        count = _upsert_daily_baselines(
+            session, user_id=user_id, profile=profile, baseline_date=baseline_date
+        )
+        data.write_results()
+    return count
+
+
+def _upsert_daily_baselines(
+    session: Session,
+    *,
+    user_id: str,
+    profile: UserProfile,
+    baseline_date: date,
+) -> int:
     count = 0
     for metric in BASELINE_METRICS:
         calculation = _calculate_personal_baseline(
@@ -106,7 +118,6 @@ def rebuild_daily_baselines(
         baseline.metadata_json = calculation.metadata
         session.add(baseline)
         count += 1
-    session.flush()
     return count
 
 
@@ -119,7 +130,11 @@ def _calculate_personal_baseline(
     baseline_date: date,
 ) -> BaselineCalculation:
     window_days = _baseline_window_days(metric)
-    hrv_type = _baseline_hrv_type(session, user_id, baseline_date) if metric == HRV_METRIC else None
+    hrv_type = (
+        score_data(session, user_id, baseline_date).hrv_type_on(baseline_date)
+        if metric == HRV_METRIC
+        else None
+    )
     observations, exclusions = _baseline_observations(
         session,
         user_id=user_id,
@@ -261,36 +276,53 @@ def _baseline_observations(
     end = baseline_date - timedelta(days=1)
     expected_day_type = "free_day" if baseline_date.weekday() >= 5 else "workday"
     for day in _date_range(start, end):
-        context_exclusion = _baseline_context_exclusion(session, user_id, day, metric)
-        if context_exclusion:
-            exclusions.append({"date": day.isoformat(), "reason": context_exclusion})
-            continue
-        if metric in {"sleep_minutes", "sleep_start_minute", "sleep_end_minute"}:
-            day_type = "free_day" if day.weekday() >= 5 else "workday"
-            if day_type != expected_day_type:
-                continue
-        value = _metric_value_for_baseline(session, user_id, profile, day, metric, hrv_type=hrv_type)
-        if value is None or not isfinite(value) or (metric == "heart_rate_variability" and value <= 0):
-            exclusions.append({"date": day.isoformat(), "reason": "missing_metric"})
-            continue
-        summary = _summary_for_day(session, user_id, day)
         if (
-            summary
-            and summary.data_quality == "missing"
-            and metric
-            not in {
-                "sleep_minutes",
-                "sleep_start_minute",
-                "sleep_end_minute",
-                "sleep_efficiency",
-                "strain_load",
-            }
+            metric in {"sleep_minutes", "sleep_start_minute", "sleep_end_minute"}
+            and ("free_day" if day.weekday() >= 5 else "workday") != expected_day_type
+            and _baseline_context_exclusion(session, user_id, day, metric) is None
         ):
-            exclusions.append({"date": day.isoformat(), "reason": "missing_daily_summary"})
             continue
-        source = _metric_source_for_day(session, user_id, day, metric, hrv_type=hrv_type)
-        observations.append(BaselineObservation(day=day, value=value, source=source))
+        observation, exclusion = _baseline_observation(
+            session, user_id, profile, day, metric, hrv_type
+        )
+        if observation is not None:
+            observations.append(observation)
+        else:
+            exclusions.append({"date": day.isoformat(), "reason": exclusion})
     return observations, exclusions
+
+
+@cached_during_rebuild
+def _baseline_observation(
+    session: Session,
+    user_id: str,
+    profile: UserProfile,
+    day: date,
+    metric: str,
+    hrv_type: str | None,
+) -> tuple[BaselineObservation | None, str | None]:
+    context_exclusion = _baseline_context_exclusion(session, user_id, day, metric)
+    if context_exclusion:
+        return None, context_exclusion
+    value = _metric_value_for_baseline(session, user_id, profile, day, metric, hrv_type=hrv_type)
+    if value is None or not isfinite(value) or (metric == "heart_rate_variability" and value <= 0):
+        return None, "missing_metric"
+    summary = _summary_for_day(session, user_id, day)
+    if (
+        summary
+        and summary.data_quality == "missing"
+        and metric
+        not in {
+            "sleep_minutes",
+            "sleep_start_minute",
+            "sleep_end_minute",
+            "sleep_efficiency",
+            "strain_load",
+        }
+    ):
+        return None, "missing_daily_summary"
+    source = _metric_source_for_day(session, user_id, day, metric, hrv_type=hrv_type)
+    return BaselineObservation(day=day, value=value, source=source), None
 
 
 def _metric_value_for_baseline(
@@ -330,14 +362,7 @@ def _metric_value_for_baseline(
         local = dt.astimezone(tz)
         return local.hour * 60 + local.minute
     if metric == "skin_temperature_variation":
-        values = session.scalars(
-            select(MetricSample.value).where(
-                MetricSample.user_id == user_id,
-                MetricSample.metric == "skin_temperature_variation",
-                MetricSample.civil_date == day,
-                MetricSample.value.is_not(None),
-            )
-        ).all()
+        values = score_data(session, user_id, day).skin_temperatures.get(day)
         return float(mean(values)) if values else None
     if summary is None:
         return None
@@ -346,20 +371,6 @@ def _metric_value_for_baseline(
     else:
         value = getattr(summary, metric, None)
     return float(value) if value is not None else None
-
-
-def _baseline_hrv_type(session: Session, user_id: str, baseline_date: date) -> str:
-    selected = session.scalar(
-        select(DailySummary.heart_rate_variability_type)
-        .where(
-            DailySummary.user_id == user_id,
-            DailySummary.summary_date <= baseline_date,
-            DailySummary.heart_rate_variability_type.is_not(None),
-        )
-        .order_by(DailySummary.summary_date.desc())
-        .limit(1)
-    )
-    return selected or RMSSD
 
 
 def _baseline_window_days(metric: str) -> int:
@@ -402,39 +413,13 @@ def _metric_source_for_day(
             return "unknown"
         signature = _sleep_source_signature(session, sleep)
         return ":".join(signature) if signature else "unknown"
-    statement = select(
-        MetricSample.raw_record_id,
-        MetricSample.source_platform,
-        MetricSample.source_device,
-    ).where(MetricSample.user_id == user_id, MetricSample.metric == metric)
-    if metric == HRV_METRIC:
-        statement = statement.where(
-            MetricSample.measurement_type == hrv_type,
-            MetricSample.source_platform.in_(approved_hrv_platforms()),
-        )
+    data = score_data(session, user_id, day)
     sleep = _main_sleep(session, user_id, day) if hrv_type == SDNN else None
     if sleep is not None:
-        statement = statement.where(
-            MetricSample.observed_at >= sleep.start_time,
-            MetricSample.observed_at <= sleep.end_time,
-        )
+        sources = data.sleep_sdnn_sources.get(sleep.id)
     else:
-        statement = statement.where(MetricSample.civil_date == day)
-    samples = session.execute(statement).all()
-    if not samples:
-        return "unknown"
-    signatures: list[str] = []
-    for raw_record_id, platform, device in samples:
-        account_id = "unknown_account"
-        if raw_record_id:
-            raw = session.get(RawHealthRecord, raw_record_id)
-            if raw is not None:
-                account_id = raw.connection_id
-                platform = platform or raw.source_platform
-                device = device or raw.source_device
-        source = ":".join(filter(None, (platform, device))) or "google_health"
-        signatures.append(f"{account_id}:{source}")
-    return Counter(signatures).most_common(1)[0][0]
+        sources = data.metric_sources.get((metric, hrv_type, day))
+    return sources.most_common(1)[0][0] if sources else "unknown"
 
 
 def _source_consistent_observations(
@@ -549,29 +534,25 @@ def _detect_timezone_shift_context(
     shift_hours = abs((current_offset - previous_offset).total_seconds()) / 3600
     if shift_hours < 2:
         return
-    existing = session.scalar(
-        select(DailyContext).where(
-            DailyContext.user_id == user_id,
-            DailyContext.context_date == day,
-            DailyContext.context_type == "travel_timezone_shift",
-            DailyContext.source == "automatic",
-        )
-    )
-    if existing:
+    contexts = score_data(session, user_id, day).contexts[day]
+    if any(
+        context.context_type == "travel_timezone_shift" and context.source == "automatic"
+        for context in contexts
+    ):
         return
-    session.add(
-        DailyContext(
-            user_id=user_id,
-            context_date=day,
-            context_type="travel_timezone_shift",
-            source="automatic",
-            severity="moderate",
-            value={
-                "shift_hours": shift_hours,
-                "profile_timezone": profile.timezone,
-            },
-        )
+    shift = DailyContext(
+        user_id=user_id,
+        context_date=day,
+        context_type="travel_timezone_shift",
+        source="automatic",
+        severity="moderate",
+        value={
+            "shift_hours": shift_hours,
+            "profile_timezone": profile.timezone,
+        },
     )
+    session.add(shift)
+    contexts.append(shift)
 
 
 def _baseline_context_exclusion(
@@ -580,12 +561,7 @@ def _baseline_context_exclusion(
     day: date,
     metric: str,
 ) -> str | None:
-    contexts = session.scalars(
-        select(DailyContext).where(
-            DailyContext.user_id == user_id,
-            DailyContext.context_date == day,
-        )
-    ).all()
+    contexts = score_data(session, user_id, day).contexts.get(day, [])
     excluded_types = {
         "illness",
         "travel",
