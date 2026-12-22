@@ -196,6 +196,11 @@ final class AuthStore: ObservableObject {
         if ProcessInfo.processInfo.arguments.contains("-FitnessTestSession") {
             accessToken = ProcessInfo.processInfo.environment["FITNESS_TEST_ACCESS_TOKEN"]
         }
+        if let refresh = ProcessInfo.processInfo.environment["DEBUG_REFRESH_TOKEN"],
+           let device = ProcessInfo.processInfo.environment["DEBUG_DEVICE_ID"],
+           keychain.debugSeed(refreshToken: refresh, deviceID: device) {
+            AppleHealthSync.shared.disable()
+        }
         #endif
     }
 
@@ -1407,6 +1412,9 @@ final class KeychainStore {
     private let deviceAccount = "device-id"
     private let cachedSessionAccount = "verified-session"
     private let appleUserAccount = "apple-user-id"
+    #if DEBUG
+    private let debugSeedAccount = "debug-seed-refresh-token"
+    #endif
 
     var appleUserID: String? {
         get { read(account: appleUserAccount) }
@@ -1456,6 +1464,19 @@ final class KeychainStore {
         save(next, account: deviceAccount)
         return next
     }
+
+    #if DEBUG
+    func debugSeed(refreshToken: String, deviceID: String) -> Bool {
+        guard !refreshToken.isEmpty, !deviceID.isEmpty,
+              read(account: debugSeedAccount) != refreshToken
+        else { return false }
+        clearTokens()
+        save(refreshToken, account: debugSeedAccount)
+        save(deviceID, account: deviceAccount)
+        self.refreshToken = refreshToken
+        return true
+    }
+    #endif
 
     func clearTokens() {
         delete(account: refreshAccount)
