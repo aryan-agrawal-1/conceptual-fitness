@@ -3,124 +3,16 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 56;
+	objectVersion = 77;
 	objects = {
 
 /* Begin PBXBuildFile section */
-		010000000000000000D00001 /* DeviceStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000D00001 /* DeviceStage.swift */; };
-		010000000000000000D00002 /* DataSourceDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000D00002 /* DataSourceDevice.swift */; };
-		010000000000000000D00003 /* DeviceReplicaProviding.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000D00003 /* DeviceReplicaProviding.swift */; };
-		010000000000000000D00004 /* DataSourceDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000D00002 /* DataSourceDevice.swift */; };
-		010000000000000000D00005 /* DeviceReplicaProviding.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000D00003 /* DeviceReplicaProviding.swift */; };
-		010000000000000000D00006 /* DeviceReplicaProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000D00004 /* DeviceReplicaProvider.swift */; };
 		010000000000000000D00007 /* DeviceReplicas.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 020000000000000000D00005 /* DeviceReplicas.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		010000000000000000E00001 /* SignInServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000E00001 /* SignInServices.swift */; };
-		010000000000000000E00002 /* SignInServicesProviding.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000E00002 /* SignInServicesProviding.swift */; };
-		010000000000000000E00003 /* SignInServicesProviding.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000E00002 /* SignInServicesProviding.swift */; };
-		010000000000000000E00004 /* SignInServicesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000E00003 /* SignInServicesProvider.swift */; };
 		010000000000000000E00005 /* SignInServices.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 020000000000000000E00004 /* SignInServices.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		01000000000000000000004C /* JournalEntryEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000004C /* JournalEntryEditor.swift */; };
-		01000000000000000000004B /* JournalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000004B /* JournalView.swift */; };
-		01000000000000000000004A /* JournalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000004A /* JournalStore.swift */; };
-		010000000000000000000049 /* JournalDailyList.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000049 /* JournalDailyList.swift */; };
-		010000000000000000000048 /* JournalModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000048 /* JournalModels.swift */; };
-		010000000000000000000047 /* ProfileHealthEditors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000047 /* ProfileHealthEditors.swift */; };
-		010000000000000000000046 /* ProfileEditors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000046 /* ProfileEditors.swift */; };
-		010000000000000000000045 /* ProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000045 /* ProfileView.swift */; };
-		010000000000000000000044 /* ProfileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000044 /* ProfileStore.swift */; };
-		010000000000000000000043 /* ProfileModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000043 /* ProfileModels.swift */; };
-		010000000000000000000042 /* AccountDeletionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000042 /* AccountDeletionView.swift */; };
-        010000000000000000000041 /* AccountExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000041 /* AccountExportView.swift */; };
-        010000000000000000000040 /* HistoricalBackfillView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000040 /* HistoricalBackfillView.swift */; };
-		010000000000000000000001 /* ConceptualFitnessApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000001 /* ConceptualFitnessApp.swift */; };
-		010000000000000000B00000 /* DataSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000B00000 /* DataSources.swift */; };
-		010000000000000000B00002 /* AppleHealth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000B00002 /* AppleHealth.swift */; };
-		010000000000000000B00004 /* DeviceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000B00004 /* DeviceModels.swift */; };
-		010000000000000000B00005 /* OnboardingDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000B00005 /* OnboardingDesign.swift */; };
-		010000000000000000B00006 /* EarthLand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000B00006 /* EarthLand.swift */; };
-		010000000000000000B00007 /* AppleWatch.usdz in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000B00007 /* AppleWatch.usdz */; };
-		010000000000000000B00008 /* Devices.reality in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000B00008 /* Devices.reality */; };
-		0100000000000000000F0071 /* DeviceStill-google_health.png in Resources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000F0071 /* DeviceStill-google_health.png */; };
-		0100000000000000000F0070 /* DeviceStill-apple_health.png in Resources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000F0070 /* DeviceStill-apple_health.png */; };
-		010000000000000000000002 /* AppRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000002 /* AppRoute.swift */; };
-		010000000000000000000003 /* AppShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000003 /* AppShellView.swift */; };
-		010000000000000000000004 /* PlaceholderViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000004 /* PlaceholderViews.swift */; };
-		010000000000000000000005 /* GlassPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000005 /* GlassPanel.swift */; };
-		010000000000000000000006 /* Formatters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000006 /* Formatters.swift */; };
-		0100000000000000000000F1 /* ResponseCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000000F1 /* ResponseCache.swift */; };
-		010000000000000000000007 /* DashboardModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000007 /* DashboardModels.swift */; };
-		010000000000000000000008 /* DashboardAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000008 /* DashboardAPIClient.swift */; };
-		010000000000000000000009 /* DailyInsightProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000009 /* DailyInsightProvider.swift */; };
-		01000000000000000000000A /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000000A /* DashboardView.swift */; };
-		01000000000000000000000B /* DashboardComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000000B /* DashboardComponents.swift */; };
-		01000000000000000000000C /* WeatherModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000000C /* WeatherModels.swift */; };
-		01000000000000000000000D /* LocationProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000000D /* LocationProvider.swift */; };
-		01000000000000000000000E /* WeatherProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000000E /* WeatherProvider.swift */; };
-		01000000000000000000000F /* WeatherBackgroundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000000F /* WeatherBackgroundView.swift */; };
-		0100000000000000000000A2 /* WeatherLabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000000A2 /* WeatherLabView.swift */; };
-		0100000000000000000000A1 /* WeatherSceneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000000A1 /* WeatherSceneView.swift */; };
 		010000000000000000000010 /* WeatherKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 020000000000000000000010 /* WeatherKit.framework */; };
 		010000000000000000000011 /* CoreLocation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 020000000000000000000011 /* CoreLocation.framework */; };
 		010000000000000000000012 /* FoundationModels.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 020000000000000000000015 /* FoundationModels.framework */; };
-		010000000000000000000013 /* Auth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000016 /* Auth.swift */; };
-		010000000000000000000014 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000017 /* OnboardingView.swift */; };
-		010000000000000000000015 /* StrainDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000018 /* StrainDetailView.swift */; };
-		010000000000000000000016 /* ReadinessDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000019 /* ReadinessDetailView.swift */; };
-		010000000000000000000017 /* ScoreRangeSelector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000001A /* ScoreRangeSelector.swift */; };
-		010000000000000000000018 /* SleepDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000001B /* SleepDetailView.swift */; };
-		010000000000000000000019 /* WorkoutDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000001C /* WorkoutDetailView.swift */; };
-		01000000000000000000001A /* HRVDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000001D /* HRVDetailView.swift */; };
-		01000000000000000000001B /* RestingHeartRateDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000001E /* RestingHeartRateDetailView.swift */; };
-		01000000000000000000001C /* HeartRateDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000001F /* HeartRateDetailView.swift */; };
-		01000000000000000000001D /* HeartRateZones.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000020 /* HeartRateZones.swift */; };
-		01000000000000000000001E /* SkinTemperatureVariationDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000021 /* SkinTemperatureVariationDetailView.swift */; };
-		01000000000000000000001F /* OxygenSaturationDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000022 /* OxygenSaturationDetailView.swift */; };
-		010000000000000000000020 /* RespiratoryRateDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000023 /* RespiratoryRateDetailView.swift */; };
-		010000000000000000000021 /* StepsDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000024 /* StepsDetailView.swift */; };
-		010000000000000000000022 /* CaloriesBurnedDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000025 /* CaloriesBurnedDetailView.swift */; };
-		010000000000000000000023 /* DistanceDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000026 /* DistanceDetailView.swift */; };
-		010000000000000000000024 /* VO2MaxDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000027 /* VO2MaxDetailView.swift */; };
-		010000000000000000000025 /* CircularProgressMetric.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000028 /* CircularProgressMetric.swift */; };
-		010000000000000000000026 /* MetricDetailScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000029 /* MetricDetailScreen.swift */; };
-		010000000000000000000027 /* MetricDetailComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000002A /* MetricDetailComponents.swift */; };
-		010000000000000000000028 /* SharedChartGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000002B /* SharedChartGeometry.swift */; };
-		010000000000000000000029 /* HealthTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000002C /* HealthTheme.swift */; };
-		01000000000000000000002A /* MiniMetricCharts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000002D /* MiniMetricCharts.swift */; };
-		01000000000000000000002B /* HealthMetricPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000002E /* HealthMetricPresentation.swift */; };
-		01000000000000000000002C /* WorkoutPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000002F /* WorkoutPresentation.swift */; };
-		01000000000000000000002D /* MetricHeroPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000030 /* MetricHeroPanel.swift */; };
-		01000000000000000000002E /* FitnessModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000031 /* FitnessModels.swift */; };
-		01000000000000000000002F /* FitnessAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000032 /* FitnessAPIClient.swift */; };
-		010000000000000000000030 /* FitnessStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000033 /* FitnessStore.swift */; };
-		010000000000000000000031 /* FitnessView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000034 /* FitnessView.swift */; };
-		0100000000000000000F0061 /* FitnessScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000F0061 /* FitnessScene.swift */; };
-		010000000000000000000032 /* WorkoutEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000035 /* WorkoutEditorView.swift */; };
-		010000000000000000000033 /* ExercisePickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000036 /* ExercisePickerView.swift */; };
-		010000000000000000000034 /* bodyPaths.json in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000037 /* bodyPaths.json */; };
-		010000000000000000000035 /* AnatomeMuscleMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000038 /* AnatomeMuscleMapView.swift */; };
 		010000000000000000000036 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 020000000000000000000039 /* WebKit.framework */; };
-		01000000000000000000F001 /* JournalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000F001 /* JournalTests.swift */; };
-		01000000000000000E0E0E04 /* ExperimentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000E0E0E04 /* ExperimentTests.swift */; };
-		0100000000000000000AF001 /* PatternsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000AF001 /* PatternsTests.swift */; };
-		0100000000000000000AF101 /* FitnessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000AF101 /* FitnessTests.swift */; };
-		010000000000000000B00001 /* DataSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000B00001 /* DataSourceTests.swift */; };
-		010000000000000000B00003 /* AppleHealthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000B00003 /* AppleHealthTests.swift */; };
-		0100000000000000000AF003 /* AuthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000AF003 /* AuthTests.swift */; };
-		01000000000000000000004D /* JournalLedgerRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000004D /* JournalLedgerRow.swift */; };
-		01000000000000000000004E /* JournalCheckIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000004E /* JournalCheckIn.swift */; };
-		01000000000000000000007F /* JournalStreak.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000007F /* JournalStreak.swift */; };
-		010000000000000000000F01 /* JournalStreakCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000F01 /* JournalStreakCard.swift */; };
-		0100000000000000000A0F04 /* PatternsHero.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000A0F04 /* PatternsHero.swift */; };
-		0100000000000000000A0F03 /* PatternsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000A0F03 /* PatternsView.swift */; };
-		01000000000000000E0E0E01 /* ExperimentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000E0E0E01 /* ExperimentModels.swift */; };
-		01000000000000000E0E0E02 /* ExperimentStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000E0E0E02 /* ExperimentStore.swift */; };
-		01000000000000000E0E0E03 /* ExperimentViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000E0E0E03 /* ExperimentViews.swift */; };
-		0100000000000000000A0F02 /* PatternsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000A0F02 /* PatternsStore.swift */; };
-		0100000000000000000A0F01 /* PatternsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0200000000000000000A0F01 /* PatternsModels.swift */; };
-		01000000000000000000004F /* JournalCheckInView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000004F /* JournalCheckInView.swift */; };
-		010000000000000000000050 /* JournalCalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000050 /* JournalCalendarView.swift */; };
-		010000000000000000000051 /* JournalReminders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000051 /* JournalReminders.swift */; };
-		010000000000000000000099 /* JournalAIContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000099 /* JournalAIContext.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -139,122 +31,68 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		020000000000000000D00001 /* DeviceStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceStage.swift; sourceTree = "<group>"; };
-		020000000000000000D00002 /* DataSourceDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataSourceDevice.swift; sourceTree = "<group>"; };
-		020000000000000000D00003 /* DeviceReplicaProviding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceReplicaProviding.swift; sourceTree = "<group>"; };
-		020000000000000000D00004 /* DeviceReplicaProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceReplicaProvider.swift; sourceTree = "<group>"; };
 		020000000000000000D00005 /* DeviceReplicas.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = DeviceReplicas.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-		020000000000000000E00001 /* SignInServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignInServices.swift; sourceTree = "<group>"; };
-		020000000000000000E00002 /* SignInServicesProviding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignInServicesProviding.swift; sourceTree = "<group>"; };
-		020000000000000000E00003 /* SignInServicesProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignInServicesProvider.swift; sourceTree = "<group>"; };
 		020000000000000000E00004 /* SignInServices.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = SignInServices.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-		02000000000000000000004C /* JournalEntryEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalEntryEditor.swift; sourceTree = "<group>"; };
-		02000000000000000000004B /* JournalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalView.swift; sourceTree = "<group>"; };
-		02000000000000000000004A /* JournalStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalStore.swift; sourceTree = "<group>"; };
-		020000000000000000000049 /* JournalDailyList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalDailyList.swift; sourceTree = "<group>"; };
-		020000000000000000000048 /* JournalModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalModels.swift; sourceTree = "<group>"; };
-		020000000000000000000047 /* ProfileHealthEditors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileHealthEditors.swift; sourceTree = "<group>"; };
-		020000000000000000000046 /* ProfileEditors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileEditors.swift; sourceTree = "<group>"; };
-		020000000000000000000045 /* ProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileView.swift; sourceTree = "<group>"; };
-		020000000000000000000044 /* ProfileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileStore.swift; sourceTree = "<group>"; };
-		020000000000000000000043 /* ProfileModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileModels.swift; sourceTree = "<group>"; };
-		020000000000000000000042 /* AccountDeletionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountDeletionView.swift; sourceTree = "<group>"; };
-        020000000000000000000041 /* AccountExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountExportView.swift; sourceTree = "<group>"; };
-        020000000000000000000040 /* HistoricalBackfillView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoricalBackfillView.swift; sourceTree = "<group>"; };
-		020000000000000000000001 /* ConceptualFitnessApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConceptualFitnessApp.swift; sourceTree = "<group>"; };
-		020000000000000000B00000 /* DataSources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataSources.swift; sourceTree = "<group>"; };
-		020000000000000000B00002 /* AppleHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleHealth.swift; sourceTree = "<group>"; };
-		020000000000000000B00004 /* DeviceModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceModels.swift; sourceTree = "<group>"; };
-		020000000000000000B00005 /* OnboardingDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingDesign.swift; sourceTree = "<group>"; };
-		020000000000000000B00006 /* EarthLand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EarthLand.swift; sourceTree = "<group>"; };
-		020000000000000000B00007 /* AppleWatch.usdz */ = {isa = PBXFileReference; lastKnownFileType = file.usdz; path = AppleWatch.usdz; sourceTree = "<group>"; };
-		020000000000000000B00008 /* Devices.reality */ = {isa = PBXFileReference; lastKnownFileType = file; path = Devices.reality; sourceTree = "<group>"; };
-		0200000000000000000F0071 /* DeviceStill-google_health.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "DeviceStill-google_health.png"; sourceTree = "<group>"; };
-		0200000000000000000F0070 /* DeviceStill-apple_health.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "DeviceStill-apple_health.png"; sourceTree = "<group>"; };
-		020000000000000000000002 /* AppRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRoute.swift; sourceTree = "<group>"; };
-		020000000000000000000003 /* AppShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppShellView.swift; sourceTree = "<group>"; };
-		020000000000000000000004 /* PlaceholderViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaceholderViews.swift; sourceTree = "<group>"; };
-		020000000000000000000005 /* GlassPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassPanel.swift; sourceTree = "<group>"; };
-		020000000000000000000006 /* Formatters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Formatters.swift; sourceTree = "<group>"; };
-		0200000000000000000000F1 /* ResponseCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResponseCache.swift; sourceTree = "<group>"; };
-		020000000000000000000007 /* DashboardModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardModels.swift; sourceTree = "<group>"; };
-		020000000000000000000008 /* DashboardAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardAPIClient.swift; sourceTree = "<group>"; };
-		020000000000000000000009 /* DailyInsightProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyInsightProvider.swift; sourceTree = "<group>"; };
-		02000000000000000000000A /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
-		02000000000000000000000B /* DashboardComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardComponents.swift; sourceTree = "<group>"; };
-		02000000000000000000000C /* WeatherModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherModels.swift; sourceTree = "<group>"; };
-		02000000000000000000000D /* LocationProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationProvider.swift; sourceTree = "<group>"; };
-		02000000000000000000000E /* WeatherProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherProvider.swift; sourceTree = "<group>"; };
-		02000000000000000000000F /* WeatherBackgroundView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherBackgroundView.swift; sourceTree = "<group>"; };
-		0200000000000000000000A2 /* WeatherLabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherLabView.swift; sourceTree = "<group>"; };
-		0200000000000000000000A1 /* WeatherSceneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherSceneView.swift; sourceTree = "<group>"; };
 		020000000000000000000010 /* WeatherKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WeatherKit.framework; path = System/Library/Frameworks/WeatherKit.framework; sourceTree = SDKROOT; };
 		020000000000000000000011 /* CoreLocation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreLocation.framework; path = System/Library/Frameworks/CoreLocation.framework; sourceTree = SDKROOT; };
-		020000000000000000000012 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		020000000000000000000013 /* ConceptualFitness.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ConceptualFitness.entitlements; sourceTree = "<group>"; };
 		020000000000000000000014 /* ConceptualFitness.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ConceptualFitness.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		020000000000000000000015 /* FoundationModels.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = FoundationModels.framework; path = System/Library/Frameworks/FoundationModels.framework; sourceTree = SDKROOT; };
-		020000000000000000000016 /* Auth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Auth.swift; sourceTree = "<group>"; };
-		020000000000000000000017 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
-		020000000000000000000018 /* StrainDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrainDetailView.swift; sourceTree = "<group>"; };
-		020000000000000000000019 /* ReadinessDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadinessDetailView.swift; sourceTree = "<group>"; };
-		02000000000000000000001A /* ScoreRangeSelector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoreRangeSelector.swift; sourceTree = "<group>"; };
-		02000000000000000000001B /* SleepDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepDetailView.swift; sourceTree = "<group>"; };
-		02000000000000000000001C /* WorkoutDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutDetailView.swift; sourceTree = "<group>"; };
-		02000000000000000000001D /* HRVDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HRVDetailView.swift; sourceTree = "<group>"; };
-		02000000000000000000001E /* RestingHeartRateDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestingHeartRateDetailView.swift; sourceTree = "<group>"; };
-		02000000000000000000001F /* HeartRateDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeartRateDetailView.swift; sourceTree = "<group>"; };
-		020000000000000000000020 /* HeartRateZones.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeartRateZones.swift; sourceTree = "<group>"; };
-		020000000000000000000021 /* SkinTemperatureVariationDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkinTemperatureVariationDetailView.swift; sourceTree = "<group>"; };
-		020000000000000000000022 /* OxygenSaturationDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OxygenSaturationDetailView.swift; sourceTree = "<group>"; };
-		020000000000000000000023 /* RespiratoryRateDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RespiratoryRateDetailView.swift; sourceTree = "<group>"; };
-		020000000000000000000024 /* StepsDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StepsDetailView.swift; sourceTree = "<group>"; };
-		020000000000000000000025 /* CaloriesBurnedDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaloriesBurnedDetailView.swift; sourceTree = "<group>"; };
-		020000000000000000000026 /* DistanceDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DistanceDetailView.swift; sourceTree = "<group>"; };
-		020000000000000000000027 /* VO2MaxDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VO2MaxDetailView.swift; sourceTree = "<group>"; };
-		020000000000000000000028 /* CircularProgressMetric.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircularProgressMetric.swift; sourceTree = "<group>"; };
-		020000000000000000000029 /* MetricDetailScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetricDetailScreen.swift; sourceTree = "<group>"; };
-		02000000000000000000002A /* MetricDetailComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetricDetailComponents.swift; sourceTree = "<group>"; };
-		02000000000000000000002B /* SharedChartGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedChartGeometry.swift; sourceTree = "<group>"; };
-		02000000000000000000002C /* HealthTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthTheme.swift; sourceTree = "<group>"; };
-		02000000000000000000002D /* MiniMetricCharts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniMetricCharts.swift; sourceTree = "<group>"; };
-		02000000000000000000002E /* HealthMetricPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthMetricPresentation.swift; sourceTree = "<group>"; };
-		02000000000000000000002F /* WorkoutPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutPresentation.swift; sourceTree = "<group>"; };
-		020000000000000000000030 /* MetricHeroPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetricHeroPanel.swift; sourceTree = "<group>"; };
-		020000000000000000000031 /* FitnessModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitnessModels.swift; sourceTree = "<group>"; };
-		020000000000000000000032 /* FitnessAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitnessAPIClient.swift; sourceTree = "<group>"; };
-		020000000000000000000033 /* FitnessStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitnessStore.swift; sourceTree = "<group>"; };
-		020000000000000000000034 /* FitnessView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitnessView.swift; sourceTree = "<group>"; };
-		0200000000000000000F0061 /* FitnessScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitnessScene.swift; sourceTree = "<group>"; };
-		020000000000000000000035 /* WorkoutEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutEditorView.swift; sourceTree = "<group>"; };
-		020000000000000000000036 /* ExercisePickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExercisePickerView.swift; sourceTree = "<group>"; };
-		020000000000000000000037 /* bodyPaths.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = bodyPaths.json; sourceTree = "<group>"; };
-		020000000000000000000038 /* AnatomeMuscleMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnatomeMuscleMapView.swift; sourceTree = "<group>"; };
 		020000000000000000000039 /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
-		02000000000000000000F001 /* JournalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalTests.swift; sourceTree = "<group>"; };
-		02000000000000000E0E0E04 /* ExperimentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExperimentTests.swift; sourceTree = "<group>"; };
-		0200000000000000000AF001 /* PatternsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PatternsTests.swift; sourceTree = "<group>"; };
-		0200000000000000000AF101 /* FitnessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitnessTests.swift; sourceTree = "<group>"; };
-		020000000000000000B00001 /* DataSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataSourceTests.swift; sourceTree = "<group>"; };
-		020000000000000000B00003 /* AppleHealthTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleHealthTests.swift; sourceTree = "<group>"; };
-		0200000000000000000AF003 /* AuthTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthTests.swift; sourceTree = "<group>"; };
 		02000000000000000000F002 /* ConceptualFitnessTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ConceptualFitnessTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		02000000000000000000004D /* JournalLedgerRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalLedgerRow.swift; sourceTree = "<group>"; };
-		02000000000000000000004E /* JournalCheckIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalCheckIn.swift; sourceTree = "<group>"; };
-		02000000000000000000007F /* JournalStreak.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalStreak.swift; sourceTree = "<group>"; };
-		020000000000000000000F01 /* JournalStreakCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalStreakCard.swift; sourceTree = "<group>"; };
-		0200000000000000000A0F04 /* PatternsHero.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/PatternsHero.swift; sourceTree = "<group>"; };
-		0200000000000000000A0F03 /* PatternsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/PatternsView.swift; sourceTree = "<group>"; };
-		02000000000000000E0E0E01 /* ExperimentModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/ExperimentModels.swift; sourceTree = "<group>"; };
-		02000000000000000E0E0E02 /* ExperimentStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/ExperimentStore.swift; sourceTree = "<group>"; };
-		02000000000000000E0E0E03 /* ExperimentViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/ExperimentViews.swift; sourceTree = "<group>"; };
-		0200000000000000000A0F02 /* PatternsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/PatternsStore.swift; sourceTree = "<group>"; };
-		0200000000000000000A0F01 /* PatternsModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/PatternsModels.swift; sourceTree = "<group>"; };
-		02000000000000000000004F /* JournalCheckInView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalCheckInView.swift; sourceTree = "<group>"; };
-		020000000000000000000050 /* JournalCalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalCalendarView.swift; sourceTree = "<group>"; };
-		020000000000000000000051 /* JournalReminders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalReminders.swift; sourceTree = "<group>"; };
-		020000000000000000000099 /* JournalAIContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Journal/JournalAIContext.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		0E0000000000000000000001 /* Exceptions for "ConceptualFitness" folder in "ConceptualFitness" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 050000000000000000000001 /* ConceptualFitness */;
+		};
+		0E0000000000000000D00001 /* Exceptions for "ConceptualFitness" folder in "DeviceReplicas" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				App/DataSourceDevice.swift,
+				App/DeviceReplicaProviding.swift,
+			);
+			target = 050000000000000000D00001 /* DeviceReplicas */;
+		};
+		0E0000000000000000E00001 /* Exceptions for "ConceptualFitness" folder in "SignInServices" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				App/SignInServicesProviding.swift,
+			);
+			target = 050000000000000000E00001 /* SignInServices */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		040000000000000000000002 /* ConceptualFitness */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				0E0000000000000000000001 /* Exceptions for "ConceptualFitness" folder in "ConceptualFitness" target */,
+				0E0000000000000000D00001 /* Exceptions for "ConceptualFitness" folder in "DeviceReplicas" target */,
+				0E0000000000000000E00001 /* Exceptions for "ConceptualFitness" folder in "SignInServices" target */,
+			);
+			path = ConceptualFitness;
+			sourceTree = "<group>";
+		};
+		04000000000000000000F001 /* ConceptualFitnessTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ConceptualFitnessTests;
+			sourceTree = "<group>";
+		};
+		040000000000000000D00001 /* DeviceReplicas */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = DeviceReplicas;
+			sourceTree = "<group>";
+		};
+		040000000000000000E00001 /* SignInServices */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SignInServices;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		030000000000000000000001 /* Frameworks */ = {
@@ -278,23 +116,6 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		040000000000000000D00001 /* DeviceReplicas */ = {
-			isa = PBXGroup;
-			children = (
-				020000000000000000B00004 /* DeviceModels.swift */,
-				020000000000000000D00004 /* DeviceReplicaProvider.swift */,
-			);
-			path = DeviceReplicas;
-			sourceTree = "<group>";
-		};
-		040000000000000000E00001 /* SignInServices */ = {
-			isa = PBXGroup;
-			children = (
-				020000000000000000E00003 /* SignInServicesProvider.swift */,
-			);
-			path = SignInServices;
-			sourceTree = "<group>";
-		};
 		040000000000000000000001 = {
 			isa = PBXGroup;
 			children = (
@@ -305,142 +126,6 @@
 				040000000000000000000008 /* Frameworks */,
 				040000000000000000000009 /* Products */,
 			);
-			sourceTree = "<group>";
-		};
-		040000000000000000000002 /* ConceptualFitness */ = {
-			isa = PBXGroup;
-			children = (
-				020000000000000000000048 /* JournalModels.swift */,
-				020000000000000000000049 /* JournalDailyList.swift */,
-				02000000000000000000004A /* JournalStore.swift */,
-				02000000000000000000004B /* JournalView.swift */,
-				02000000000000000000004C /* JournalEntryEditor.swift */,
-				02000000000000000000004D /* JournalLedgerRow.swift */,
-				02000000000000000000004E /* JournalCheckIn.swift */,
-				02000000000000000000007F /* JournalStreak.swift */,
-				020000000000000000000F01 /* JournalStreakCard.swift */,
-				0200000000000000000A0F04 /* PatternsHero.swift */,
-				0200000000000000000A0F03 /* PatternsView.swift */,
-				0200000000000000000A0F02 /* PatternsStore.swift */,
-				02000000000000000E0E0E03 /* ExperimentViews.swift */,
-				02000000000000000E0E0E02 /* ExperimentStore.swift */,
-				02000000000000000E0E0E01 /* ExperimentModels.swift */,
-				0200000000000000000A0F01 /* PatternsModels.swift */,
-				02000000000000000000004F /* JournalCheckInView.swift */,
-				020000000000000000000050 /* JournalCalendarView.swift */,
-				020000000000000000000051 /* JournalReminders.swift */,
-				020000000000000000000099 /* JournalAIContext.swift */,
-				020000000000000000000001 /* ConceptualFitnessApp.swift */,
-				020000000000000000000012 /* Info.plist */,
-				020000000000000000000013 /* ConceptualFitness.entitlements */,
-				040000000000000000000003 /* App */,
-				040000000000000000000004 /* Dashboard */,
-				04000000000000000000000A /* Fitness */,
-				040000000000000000000005 /* Weather */,
-				040000000000000000000006 /* Shared */,
-				040000000000000000000007 /* Placeholders */,
-			);
-			path = ConceptualFitness;
-			sourceTree = "<group>";
-		};
-		040000000000000000000003 /* App */ = {
-			isa = PBXGroup;
-			children = (
-				020000000000000000B00000 /* DataSources.swift */,
-				020000000000000000B00002 /* AppleHealth.swift */,
-				020000000000000000D00001 /* DeviceStage.swift */,
-				020000000000000000D00002 /* DataSourceDevice.swift */,
-				020000000000000000D00003 /* DeviceReplicaProviding.swift */,
-				020000000000000000E00001 /* SignInServices.swift */,
-				020000000000000000E00002 /* SignInServicesProviding.swift */,
-				020000000000000000B00005 /* OnboardingDesign.swift */,
-				020000000000000000B00006 /* EarthLand.swift */,
-				020000000000000000B00007 /* AppleWatch.usdz */,
-				020000000000000000B00008 /* Devices.reality */,
-				0200000000000000000F0071 /* DeviceStill-google_health.png */,
-				0200000000000000000F0070 /* DeviceStill-apple_health.png */,
-				020000000000000000000002 /* AppRoute.swift */,
-				020000000000000000000003 /* AppShellView.swift */,
-				020000000000000000000041 /* AccountExportView.swift */,
-				020000000000000000000042 /* AccountDeletionView.swift */,
-                020000000000000000000040 /* HistoricalBackfillView.swift */,
-				020000000000000000000047 /* ProfileHealthEditors.swift */,
-				020000000000000000000046 /* ProfileEditors.swift */,
-				020000000000000000000045 /* ProfileView.swift */,
-				020000000000000000000044 /* ProfileStore.swift */,
-				020000000000000000000043 /* ProfileModels.swift */,
-				020000000000000000000016 /* Auth.swift */,
-				020000000000000000000017 /* OnboardingView.swift */,
-			);
-			path = App;
-			sourceTree = "<group>";
-		};
-		040000000000000000000004 /* Dashboard */ = {
-			isa = PBXGroup;
-			children = (
-				020000000000000000000007 /* DashboardModels.swift */,
-				020000000000000000000008 /* DashboardAPIClient.swift */,
-				020000000000000000000009 /* DailyInsightProvider.swift */,
-				02000000000000000000000A /* DashboardView.swift */,
-				02000000000000000000000B /* DashboardComponents.swift */,
-				020000000000000000000018 /* StrainDetailView.swift */,
-				020000000000000000000019 /* ReadinessDetailView.swift */,
-				02000000000000000000001B /* SleepDetailView.swift */,
-				02000000000000000000001D /* HRVDetailView.swift */,
-				02000000000000000000001E /* RestingHeartRateDetailView.swift */,
-				020000000000000000000021 /* SkinTemperatureVariationDetailView.swift */,
-				020000000000000000000022 /* OxygenSaturationDetailView.swift */,
-				020000000000000000000023 /* RespiratoryRateDetailView.swift */,
-				020000000000000000000027 /* VO2MaxDetailView.swift */,
-				02000000000000000000001F /* HeartRateDetailView.swift */,
-				020000000000000000000024 /* StepsDetailView.swift */,
-				020000000000000000000025 /* CaloriesBurnedDetailView.swift */,
-				020000000000000000000026 /* DistanceDetailView.swift */,
-				02000000000000000000001C /* WorkoutDetailView.swift */,
-			);
-			path = Dashboard;
-			sourceTree = "<group>";
-		};
-		040000000000000000000005 /* Weather */ = {
-			isa = PBXGroup;
-			children = (
-				02000000000000000000000C /* WeatherModels.swift */,
-				02000000000000000000000D /* LocationProvider.swift */,
-				02000000000000000000000E /* WeatherProvider.swift */,
-				02000000000000000000000F /* WeatherBackgroundView.swift */,
-				0200000000000000000000A2 /* WeatherLabView.swift */,
-				0200000000000000000000A1 /* WeatherSceneView.swift */,
-			);
-			path = Weather;
-			sourceTree = "<group>";
-		};
-		040000000000000000000006 /* Shared */ = {
-			isa = PBXGroup;
-			children = (
-				020000000000000000000005 /* GlassPanel.swift */,
-				020000000000000000000028 /* CircularProgressMetric.swift */,
-				020000000000000000000029 /* MetricDetailScreen.swift */,
-				02000000000000000000002A /* MetricDetailComponents.swift */,
-				02000000000000000000002B /* SharedChartGeometry.swift */,
-				02000000000000000000002C /* HealthTheme.swift */,
-				02000000000000000000002D /* MiniMetricCharts.swift */,
-				02000000000000000000002E /* HealthMetricPresentation.swift */,
-				02000000000000000000002F /* WorkoutPresentation.swift */,
-				020000000000000000000030 /* MetricHeroPanel.swift */,
-				020000000000000000000006 /* Formatters.swift */,
-				0200000000000000000000F1 /* ResponseCache.swift */,
-				02000000000000000000001A /* ScoreRangeSelector.swift */,
-				020000000000000000000020 /* HeartRateZones.swift */,
-			);
-			path = Shared;
-			sourceTree = "<group>";
-		};
-		040000000000000000000007 /* Placeholders */ = {
-			isa = PBXGroup;
-			children = (
-				020000000000000000000004 /* PlaceholderViews.swift */,
-			);
-			path = Placeholders;
 			sourceTree = "<group>";
 		};
 		040000000000000000000008 /* Frameworks */ = {
@@ -465,36 +150,6 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
-		04000000000000000000000A /* Fitness */ = {
-			isa = PBXGroup;
-			children = (
-				020000000000000000000031 /* FitnessModels.swift */,
-				020000000000000000000032 /* FitnessAPIClient.swift */,
-				020000000000000000000033 /* FitnessStore.swift */,
-				020000000000000000000034 /* FitnessView.swift */,
-				0200000000000000000F0061 /* FitnessScene.swift */,
-				020000000000000000000035 /* WorkoutEditorView.swift */,
-				020000000000000000000036 /* ExercisePickerView.swift */,
-				020000000000000000000038 /* AnatomeMuscleMapView.swift */,
-				020000000000000000000037 /* bodyPaths.json */,
-			);
-			path = Fitness;
-			sourceTree = "<group>";
-		};
-		04000000000000000000F001 /* ConceptualFitnessTests */ = {
-			isa = PBXGroup;
-			children = (
-				02000000000000000000F001 /* JournalTests.swift */,
-				0200000000000000000AF001 /* PatternsTests.swift */,
-				0200000000000000000AF101 /* FitnessTests.swift */,
-				020000000000000000B00001 /* DataSourceTests.swift */,
-				020000000000000000B00003 /* AppleHealthTests.swift */,
-				0200000000000000000AF003 /* AuthTests.swift */,
-				02000000000000000E0E0E04 /* ExperimentTests.swift */,
-			);
-			path = ConceptualFitnessTests;
-			sourceTree = "<group>";
-		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -507,6 +162,9 @@
 			buildRules = (
 			);
 			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				040000000000000000D00001 /* DeviceReplicas */,
 			);
 			name = DeviceReplicas;
 			productName = DeviceReplicas;
@@ -522,6 +180,9 @@
 			buildRules = (
 			);
 			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				040000000000000000E00001 /* SignInServices */,
 			);
 			name = SignInServices;
 			productName = SignInServices;
@@ -543,6 +204,9 @@
 				0A0000000000000000D00001 /* PBXTargetDependency */,
 				0A0000000000000000E00001 /* PBXTargetDependency */,
 			);
+			fileSystemSynchronizedGroups = (
+				040000000000000000000002 /* ConceptualFitness */,
+			);
 			name = ConceptualFitness;
 			productName = ConceptualFitness;
 			productReference = 020000000000000000000014 /* ConceptualFitness.app */;
@@ -560,6 +224,9 @@
 			);
 			dependencies = (
 				0A000000000000000000F001 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				04000000000000000000F001 /* ConceptualFitnessTests */,
 			);
 			name = ConceptualFitnessTests;
 			productName = ConceptualFitnessTests;
@@ -589,7 +256,7 @@
 				};
 			};
 			buildConfigurationList = 090000000000000000000001 /* Build configuration list for PBXProject "ConceptualFitness" */;
-			compatibilityVersion = "Xcode 14.0";
+			preferredProjectObjectVersion = 77;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -614,11 +281,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				010000000000000000000034 /* bodyPaths.json in Resources */,
-				010000000000000000B00007 /* AppleWatch.usdz in Resources */,
-				010000000000000000B00008 /* Devices.reality in Resources */,
-				0100000000000000000F0071 /* DeviceStill-google_health.png in Resources */,
-				0100000000000000000F0070 /* DeviceStill-apple_health.png in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -636,10 +298,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				010000000000000000B00004 /* DeviceModels.swift in Sources */,
-				010000000000000000D00004 /* DataSourceDevice.swift in Sources */,
-				010000000000000000D00005 /* DeviceReplicaProviding.swift in Sources */,
-				010000000000000000D00006 /* DeviceReplicaProvider.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -647,8 +305,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				010000000000000000E00003 /* SignInServicesProviding.swift in Sources */,
-				010000000000000000E00004 /* SignInServicesProvider.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -656,96 +312,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				010000000000000000000048 /* JournalModels.swift in Sources */,
-				010000000000000000000049 /* JournalDailyList.swift in Sources */,
-				01000000000000000000004A /* JournalStore.swift in Sources */,
-				01000000000000000000004B /* JournalView.swift in Sources */,
-				01000000000000000000004C /* JournalEntryEditor.swift in Sources */,
-				01000000000000000000004D /* JournalLedgerRow.swift in Sources */,
-				01000000000000000000004E /* JournalCheckIn.swift in Sources */,
-				01000000000000000000007F /* JournalStreak.swift in Sources */,
-				010000000000000000000F01 /* JournalStreakCard.swift in Sources */,
-				0100000000000000000A0F04 /* PatternsHero.swift in Sources */,
-				0100000000000000000A0F03 /* PatternsView.swift in Sources */,
-				0100000000000000000A0F02 /* PatternsStore.swift in Sources */,
-				01000000000000000E0E0E03 /* ExperimentViews.swift in Sources */,
-				01000000000000000E0E0E02 /* ExperimentStore.swift in Sources */,
-				01000000000000000E0E0E01 /* ExperimentModels.swift in Sources */,
-				0100000000000000000A0F01 /* PatternsModels.swift in Sources */,
-				01000000000000000000004F /* JournalCheckInView.swift in Sources */,
-				010000000000000000000050 /* JournalCalendarView.swift in Sources */,
-				010000000000000000000051 /* JournalReminders.swift in Sources */,
-				010000000000000000000099 /* JournalAIContext.swift in Sources */,
-				010000000000000000000001 /* ConceptualFitnessApp.swift in Sources */,
-				010000000000000000B00000 /* DataSources.swift in Sources */,
-				010000000000000000B00002 /* AppleHealth.swift in Sources */,
-				010000000000000000D00001 /* DeviceStage.swift in Sources */,
-				010000000000000000D00002 /* DataSourceDevice.swift in Sources */,
-				010000000000000000D00003 /* DeviceReplicaProviding.swift in Sources */,
-				010000000000000000E00001 /* SignInServices.swift in Sources */,
-				010000000000000000E00002 /* SignInServicesProviding.swift in Sources */,
-				010000000000000000B00005 /* OnboardingDesign.swift in Sources */,
-				010000000000000000B00006 /* EarthLand.swift in Sources */,
-				010000000000000000000002 /* AppRoute.swift in Sources */,
-				010000000000000000000003 /* AppShellView.swift in Sources */,
-				010000000000000000000041 /* AccountExportView.swift in Sources */,
-				010000000000000000000042 /* AccountDeletionView.swift in Sources */,
-				010000000000000000000040 /* HistoricalBackfillView.swift in Sources */,
-				010000000000000000000047 /* ProfileHealthEditors.swift in Sources */,
-				010000000000000000000046 /* ProfileEditors.swift in Sources */,
-				010000000000000000000045 /* ProfileView.swift in Sources */,
-				010000000000000000000044 /* ProfileStore.swift in Sources */,
-				010000000000000000000043 /* ProfileModels.swift in Sources */,
-				010000000000000000000004 /* PlaceholderViews.swift in Sources */,
-				010000000000000000000005 /* GlassPanel.swift in Sources */,
-				010000000000000000000025 /* CircularProgressMetric.swift in Sources */,
-				010000000000000000000026 /* MetricDetailScreen.swift in Sources */,
-				010000000000000000000027 /* MetricDetailComponents.swift in Sources */,
-				010000000000000000000028 /* SharedChartGeometry.swift in Sources */,
-				010000000000000000000029 /* HealthTheme.swift in Sources */,
-				01000000000000000000002A /* MiniMetricCharts.swift in Sources */,
-				01000000000000000000002B /* HealthMetricPresentation.swift in Sources */,
-				01000000000000000000002C /* WorkoutPresentation.swift in Sources */,
-				01000000000000000000002D /* MetricHeroPanel.swift in Sources */,
-				01000000000000000000002E /* FitnessModels.swift in Sources */,
-				01000000000000000000002F /* FitnessAPIClient.swift in Sources */,
-				010000000000000000000030 /* FitnessStore.swift in Sources */,
-				010000000000000000000031 /* FitnessView.swift in Sources */,
-				0100000000000000000F0061 /* FitnessScene.swift in Sources */,
-				010000000000000000000032 /* WorkoutEditorView.swift in Sources */,
-				010000000000000000000033 /* ExercisePickerView.swift in Sources */,
-				010000000000000000000035 /* AnatomeMuscleMapView.swift in Sources */,
-				010000000000000000000006 /* Formatters.swift in Sources */,
-				0100000000000000000000F1 /* ResponseCache.swift in Sources */,
-				010000000000000000000007 /* DashboardModels.swift in Sources */,
-				010000000000000000000008 /* DashboardAPIClient.swift in Sources */,
-				010000000000000000000009 /* DailyInsightProvider.swift in Sources */,
-				01000000000000000000000A /* DashboardView.swift in Sources */,
-				01000000000000000000000B /* DashboardComponents.swift in Sources */,
-				01000000000000000000000C /* WeatherModels.swift in Sources */,
-				01000000000000000000000D /* LocationProvider.swift in Sources */,
-				01000000000000000000000E /* WeatherProvider.swift in Sources */,
-				01000000000000000000000F /* WeatherBackgroundView.swift in Sources */,
-				0100000000000000000000A2 /* WeatherLabView.swift in Sources */,
-				0100000000000000000000A1 /* WeatherSceneView.swift in Sources */,
-				010000000000000000000013 /* Auth.swift in Sources */,
-				010000000000000000000014 /* OnboardingView.swift in Sources */,
-				010000000000000000000015 /* StrainDetailView.swift in Sources */,
-				010000000000000000000016 /* ReadinessDetailView.swift in Sources */,
-				010000000000000000000017 /* ScoreRangeSelector.swift in Sources */,
-				010000000000000000000018 /* SleepDetailView.swift in Sources */,
-				010000000000000000000019 /* WorkoutDetailView.swift in Sources */,
-				01000000000000000000001A /* HRVDetailView.swift in Sources */,
-				01000000000000000000001B /* RestingHeartRateDetailView.swift in Sources */,
-				01000000000000000000001C /* HeartRateDetailView.swift in Sources */,
-				01000000000000000000001D /* HeartRateZones.swift in Sources */,
-				01000000000000000000001E /* SkinTemperatureVariationDetailView.swift in Sources */,
-				01000000000000000000001F /* OxygenSaturationDetailView.swift in Sources */,
-				010000000000000000000020 /* RespiratoryRateDetailView.swift in Sources */,
-				010000000000000000000024 /* VO2MaxDetailView.swift in Sources */,
-				010000000000000000000021 /* StepsDetailView.swift in Sources */,
-				010000000000000000000022 /* CaloriesBurnedDetailView.swift in Sources */,
-				010000000000000000000023 /* DistanceDetailView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -753,13 +319,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				01000000000000000000F001 /* JournalTests.swift in Sources */,
-				0100000000000000000AF001 /* PatternsTests.swift in Sources */,
-				0100000000000000000AF101 /* FitnessTests.swift in Sources */,
-				010000000000000000B00001 /* DataSourceTests.swift in Sources */,
-				010000000000000000B00003 /* AppleHealthTests.swift in Sources */,
-				0100000000000000000AF003 /* AuthTests.swift in Sources */,
-				01000000000000000E0E0E04 /* ExperimentTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -811,88 +370,48 @@
 		090000000000000000D00006 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEFINES_MODULE = NO;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aryan.conceptualfitness.devicereplicas;
-				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				SUPPORTS_MACCATALYST = NO;
-				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_INSTALL_OBJC_HEADER = NO;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
 		090000000000000000E00006 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEFINES_MODULE = NO;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aryan.conceptualfitness.signinservices;
-				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				SUPPORTS_MACCATALYST = NO;
-				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_INSTALL_OBJC_HEADER = NO;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
 		090000000000000000D00007 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEFINES_MODULE = NO;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aryan.conceptualfitness.devicereplicas;
-				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				SUPPORTS_MACCATALYST = NO;
-				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_INSTALL_OBJC_HEADER = NO;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
 		090000000000000000E00007 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEFINES_MODULE = NO;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aryan.conceptualfitness.signinservices;
-				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				SUPPORTS_MACCATALYST = NO;
-				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_INSTALL_OBJC_HEADER = NO;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -928,7 +447,9 @@
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 8Z4JJ89QXM;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -949,13 +470,20 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -991,7 +519,9 @@
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 8Z4JJ89QXM;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -1006,11 +536,18 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
@@ -1020,26 +557,16 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = ConceptualFitness/ConceptualFitness.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_ASSET_PATHS = "\"ConceptualFitness/Preview Content\"";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ConceptualFitness/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aryan.conceptualfitness;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				SUPPORTS_MACCATALYST = NO;
-				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -1048,27 +575,17 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = ConceptualFitness/ConceptualFitness.entitlements;
-				CODE_SIGN_STYLE = Automatic;
 				EXCLUDED_SOURCE_FILE_NAMES = AppleWatch.usdz;
-				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_ASSET_PATHS = "\"ConceptualFitness/Preview Content\"";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ConceptualFitness/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aryan.conceptualfitness;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				SUPPORTS_MACCATALYST = NO;
-				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -1076,15 +593,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aryan.conceptualfitness.tests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/ConceptualFitness.app/ConceptualFitness";
 			};
 			name = Debug;
@@ -1093,15 +603,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.aryan.conceptualfitness.tests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/ConceptualFitness.app/ConceptualFitness";
 			};
 			name = Release;
