@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import Select, and_, delete, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select
 from sqlalchemy.orm import defer
 
 from app.api.deps import CurrentUser, DbSession
+from app.api.routes.text_fields import blank_as_none
 from app.core.security import utcnow
 from app.models import (
     ExerciseCatalogItem,
@@ -37,6 +39,14 @@ router = APIRouter(prefix="/fitness", tags=["fitness"])
 
 RECENT_WORKOUT_LIMIT = 20
 PREVIOUS_SETS_WORKOUT_LIMIT = 6
+SNAPSHOT_COLUMNS = (
+    "exercise_id",
+    "group_id",
+    "name_snapshot",
+    "measurement_schema",
+    "rest_seconds",
+    "notes",
+)
 
 
 MeasurementSchema = Literal[
@@ -69,11 +79,14 @@ class SetWrite(BaseModel):
     completed_at: datetime | None = None
 
 
-class WorkoutExerciseWrite(BaseModel):
+class ExerciseWrite(BaseModel):
     exercise_id: str | None = None
     name: str = Field(..., min_length=1, max_length=180)
     measurement_schema: MeasurementSchema
     group_id: str | None = None
+
+
+class WorkoutExerciseWrite(ExerciseWrite):
     primary_muscles: list[str] = Field(default_factory=list)
     secondary_muscles: list[str] = Field(default_factory=list)
     rest_seconds: int | None = Field(default=None, ge=0, le=7200)
@@ -81,30 +94,15 @@ class WorkoutExerciseWrite(BaseModel):
     sets: list[SetWrite] = Field(default_factory=list)
 
 
-class WorkoutCreate(BaseModel):
+class WorkoutClientId(BaseModel):
     client_id: str = Field(..., min_length=8, max_length=36)
-    editor_id: str | None = Field(default=None, min_length=8, max_length=36)
-    workout_type: str = Field(default="strength", min_length=1, max_length=120)
-    title: str | None = Field(default=None, max_length=160)
-    start_time: datetime
-    end_time: datetime | None = None
-    timezone: str = Field(default="UTC", min_length=1, max_length=80)
-    status: Literal["active", "completed"] = "active"
-    notes: str | None = Field(default=None, max_length=10000)
-    session_rpe: float | None = Field(default=None, ge=0, le=10)
-    exercises: list[WorkoutExerciseWrite] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def validate_times(self) -> "WorkoutCreate":
-        if self.end_time is not None and self.end_time < self.start_time:
-            raise ValueError("end_time must not be before start_time")
-        if self.status == "completed" and self.end_time is None:
-            raise ValueError("completed workouts require end_time")
-        return self
 
 
-class WorkoutUpdate(BaseModel):
+class WorkoutRevision(BaseModel):
     revision: int = Field(..., ge=1)
+
+
+class WorkoutDocument(BaseModel):
     editor_id: str | None = Field(default=None, min_length=8, max_length=36)
     workout_type: str = Field(default="strength", min_length=1, max_length=120)
     title: str | None = Field(default=None, max_length=160)
@@ -117,7 +115,7 @@ class WorkoutUpdate(BaseModel):
     exercises: list[WorkoutExerciseWrite] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def validate_times(self) -> "WorkoutUpdate":
+    def validate_times(self) -> "WorkoutDocument":
         if self.end_time is not None and self.end_time < self.start_time:
             raise ValueError("end_time must not be before start_time")
         if self.status == "completed" and self.end_time is None:
@@ -125,11 +123,15 @@ class WorkoutUpdate(BaseModel):
         return self
 
 
-class RoutineExerciseWrite(BaseModel):
-    exercise_id: str | None = None
-    name: str = Field(..., min_length=1, max_length=180)
-    measurement_schema: MeasurementSchema
-    group_id: str | None = None
+class WorkoutCreate(WorkoutDocument, WorkoutClientId):
+    pass
+
+
+class WorkoutUpdate(WorkoutDocument, WorkoutRevision):
+    pass
+
+
+class RoutineTargets(BaseModel):
     target_sets: int | None = Field(default=None, ge=1, le=100)
     target_reps_min: int | None = Field(default=None, ge=0, le=10000)
     target_reps_max: int | None = Field(default=None, ge=0, le=10000)
@@ -138,6 +140,9 @@ class RoutineExerciseWrite(BaseModel):
     target_duration_seconds: int | None = Field(default=None, ge=0, le=604800)
     target_distance_meters: float | None = Field(default=None, ge=0, le=1000000)
     target_rir: float | None = Field(default=None, ge=0, le=20)
+
+
+class RoutineExerciseWrite(RoutineTargets, ExerciseWrite):
     rest_seconds: int | None = Field(default=None, ge=0, le=7200)
     notes: str | None = Field(default=None, max_length=2000)
 
@@ -194,11 +199,7 @@ def fitness_overview(
         .where(
             or_(
                 Workout.id.in_(_recent_workouts(user.id, recent_limit).with_only_columns(Workout.id)),
-                and_(
-                    Workout.user_id == user.id,
-                    Workout.status == "active",
-                    Workout.deleted_at.is_(None),
-                ),
+                and_(*_with_status(user.id, "active")),
             )
         )
         .order_by(Workout.start_time.desc())
@@ -318,10 +319,7 @@ def list_exercises(
         ExerciseCatalogItem.aliases,
         ExerciseCatalogItem.primary_muscles,
         ExerciseCatalogItem.secondary_muscles,
-    ).where(
-        ExerciseCatalogItem.is_archived.is_(False),
-        or_(ExerciseCatalogItem.user_id.is_(None), ExerciseCatalogItem.user_id == user.id),
-    )
+    ).where(*_visible_exercises(user.id))
     if not include_long_tail:
         statement = statement.where(
             or_(ExerciseCatalogItem.is_curated.is_(True), ExerciseCatalogItem.user_id == user.id)
@@ -344,9 +342,7 @@ def list_exercises(
         )
         .join(Workout, WorkoutExercise.workout_id == Workout.id)
         .where(
-            Workout.user_id == user.id,
-            Workout.status == "completed",
-            Workout.deleted_at.is_(None),
+            *_with_status(user.id, "completed"),
             WorkoutExercise.exercise_id.is_not(None),
         )
         .group_by(WorkoutExercise.exercise_id)
@@ -362,14 +358,9 @@ def list_exercises(
             or query_value in item.name.lower()
             or any(query_value in alias.lower() for alias in item.aliases or [])
             or query_value in (item.equipment or "").lower()
-            or any(query_value in value.lower() for value in item.primary_muscles or [])
-            or any(query_value in value.lower() for value in item.secondary_muscles or [])
+            or any(query_value in value.lower() for value in _muscles(item))
         )
-        and (
-            not muscle_value
-            or muscle_value in [value.lower() for value in (item.primary_muscles or [])]
-            or muscle_value in [value.lower() for value in (item.secondary_muscles or [])]
-        )
+        and (not muscle_value or muscle_value in [value.lower() for value in _muscles(item)])
     ]
     filtered.sort(
         key=lambda item: (
@@ -404,10 +395,7 @@ def exercise_options(session: DbSession, user: CurrentUser) -> dict[str, list[st
             ExerciseCatalogItem.equipment,
             ExerciseCatalogItem.primary_muscles,
             ExerciseCatalogItem.secondary_muscles,
-        ).where(
-            ExerciseCatalogItem.is_archived.is_(False),
-            or_(ExerciseCatalogItem.user_id.is_(None), ExerciseCatalogItem.user_id == user.id),
-        )
+        ).where(*_visible_exercises(user.id))
     ).all()
     equipment = sorted(
         {
@@ -420,7 +408,7 @@ def exercise_options(session: DbSession, user: CurrentUser) -> dict[str, list[st
         {
             muscle.strip().lower()
             for item in items
-            for muscle in [*(item.primary_muscles or []), *(item.secondary_muscles or [])]
+            for muscle in _muscles(item)
             if muscle.strip()
         }
     )
@@ -433,26 +421,8 @@ def create_custom_exercise(
     session: DbSession,
     user: CurrentUser,
 ) -> dict[str, Any]:
-    item = ExerciseCatalogItem(
-        user_id=user.id,
-        source="custom",
-        name=payload.name.strip(),
-        aliases=payload.aliases,
-        instructions=payload.instructions,
-        equipment=_clean_optional(payload.equipment),
-        category=_clean_optional(payload.category),
-        movement_pattern=_clean_optional(payload.movement_pattern),
-        primary_muscles=payload.primary_muscles,
-        secondary_muscles=payload.secondary_muscles,
-        measurement_schema=payload.measurement_schema,
-        is_unilateral=payload.is_unilateral,
-        default_rest_seconds=payload.default_rest_seconds,
-        is_curated=False,
-    )
-    session.add(item)
-    session.commit()
-    session.refresh(item)
-    return _exercise_payload(item)
+    item = ExerciseCatalogItem(user_id=user.id, source="custom", is_curated=False)
+    return _save_custom_exercise(session, item, payload)
 
 
 @router.patch("/exercises/{exercise_id}")
@@ -463,21 +433,7 @@ def update_custom_exercise(
     user: CurrentUser,
 ) -> dict[str, Any]:
     item = _user_custom_exercise(session, user.id, exercise_id)
-    item.name = payload.name.strip()
-    item.aliases = payload.aliases
-    item.instructions = payload.instructions
-    item.equipment = _clean_optional(payload.equipment)
-    item.category = _clean_optional(payload.category)
-    item.movement_pattern = _clean_optional(payload.movement_pattern)
-    item.primary_muscles = payload.primary_muscles
-    item.secondary_muscles = payload.secondary_muscles
-    item.measurement_schema = payload.measurement_schema
-    item.is_unilateral = payload.is_unilateral
-    item.default_rest_seconds = payload.default_rest_seconds
-    session.add(item)
-    session.commit()
-    session.refresh(item)
-    return _exercise_payload(item)
+    return _save_custom_exercise(session, item, payload)
 
 
 @router.delete("/exercises/{exercise_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -530,9 +486,7 @@ def exercise_history(
         .join(WorkoutExercise, WorkoutSet.workout_exercise_id == WorkoutExercise.id)
         .join(Workout, WorkoutExercise.workout_id == Workout.id)
         .where(
-            Workout.user_id == user.id,
-            Workout.status == "completed",
-            Workout.deleted_at.is_(None),
+            *_with_status(user.id, "completed"),
             WorkoutExercise.exercise_id == exercise_id,
             WorkoutSet.status == "completed",
         )
@@ -589,19 +543,7 @@ def create_routine(
     session: DbSession,
     user: CurrentUser,
 ) -> dict[str, Any]:
-    routine = WorkoutRoutine(
-        user_id=user.id,
-        name=payload.name.strip(),
-        notes=_clean_optional(payload.notes),
-        scheduled_weekdays=payload.scheduled_weekdays,
-        is_favorite=payload.is_favorite,
-    )
-    session.add(routine)
-    session.flush()
-    _replace_routine_exercises(session, routine, payload.exercises, user.id)
-    session.commit()
-    session.refresh(routine)
-    return _routine_payload(session, routine)
+    return _save_routine(session, WorkoutRoutine(user_id=user.id), payload)
 
 
 @router.put("/routines/{routine_id}")
@@ -612,15 +554,7 @@ def update_routine(
     user: CurrentUser,
 ) -> dict[str, Any]:
     routine = _user_routine(session, user.id, routine_id)
-    routine.name = payload.name.strip()
-    routine.notes = _clean_optional(payload.notes)
-    routine.scheduled_weekdays = payload.scheduled_weekdays
-    routine.is_favorite = payload.is_favorite
-    session.add(routine)
-    _replace_routine_exercises(session, routine, payload.exercises, user.id)
-    session.commit()
-    session.refresh(routine)
-    return _routine_payload(session, routine)
+    return _save_routine(session, routine, payload)
 
 
 @router.delete("/routines/{routine_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -639,9 +573,7 @@ def start_routine(
     user: CurrentUser,
 ) -> dict[str, Any]:
     routine = _user_routine(session, user.id, routine_id)
-    existing = session.scalar(
-        select(Workout).where(Workout.user_id == user.id, Workout.client_id == client_id)
-    )
+    existing = _workout_by_client_id(session, user.id, client_id)
     if existing is not None:
         return _workout_payload(session, existing)
     if _active_workout(session, user.id) is not None:
@@ -675,16 +607,11 @@ def start_routine(
         catalog_item = catalog.get(routine_item.exercise_id)
         exercises.append(
             WorkoutExercise(
+                **_column_values(routine_item, SNAPSHOT_COLUMNS),
                 workout_id=workout.id,
-                exercise_id=routine_item.exercise_id,
                 order_index=order,
-                group_id=routine_item.group_id,
-                name_snapshot=routine_item.name_snapshot,
-                measurement_schema=routine_item.measurement_schema,
                 primary_muscles=catalog_item.primary_muscles if catalog_item else [],
                 secondary_muscles=catalog_item.secondary_muscles if catalog_item else [],
-                rest_seconds=routine_item.rest_seconds,
-                notes=routine_item.notes,
             )
         )
     session.add_all(exercises)
@@ -714,9 +641,7 @@ def create_workout(
     session: DbSession,
     user: CurrentUser,
 ) -> dict[str, Any]:
-    existing = session.scalar(
-        select(Workout).where(Workout.user_id == user.id, Workout.client_id == payload.client_id)
-    )
+    existing = _workout_by_client_id(session, user.id, payload.client_id)
     if existing is not None:
         if _is_repeated_create(existing, payload):
             _save_workout_update(session, existing, payload, user.id)
@@ -801,11 +726,7 @@ def save_workout_as_routine(
     )
     session.add(routine)
     session.flush()
-    exercises = session.scalars(
-        select(WorkoutExercise)
-        .where(WorkoutExercise.workout_id == workout.id)
-        .order_by(WorkoutExercise.order_index)
-    ).all()
+    exercises = _ordered_exercises(session, workout.id)
     completed_sets: dict[str, list[WorkoutSet]] = {}
     for item in session.scalars(
         select(WorkoutSet)
@@ -822,12 +743,9 @@ def save_workout_as_routine(
         last_set = sets[-1] if sets else None
         session.add(
             RoutineExercise(
+                **_column_values(exercise, SNAPSHOT_COLUMNS),
                 routine_id=routine.id,
-                exercise_id=exercise.exercise_id,
                 order_index=index,
-                group_id=exercise.group_id,
-                name_snapshot=exercise.name_snapshot,
-                measurement_schema=exercise.measurement_schema,
                 target_sets=max(1, len(sets)),
                 target_reps_min=min(reps) if reps else None,
                 target_reps_max=max(reps) if reps else None,
@@ -836,8 +754,6 @@ def save_workout_as_routine(
                 target_duration_seconds=last_set.duration_seconds if last_set else None,
                 target_distance_meters=last_set.distance_meters if last_set else None,
                 target_rir=last_set.rir if last_set else None,
-                rest_seconds=exercise.rest_seconds,
-                notes=exercise.notes,
             )
         )
     session.commit()
@@ -883,12 +799,7 @@ def merge_workouts(
         select(func.count()).select_from(WorkoutExercise).where(WorkoutExercise.workout_id == target.id)
     ) or 0
     if target_exercises == 0:
-        donor_exercises = session.scalars(
-            select(WorkoutExercise)
-            .where(WorkoutExercise.workout_id == other.id)
-            .order_by(WorkoutExercise.order_index)
-        ).all()
-        for index, exercise in enumerate(donor_exercises):
+        for index, exercise in enumerate(_ordered_exercises(session, other.id)):
             exercise.workout_id = target.id
             exercise.order_index = index
             session.add(exercise)
@@ -950,7 +861,7 @@ def _is_repeated_update(workout: Workout, payload: WorkoutUpdate) -> bool:
 def _save_workout_update(
     session: DbSession,
     workout: Workout,
-    payload: WorkoutCreate | WorkoutUpdate,
+    payload: WorkoutDocument,
     user_id: str,
 ) -> None:
     changed_days = {workout.civil_date} if workout.civil_date else set()
@@ -965,19 +876,19 @@ def _save_workout_update(
 def _apply_workout_document(
     session: DbSession,
     workout: Workout,
-    payload: WorkoutCreate | WorkoutUpdate,
+    payload: WorkoutDocument,
     user_id: str,
 ) -> None:
     end_time = payload.end_time or payload.start_time
     workout.workout_type = payload.workout_type.strip()
-    workout.title = _clean_optional(payload.title)
+    workout.title = blank_as_none(payload.title)
     workout.start_time = payload.start_time
     workout.end_time = end_time
     workout.civil_date = _local_date(payload.start_time, payload.timezone)
     workout.duration_seconds = max(0, int((end_time - payload.start_time).total_seconds()))
     workout.timezone = payload.timezone
     workout.status = payload.status
-    workout.notes = _clean_optional(payload.notes)
+    workout.notes = blank_as_none(payload.notes)
     workout.session_rpe = payload.session_rpe
     workout.last_editor_id = payload.editor_id
     workout.is_user_edited = True
@@ -1011,16 +922,11 @@ def _replace_workout_exercises(
     for order, payload in enumerate(exercises):
         catalog = catalog_items.get(payload.exercise_id)
         exercise = WorkoutExercise(
+            **_exercise_snapshot(payload, order, catalog),
             workout_id=workout.id,
-            exercise_id=catalog.id if catalog else None,
-            order_index=order,
-            group_id=payload.group_id,
-            name_snapshot=catalog.name if catalog else payload.name.strip(),
-            measurement_schema=catalog.measurement_schema if catalog else payload.measurement_schema,
             primary_muscles=catalog.primary_muscles if catalog else payload.primary_muscles,
             secondary_muscles=catalog.secondary_muscles if catalog else payload.secondary_muscles,
             rest_seconds=payload.rest_seconds or (catalog.default_rest_seconds if catalog else None),
-            notes=_clean_optional(payload.notes),
         )
         rows.append(exercise)
     session.add_all(rows)
@@ -1029,23 +935,10 @@ def _replace_workout_exercises(
         for set_order, set_payload in enumerate(payload.sets):
             session.add(
                 WorkoutSet(
+                    **set_payload.model_dump(exclude={"notes", "completed_at"}),
                     workout_exercise_id=exercise.id,
                     order_index=set_order,
-                    set_type=set_payload.set_type,
-                    status=set_payload.status,
-                    drop_group_id=set_payload.drop_group_id,
-                    reps=set_payload.reps,
-                    load_value=set_payload.load_value,
-                    load_unit=set_payload.load_unit,
-                    load_per_implement=set_payload.load_per_implement,
-                    implement_count=set_payload.implement_count,
-                    side_count=set_payload.side_count,
-                    duration_seconds=set_payload.duration_seconds,
-                    distance_meters=set_payload.distance_meters,
-                    assistance_kg=set_payload.assistance_kg,
-                    added_load_kg=set_payload.added_load_kg,
-                    rir=set_payload.rir,
-                    notes=_clean_optional(set_payload.notes),
+                    notes=blank_as_none(set_payload.notes),
                     completed_at=(
                         set_payload.completed_at or utcnow()
                         if set_payload.status == "completed"
@@ -1055,47 +948,95 @@ def _replace_workout_exercises(
             )
 
 
+def _exercise_snapshot(
+    payload: ExerciseWrite,
+    order: int,
+    catalog: ExerciseCatalogItem | None,
+) -> dict[str, Any]:
+    return {
+        "exercise_id": catalog.id if catalog else None,
+        "order_index": order,
+        "group_id": payload.group_id,
+        "name_snapshot": catalog.name if catalog else payload.name.strip(),
+        "measurement_schema": catalog.measurement_schema if catalog else payload.measurement_schema,
+        "notes": blank_as_none(payload.notes),
+    }
+
+
+def _save_custom_exercise(
+    session: DbSession,
+    item: ExerciseCatalogItem,
+    payload: CustomExerciseWrite,
+) -> dict[str, Any]:
+    for column, value in payload.model_dump().items():
+        setattr(item, column, value)
+    item.name = payload.name.strip()
+    item.equipment = blank_as_none(payload.equipment)
+    item.category = blank_as_none(payload.category)
+    item.movement_pattern = blank_as_none(payload.movement_pattern)
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return _exercise_payload(item)
+
+
+def _save_routine(
+    session: DbSession,
+    routine: WorkoutRoutine,
+    payload: RoutineWrite,
+) -> dict[str, Any]:
+    routine.name = payload.name.strip()
+    routine.notes = blank_as_none(payload.notes)
+    routine.scheduled_weekdays = payload.scheduled_weekdays
+    routine.is_favorite = payload.is_favorite
+    session.add(routine)
+    session.flush()
+    _replace_routine_exercises(session, routine, payload.exercises)
+    session.commit()
+    session.refresh(routine)
+    return _routine_payload(session, routine)
+
+
 def _replace_routine_exercises(
     session: DbSession,
     routine: WorkoutRoutine,
     exercises: list[RoutineExerciseWrite],
-    user_id: str,
 ) -> None:
     session.execute(delete(RoutineExercise).where(RoutineExercise.routine_id == routine.id))
     session.flush()
-    catalog_items = _catalog_items_for_user(session, user_id, [item.exercise_id for item in exercises])
+    catalog_items = _catalog_items_for_user(
+        session, routine.user_id, [item.exercise_id for item in exercises]
+    )
     for order, payload in enumerate(exercises):
-        catalog = catalog_items.get(payload.exercise_id)
         session.add(
             RoutineExercise(
+                **_exercise_snapshot(payload, order, catalog_items.get(payload.exercise_id)),
+                **payload.model_dump(include=set(RoutineTargets.model_fields)),
                 routine_id=routine.id,
-                exercise_id=catalog.id if catalog else None,
-                order_index=order,
-                group_id=payload.group_id,
-                name_snapshot=catalog.name if catalog else payload.name.strip(),
-                measurement_schema=catalog.measurement_schema if catalog else payload.measurement_schema,
-                target_sets=payload.target_sets,
-                target_reps_min=payload.target_reps_min,
-                target_reps_max=payload.target_reps_max,
-                target_load_value=payload.target_load_value,
-                target_load_unit=payload.target_load_unit,
-                target_duration_seconds=payload.target_duration_seconds,
-                target_distance_meters=payload.target_distance_meters,
-                target_rir=payload.target_rir,
                 rest_seconds=payload.rest_seconds,
-                notes=_clean_optional(payload.notes),
             )
         )
+
+
+def _with_status(user_id: str, workout_status: str) -> tuple[ColumnElement[bool], ...]:
+    return (
+        Workout.user_id == user_id,
+        Workout.status == workout_status,
+        Workout.deleted_at.is_(None),
+    )
+
+
+def _visible_exercises(user_id: str) -> tuple[ColumnElement[bool], ...]:
+    return (
+        ExerciseCatalogItem.is_archived.is_(False),
+        or_(ExerciseCatalogItem.user_id.is_(None), ExerciseCatalogItem.user_id == user_id),
+    )
 
 
 def _recent_workouts(user_id: str, limit: int) -> Select[tuple[Workout]]:
     return (
         select(Workout)
-        .where(
-            Workout.user_id == user_id,
-            Workout.status == "completed",
-            Workout.deleted_at.is_(None),
-        )
+        .where(*_with_status(user_id, "completed"))
         .order_by(Workout.start_time.desc())
         .limit(limit)
     )
@@ -1178,7 +1119,7 @@ def _build_workout_payload(
         completed_set_count += len(completed)
         for item in completed:
             if item.reps is not None and item.load_value is not None:
-                load_kg = item.load_value * (0.45359237 if item.load_unit == "lb" else 1.0)
+                load_kg = _load_kg(item.load_value, item.load_unit)
                 volume_kg += item.reps * load_kg * (item.side_count or 1)
         if completed:
             for muscle in exercise.primary_muscles or []:
@@ -1187,13 +1128,7 @@ def _build_workout_payload(
                 muscle_counts[muscle] = muscle_counts.get(muscle, 0) + len(completed) * 0.5
         exercises.append(
             {
-                "id": exercise.id,
-                "exercise_id": exercise.exercise_id,
-                "name": exercise.name_snapshot,
-                "measurement_schema": exercise.measurement_schema,
-                "is_unilateral": is_unilateral,
-                "order_index": exercise.order_index,
-                "group_id": exercise.group_id,
+                **_exercise_identity(exercise, is_unilateral),
                 "primary_muscles": exercise.primary_muscles,
                 "secondary_muscles": exercise.secondary_muscles,
                 "rest_seconds": exercise.rest_seconds,
@@ -1247,26 +1182,26 @@ def _build_workout_payload(
     }
 
 
+def _column_values(row: Any, columns: Iterable[str]) -> dict[str, Any]:
+    return {column: getattr(row, column) for column in columns}
+
+
 def _set_payload(item: WorkoutSet) -> dict[str, Any]:
+    return _column_values(item, ("id", "order_index", *SetWrite.model_fields))
+
+
+def _exercise_identity(
+    item: WorkoutExercise | RoutineExercise,
+    is_unilateral: bool,
+) -> dict[str, Any]:
     return {
         "id": item.id,
+        "exercise_id": item.exercise_id,
+        "name": item.name_snapshot,
+        "measurement_schema": item.measurement_schema,
+        "is_unilateral": is_unilateral,
         "order_index": item.order_index,
-        "set_type": item.set_type,
-        "status": item.status,
-        "drop_group_id": item.drop_group_id,
-        "reps": item.reps,
-        "load_value": item.load_value,
-        "load_unit": item.load_unit,
-        "load_per_implement": item.load_per_implement,
-        "implement_count": item.implement_count,
-        "side_count": item.side_count,
-        "duration_seconds": item.duration_seconds,
-        "distance_meters": item.distance_meters,
-        "assistance_kg": item.assistance_kg,
-        "added_load_kg": item.added_load_kg,
-        "rir": item.rir,
-        "notes": item.notes,
-        "completed_at": item.completed_at,
+        "group_id": item.group_id,
     }
 
 
@@ -1317,27 +1252,18 @@ def _build_routine_payload(
         "last_performed_at": routine.last_performed_at,
         "exercises": [
             {
-                "id": item.id,
-                "exercise_id": item.exercise_id,
-                "name": item.name_snapshot,
-                "measurement_schema": item.measurement_schema,
-                "is_unilateral": is_unilateral,
-                "order_index": item.order_index,
-                "group_id": item.group_id,
-                "target_sets": item.target_sets,
-                "target_reps_min": item.target_reps_min,
-                "target_reps_max": item.target_reps_max,
-                "target_load_value": item.target_load_value,
-                "target_load_unit": item.target_load_unit,
-                "target_duration_seconds": item.target_duration_seconds,
-                "target_distance_meters": item.target_distance_meters,
-                "target_rir": item.target_rir,
+                **_exercise_identity(item, is_unilateral),
+                **_column_values(item, RoutineTargets.model_fields),
                 "rest_seconds": item.rest_seconds,
                 "notes": item.notes,
             }
             for item, is_unilateral in exercises
         ],
     }
+
+
+def _muscles(item: Any) -> list[str]:
+    return [*(item.primary_muscles or []), *(item.secondary_muscles or [])]
 
 
 def _exercise_payload(
@@ -1379,13 +1305,21 @@ def _user_workout(session: DbSession, user_id: str, workout_id: str) -> Workout:
 
 
 def _active_workout(session: DbSession, user_id: str) -> Workout | None:
+    return session.scalar(select(Workout).where(*_with_status(user_id, "active")))
+
+
+def _workout_by_client_id(session: DbSession, user_id: str, client_id: str) -> Workout | None:
     return session.scalar(
-        select(Workout).where(
-            Workout.user_id == user_id,
-            Workout.status == "active",
-            Workout.deleted_at.is_(None),
-        )
+        select(Workout).where(Workout.user_id == user_id, Workout.client_id == client_id)
     )
+
+
+def _ordered_exercises(session: DbSession, workout_id: str) -> Sequence[WorkoutExercise]:
+    return session.scalars(
+        select(WorkoutExercise)
+        .where(WorkoutExercise.workout_id == workout_id)
+        .order_by(WorkoutExercise.order_index)
+    ).all()
 
 
 def _user_routine(session: DbSession, user_id: str, routine_id: str) -> WorkoutRoutine:
@@ -1473,11 +1407,7 @@ def _has_source(session: DbSession, workout_id: str | None) -> bool:
 
 
 def _local_today(session: DbSession, user_id: str) -> date:
-    timezone = _user_timezone(session, user_id)
-    try:
-        return datetime.now(ZoneInfo(timezone)).date()
-    except ZoneInfoNotFoundError:
-        return datetime.now(UTC).date()
+    return _local_date(utcnow(), _user_timezone(session, user_id))
 
 
 def _local_date(value: datetime, timezone: str) -> date:
@@ -1506,8 +1436,3 @@ def _set_e1rm_kg(item: WorkoutSet) -> float | None:
         return None
     rir = item.rir if item.rir is not None and 0 <= item.rir <= 3 else 0
     return round(_load_kg(item.load_value, item.load_unit) * (1 + (item.reps + rir) / 30), 2)
-
-
-def _clean_optional(value: str | None) -> str | None:
-    cleaned = (value or "").strip()
-    return cleaned or None

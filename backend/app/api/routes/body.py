@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.api.deps import CurrentUser, DbSession
 from app.core.security import utcnow
 from app.models import MetricSample, UserProfile, Workout
-from app.services.body_metrics import preferred_body_sample
+from app.services.body_metrics import body_mass_index, current_body, preferred_body_sample
 from app.services.health_dates import get_or_create_profile, local_date_for_profile, timezone_for_profile
 from app.services.scores import rebuild_after_health_edit
 
@@ -139,32 +139,16 @@ def _body_metrics_payload(
     end: date_type | None,
 ) -> BodyMetricsPayload:
     samples = _body_samples(session, user_id=user_id, start=start, end=end)
-    latest_height = preferred_body_sample(
-        session,
-        user_id=user_id,
-        metric="height",
-        preference=profile.height_source_preference,
-    )
-    latest_weight = preferred_body_sample(
-        session,
-        user_id=user_id,
-        metric="weight",
-        preference=profile.weight_source_preference,
-    )
-    height_cm = profile.height_cm
-    weight_kg = profile.weight_kg
-    if latest_height is not None:
-        height_cm = latest_height.value * 100
-    if latest_weight is not None:
-        weight_kg = latest_weight.value
+    current = current_body(session, profile)
+    height, weight = current.height_sample, current.weight_sample
     return BodyMetricsPayload(
-        height_cm=height_cm,
-        weight_kg=weight_kg,
-        bmi=_bmi(height_cm, weight_kg),
-        latest_height_at=latest_height.observed_at if latest_height is not None else None,
-        latest_weight_at=latest_weight.observed_at if latest_weight is not None else None,
+        height_cm=current.height_cm,
+        weight_kg=current.weight_kg,
+        bmi=current.bmi,
+        latest_height_at=height.observed_at if height is not None else None,
+        latest_weight_at=weight.observed_at if weight is not None else None,
         samples=[_sample_payload(sample) for sample in samples],
-        bmi_history=_bmi_history(samples, fallback_height_cm=height_cm),
+        bmi_history=_bmi_history(samples, fallback_height_cm=current.height_cm),
     )
 
 
@@ -258,7 +242,7 @@ def _bmi_history(
             height_cm = sample.value * 100
             continue
         if sample.metric == "weight" and height_cm is not None:
-            bmi = _bmi(height_cm, sample.value)
+            bmi = body_mass_index(height_cm, sample.value)
             if bmi is None:
                 continue
             history.append(
@@ -271,10 +255,3 @@ def _bmi_history(
                 )
             )
     return history
-
-
-def _bmi(height_cm: float | None, weight_kg: float | None) -> float | None:
-    if height_cm is None or weight_kg is None or height_cm <= 0:
-        return None
-    height_m = height_cm / 100
-    return round(weight_kg / (height_m * height_m), 1)
