@@ -31,25 +31,31 @@ def connect_url(session, user_id: str) -> str:
     return create_authorization_url(session, device_id=DEVICE_ID, purpose=CONNECT_HEALTH, user_id=user_id)
 
 
-async def sign_in(session, device_key, client: FakeGoogleClient):
+async def complete(session, url: str, client: FakeGoogleClient):
     return await complete_google_oauth(
-        session, code="auth-code", state=state_from(sign_in_url(session, device_key)), client=client
+        session, code="auth-code", state=state_from(url), client=client
     )
+
+
+async def sign_in(session, device_key, client: FakeGoogleClient):
+    return await complete(session, sign_in_url(session, device_key), client)
 
 
 async def connect(session, user_id: str, client: FakeGoogleClient):
-    return await complete_google_oauth(
-        session, code="auth-code", state=state_from(connect_url(session, user_id)), client=client
-    )
+    return await complete(session, connect_url(session, user_id), client)
 
 
-def signed_in_user(session, subject: str = "existing-sub") -> User:
-    user = User(email="owner@example.com")
-    session.add(user)
-    session.flush()
-    session.add(SignInIdentity(user_id=user.id, provider="google", subject=subject))
-    session.commit()
-    return user
+@pytest.fixture
+def google_user(make_identity_user):
+    def _user(subject: str = "existing-sub") -> User:
+        return make_identity_user("google", subject, email="owner@example.com")
+
+    return _user
+
+
+@pytest.fixture
+def apple_user(make_identity_user) -> User:
+    return make_identity_user("apple", "apple-sub")
 
 
 def test_sign_in_url_requests_identity_scopes_only(session, device_key) -> None:
@@ -66,8 +72,8 @@ def test_sign_in_url_requests_identity_scopes_only(session, device_key) -> None:
     assert state.device_id_hash is not None
 
 
-def test_connect_url_requests_health_scopes_offline(session) -> None:
-    user = signed_in_user(session)
+def test_connect_url_requests_health_scopes_offline(session, google_user) -> None:
+    user = google_user()
     query = parse_qs(urlparse(connect_url(session, user.id)).query)
 
     assert HEALTH_SCOPE in query["scope"][0].split()
@@ -84,7 +90,9 @@ def test_connect_url_requires_a_user(session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_sign_in_creates_user_and_identity_without_health_connection(session, device_key) -> None:
+async def test_sign_in_creates_user_and_identity_without_health_connection(
+    session, device_key
+) -> None:
     completion = await sign_in(session, device_key, FakeGoogleClient())
 
     identity = session.scalar(select(SignInIdentity))
@@ -121,27 +129,29 @@ async def test_sign_in_ignores_unverified_email(session, device_key) -> None:
     "client",
     [FakeGoogleClient(id_token=None), FakeGoogleClient(audience="someone-else.apps.googleusercontent.com")],
 )
-async def test_sign_in_rejects_missing_or_foreign_identity_tokens(session, device_key, client) -> None:
+async def test_sign_in_rejects_missing_or_foreign_identity_tokens(
+    session, device_key, client
+) -> None:
     with pytest.raises(OAuthConfigurationError):
         await sign_in(session, device_key, client)
     assert session.scalars(select(User)).all() == []
 
 
 @pytest.mark.asyncio
-async def test_enrollment_rejects_a_different_google_account(session, device_key) -> None:
-    owner = signed_in_user(session, subject="owner-sub")
-    signed_in_user(session, subject="other-sub")
+async def test_enrollment_rejects_a_different_google_account(
+    session, google_user, device_key
+) -> None:
+    owner = google_user("owner-sub")
+    google_user("other-sub")
     url = sign_in_url(session, device_key, purpose="enroll_device", user_id=owner.id)
 
     with pytest.raises(OAuthConfigurationError, match="does not match"):
-        await complete_google_oauth(
-            session, code="auth-code", state=state_from(url), client=FakeGoogleClient(subject="other-sub")
-        )
+        await complete(session, url, FakeGoogleClient(subject="other-sub"))
 
 
 @pytest.mark.asyncio
-async def test_connect_creates_health_connection_for_signed_in_user(session) -> None:
-    user = signed_in_user(session)
+async def test_connect_creates_health_connection_for_google_user(session, google_user) -> None:
+    user = google_user()
 
     completion = await connect(session, user.id, FakeGoogleClient())
 
@@ -159,8 +169,8 @@ async def test_connect_creates_health_connection_for_signed_in_user(session) -> 
 
 
 @pytest.mark.asyncio
-async def test_connect_does_not_create_a_sign_in_identity(session) -> None:
-    user = signed_in_user(session)
+async def test_connect_does_not_create_a_sign_in_identity(session, google_user) -> None:
+    user = google_user()
 
     await connect(session, user.id, FakeGoogleClient(subject="health-account-sub"))
 
@@ -168,8 +178,10 @@ async def test_connect_does_not_create_a_sign_in_identity(session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_reconnecting_the_same_health_account_reuses_the_connection(session) -> None:
-    user = signed_in_user(session)
+async def test_reconnecting_the_same_health_account_reuses_the_connection(
+    session, google_user
+) -> None:
+    user = google_user()
     first = await connect(session, user.id, FakeGoogleClient())
     connection = session.get(HealthConnection, first.connection_id)
     connection.status = ConnectionStatus.disconnected
@@ -185,8 +197,8 @@ async def test_reconnecting_the_same_health_account_reuses_the_connection(sessio
 
 
 @pytest.mark.asyncio
-async def test_connecting_another_device_replaces_the_active_one(session) -> None:
-    user = signed_in_user(session)
+async def test_connecting_another_device_replaces_the_active_one(session, google_user) -> None:
+    user = google_user()
     first = await connect(session, user.id, FakeGoogleClient())
     client = FakeGoogleClient(health_user_id="second-health-id", legacy_user_id="second-legacy-id")
 
@@ -201,8 +213,8 @@ async def test_connecting_another_device_replaces_the_active_one(session) -> Non
 
 
 @pytest.mark.asyncio
-async def test_health_account_owned_by_another_user_is_rejected(session) -> None:
-    owner = signed_in_user(session, subject="owner-sub")
+async def test_health_account_owned_by_another_user_is_rejected(session, google_user) -> None:
+    owner = google_user("owner-sub")
     session.add(
         HealthConnection(
             user_id=owner.id,
@@ -212,7 +224,7 @@ async def test_health_account_owned_by_another_user_is_rejected(session) -> None
         )
     )
     session.commit()
-    other = signed_in_user(session, subject="other-sub")
+    other = google_user("other-sub")
 
     with pytest.raises(HealthAccountInUseError):
         await connect(session, other.id, FakeGoogleClient())
@@ -223,16 +235,18 @@ async def test_health_account_owned_by_another_user_is_rejected(session) -> None
 
 
 @pytest.mark.asyncio
-async def test_connect_without_refresh_token_fails_for_a_new_connection(session) -> None:
-    user = signed_in_user(session)
+async def test_connect_without_refresh_token_fails_for_a_new_connection(
+    session, google_user
+) -> None:
+    user = google_user()
 
     with pytest.raises(OAuthConfigurationError, match="refresh token"):
         await connect(session, user.id, FakeGoogleClient(refresh_token=None))
 
 
 @pytest.mark.asyncio
-async def test_connect_is_refused_for_accounts_pending_deletion(session) -> None:
-    user = signed_in_user(session)
+async def test_connect_is_refused_for_accounts_pending_deletion(session, google_user) -> None:
+    user = google_user()
     user.deletion_scheduled_for = utcnow()
     session.commit()
 
@@ -240,50 +254,42 @@ async def test_connect_is_refused_for_accounts_pending_deletion(session) -> None
         await connect(session, user.id, FakeGoogleClient())
 
 
-def apple_signed_in_user(session) -> User:
-    user = User()
-    session.add(user)
-    session.flush()
-    session.add(SignInIdentity(user_id=user.id, provider="apple", subject="apple-sub"))
-    session.commit()
-    return user
-
-
 @pytest.mark.asyncio
-async def test_connect_records_which_google_account_was_used(session) -> None:
-    user = apple_signed_in_user(session)
-
-    await connect(session, user.id, FakeGoogleClient(subject="fitbit-google-sub"))
+async def test_connect_records_which_google_account_was_used(session, apple_user) -> None:
+    await connect(session, apple_user.id, FakeGoogleClient(subject="fitbit-google-sub"))
 
     assert session.scalar(select(HealthConnection)).account_subject == "fitbit-google-sub"
 
 
 @pytest.mark.asyncio
-async def test_google_sign_in_is_refused_for_another_accounts_data_source(session, device_key) -> None:
-    owner = apple_signed_in_user(session)
-    await connect(session, owner.id, FakeGoogleClient(subject="fitbit-google-sub"))
+async def test_google_sign_in_is_refused_for_another_accounts_data_source(
+    session, apple_user, device_key
+) -> None:
+    await connect(session, apple_user.id, FakeGoogleClient(subject="fitbit-google-sub"))
 
     with pytest.raises(GoogleAccountInUseError):
         await sign_in(session, device_key, FakeGoogleClient(subject="fitbit-google-sub"))
 
-    assert session.scalars(select(User)).all() == [owner]
+    assert session.scalars(select(User)).all() == [apple_user]
     assert session.scalars(select(SignInIdentity).where(SignInIdentity.provider == "google")).all() == []
 
 
 @pytest.mark.asyncio
-async def test_connect_is_refused_when_the_google_account_signs_in_to_another_account(session) -> None:
-    signed_in_user(session, subject="google-sub")
-    user = apple_signed_in_user(session)
-
+async def test_connect_is_refused_when_the_google_account_signs_in_to_another_account(
+    session, google_user, apple_user
+) -> None:
+    google_user("google-sub")
     with pytest.raises(GoogleAccountInUseError):
-        await connect(session, user.id, FakeGoogleClient(subject="google-sub"))
+        await connect(session, apple_user.id, FakeGoogleClient(subject="google-sub"))
 
     assert session.scalars(select(HealthConnection)).all() == []
 
 
 @pytest.mark.asyncio
-async def test_connect_with_your_own_google_sign_in_account_is_allowed(session) -> None:
-    user = signed_in_user(session, subject="google-sub")
+async def test_connect_with_your_own_google_sign_in_account_is_allowed(
+    session, google_user
+) -> None:
+    user = google_user("google-sub")
 
     await connect(session, user.id, FakeGoogleClient(subject="google-sub"))
 

@@ -16,7 +16,6 @@ from app.main import app
 from app.models import AppSession, ConnectionStatus, HealthConnection, OAuthState, SignInIdentity, User
 from app.services import apple_sign_in
 from app.services.account_deletion import DELETION_GRACE_PERIOD, purge_due_accounts
-from app.services.app_auth import create_app_auth_code, device_id_digest
 from app.services.apple_sign_in import (
     complete_apple_sign_in,
     create_apple_nonce,
@@ -35,53 +34,60 @@ from tests.oauth_fakes import FakeGoogleClient, state_from
 DEVICE_ID = f"test-device-{uuid4()}"
 
 
-async def apple_sign_in_with(session, apple: FakeAppleClient, *, purpose="sign_in", user_id=None, device_key=None, **names):
-    nonce = create_apple_nonce(
-        session,
-        device_id=DEVICE_ID,
-        purpose=purpose,
-        user_id=user_id,
-        device_public_key=device_key.public_key if device_key else None,
-    )
-    return await complete_apple_sign_in(
-        session,
-        nonce=nonce,
-        identity_token=apple.identity_token(nonce),
-        authorization_code="apple-code",
-        device_id=DEVICE_ID,
-        client=apple,
-        **names,
-    )
+async def complete(session, apple: FakeAppleClient, nonce: str, **changes):
+    values = {
+        "nonce": nonce,
+        "identity_token": apple.identity_token(nonce),
+        "authorization_code": "apple-code",
+        "device_id": DEVICE_ID,
+        "client": apple,
+    }
+    return await complete_apple_sign_in(session, **(values | changes))
 
 
-def apple_user(session, subject: str = "apple-sub", **user_fields) -> User:
-    user = User(**user_fields)
-    session.add(user)
-    session.flush()
-    session.add(
-        SignInIdentity(
-            user_id=user.id,
-            provider="apple",
-            subject=subject,
-            encrypted_refresh_token=encrypt_secret("stored-apple-token"),
+async def apple_sign_in_with(session, apple: FakeAppleClient, **names):
+    return await complete(session, apple, create_apple_nonce(session, device_id=DEVICE_ID), **names)
+
+
+@pytest.fixture
+def apple_user(make_identity_user):
+    def _user(subject: str = "apple-sub", **fields) -> User:
+        return make_identity_user(
+            "apple", subject, token=encrypt_secret("stored-apple-token"), **fields
         )
-    )
-    session.commit()
-    return user
+
+    return _user
 
 
-def signed_in_client(session, user: User) -> TestClient:
-    code = create_app_auth_code(session, user_id=user.id, device_id_hash=device_id_digest(DEVICE_ID))
-    client = TestClient(app)
-    tokens = client.post("/auth/exchange", json={"code": code, "device_id": DEVICE_ID}).json()
-    client.headers["Authorization"] = f"Bearer {tokens['access_token']}"
+@pytest.fixture
+def apple(monkeypatch) -> FakeAppleClient:
+    client = FakeAppleClient()
+    monkeypatch.setattr(apple_sign_in, "AppleClient", lambda: client)
     return client
 
 
-@pytest.mark.asyncio
-async def test_first_sign_in_creates_an_account_with_relay_email_name_and_stored_token(session) -> None:
-    apple = FakeAppleClient()
+def start_nonce(client: TestClient, **params) -> str:
+    response = client.get("/auth/apple/start", params={"device_id": DEVICE_ID, **params})
+    return response.json()["nonce"]
 
+
+def complete_route(client: TestClient, nonce: str, identity_token: str, **names):
+    return client.post(
+        "/auth/apple/complete",
+        json={
+            "nonce": nonce,
+            "identity_token": identity_token,
+            "authorization_code": "apple-code",
+            "device_id": DEVICE_ID,
+            **names,
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_first_sign_in_creates_an_account_with_relay_email_name_and_stored_token(
+    session, apple
+) -> None:
     completion = await apple_sign_in_with(session, apple, first_name=" Sam ", last_name="Lee")
 
     user = session.get(User, completion.user_id)
@@ -94,9 +100,7 @@ async def test_first_sign_in_creates_an_account_with_relay_email_name_and_stored
 
 
 @pytest.mark.asyncio
-async def test_code_exchange_uses_a_short_lived_es256_client_secret(session) -> None:
-    apple = FakeAppleClient()
-
+async def test_code_exchange_uses_a_short_lived_es256_client_secret(session, apple) -> None:
     await apple_sign_in_with(session, apple)
 
     url, data = apple.requests[0]
@@ -144,18 +148,12 @@ async def test_hidden_email_and_missing_name_still_create_an_account(session) ->
         {"exp": 1},
     ],
 )
-async def test_identity_tokens_with_wrong_claims_are_rejected(session, overrides) -> None:
-    apple = FakeAppleClient()
+async def test_identity_tokens_with_wrong_claims_are_rejected(session, apple, overrides) -> None:
     nonce = create_apple_nonce(session, device_id=DEVICE_ID)
 
     with pytest.raises((AppleAuthError, OAuthConfigurationError)):
-        await complete_apple_sign_in(
-            session,
-            nonce=nonce,
-            identity_token=apple.identity_token(nonce, **overrides),
-            authorization_code="apple-code",
-            device_id=DEVICE_ID,
-            client=apple,
+        await complete(
+            session, apple, nonce, identity_token=apple.identity_token(nonce, **overrides)
         )
     assert session.scalars(select(User)).all() == []
     assert apple.requests == []
@@ -163,8 +161,7 @@ async def test_identity_tokens_with_wrong_claims_are_rejected(session, overrides
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("key_id", ["test-apple-key", "unknown-key"])
-async def test_identity_tokens_not_signed_by_apple_are_rejected(session, key_id) -> None:
-    apple = FakeAppleClient()
+async def test_identity_tokens_not_signed_by_apple_are_rejected(session, apple, key_id) -> None:
     nonce = create_apple_nonce(session, device_id=DEVICE_ID)
     forged = apple.token(
         {"sub": "apple-sub", "nonce": apple_sign_in.hashed_nonce(nonce)},
@@ -173,64 +170,27 @@ async def test_identity_tokens_not_signed_by_apple_are_rejected(session, key_id)
     )
 
     with pytest.raises(AppleAuthError):
-        await complete_apple_sign_in(
-            session,
-            nonce=nonce,
-            identity_token=forged,
-            authorization_code="apple-code",
-            device_id=DEVICE_ID,
-            client=apple,
-        )
+        await complete(session, apple, nonce, identity_token=forged)
 
 
 @pytest.mark.asyncio
-async def test_a_nonce_works_once_and_only_for_its_device(session) -> None:
-    apple = FakeAppleClient()
+async def test_a_nonce_works_once_and_only_for_its_device(session, apple) -> None:
     nonce = create_apple_nonce(session, device_id=DEVICE_ID)
     other_nonce = create_apple_nonce(session, device_id=DEVICE_ID)
 
     with pytest.raises(OAuthStateError):
-        await complete_apple_sign_in(
-            session,
-            nonce=other_nonce,
-            identity_token=apple.identity_token(other_nonce),
-            authorization_code="apple-code",
-            device_id="another-device-000000",
-            client=apple,
-        )
-    await complete_apple_sign_in(
-        session,
-        nonce=nonce,
-        identity_token=apple.identity_token(nonce),
-        authorization_code="apple-code",
-        device_id=DEVICE_ID,
-        client=apple,
-    )
+        await complete(session, apple, other_nonce, device_id="another-device-000000")
+    await complete(session, apple, nonce)
     with pytest.raises(OAuthStateError):
-        await complete_apple_sign_in(
-            session,
-            nonce=nonce,
-            identity_token=apple.identity_token(nonce),
-            authorization_code="apple-code",
-            device_id=DEVICE_ID,
-            client=apple,
-        )
+        await complete(session, apple, nonce)
 
 
 @pytest.mark.asyncio
-async def test_google_state_cannot_be_used_as_an_apple_nonce(session) -> None:
-    apple = FakeAppleClient()
+async def test_google_state_cannot_be_used_as_an_apple_nonce(session, apple) -> None:
     google_state = state_from(create_authorization_url(session, device_id=DEVICE_ID))
 
     with pytest.raises(OAuthStateError):
-        await complete_apple_sign_in(
-            session,
-            nonce=google_state,
-            identity_token=apple.identity_token(google_state),
-            authorization_code="apple-code",
-            device_id=DEVICE_ID,
-            client=apple,
-        )
+        await complete(session, apple, google_state)
 
 
 @pytest.mark.asyncio
@@ -243,31 +203,32 @@ async def test_exchanged_tokens_must_belong_to_the_same_apple_account(session) -
 
 
 @pytest.mark.asyncio
-async def test_accounts_pending_deletion_cannot_sign_in(session) -> None:
-    apple_user(session, deletion_scheduled_for=utcnow() + DELETION_GRACE_PERIOD)
+async def test_accounts_pending_deletion_cannot_sign_in(session, apple_user) -> None:
+    apple_user(deletion_scheduled_for=utcnow() + DELETION_GRACE_PERIOD)
 
     with pytest.raises(OAuthConfigurationError, match="Pending-deletion"):
         await apple_sign_in_with(session, FakeAppleClient())
 
 
 @pytest.mark.asyncio
-async def test_enrollment_rejects_a_different_apple_account(session, device_key) -> None:
-    owner = apple_user(session, subject="owner-sub")
-    apple_user(session, subject="other-sub")
+async def test_enrollment_rejects_a_different_apple_account(session, apple_user, device_key) -> None:
+    owner = apple_user("owner-sub")
+    apple_user("other-sub")
+    nonce = create_apple_nonce(
+        session,
+        device_id=DEVICE_ID,
+        purpose="enroll_device",
+        user_id=owner.id,
+        device_public_key=device_key.public_key,
+    )
 
     with pytest.raises(OAuthConfigurationError, match="does not match"):
-        await apple_sign_in_with(
-            session,
-            FakeAppleClient(subject="other-sub"),
-            purpose="enroll_device",
-            user_id=owner.id,
-            device_key=device_key,
-        )
+        await complete(session, FakeAppleClient(subject="other-sub"), nonce)
 
 
 @pytest.mark.asyncio
-async def test_google_cannot_reauthenticate_an_apple_account(session, device_key) -> None:
-    owner = apple_user(session)
+async def test_google_cannot_reauthenticate_an_apple_account(session, apple_user, device_key) -> None:
+    owner = apple_user()
     url = create_authorization_url(
         session,
         device_id=DEVICE_ID,
@@ -280,24 +241,11 @@ async def test_google_cannot_reauthenticate_an_apple_account(session, device_key
         await complete_google_oauth(session, code="code", state=state_from(url), client=FakeGoogleClient())
 
 
-def test_sign_in_routes_issue_a_device_bound_session(session, device_key, monkeypatch) -> None:
-    apple = FakeAppleClient()
-    monkeypatch.setattr(apple_sign_in, "AppleClient", lambda: apple)
+def test_sign_in_routes_issue_a_device_bound_session(session, apple, device_key) -> None:
     client = TestClient(app)
+    nonce = start_nonce(client, device_public_key=device_key.public_key)
 
-    nonce = client.get(
-        "/auth/apple/start", params={"device_id": DEVICE_ID, "device_public_key": device_key.public_key}
-    ).json()["nonce"]
-    completed = client.post(
-        "/auth/apple/complete",
-        json={
-            "nonce": nonce,
-            "identity_token": apple.identity_token(nonce),
-            "authorization_code": "apple-code",
-            "device_id": DEVICE_ID,
-            "first_name": "Sam",
-        },
-    )
+    completed = complete_route(client, nonce, apple.identity_token(nonce), first_name="Sam")
     code = completed.json()["code"]
     tokens = client.post(
         "/auth/exchange",
@@ -316,56 +264,33 @@ def test_sign_in_routes_issue_a_device_bound_session(session, device_key, monkey
     assert me["health_connection"]["status"] == "disconnected"
 
 
-def test_failed_completion_reports_a_generic_code(session, monkeypatch) -> None:
-    apple = FakeAppleClient()
-    monkeypatch.setattr(apple_sign_in, "AppleClient", lambda: apple)
+def test_failed_completion_reports_a_generic_code(apple) -> None:
     client = TestClient(app)
-    nonce = client.get("/auth/apple/start", params={"device_id": DEVICE_ID}).json()["nonce"]
+    nonce = start_nonce(client)
 
-    response = client.post(
-        "/auth/apple/complete",
-        json={
-            "nonce": nonce,
-            "identity_token": apple.identity_token("other-nonce"),
-            "authorization_code": "apple-code",
-            "device_id": DEVICE_ID,
-        },
-    )
+    response = complete_route(client, nonce, apple.identity_token("other-nonce"))
 
     assert response.status_code == 403
     assert response.json()["detail"] == {"code": "sign_in_failed"}
 
 
-def test_recovery_returns_a_grant_for_an_account_pending_deletion(session, device_key, monkeypatch) -> None:
-    apple_user(session, deletion_scheduled_for=utcnow() + timedelta(days=3))
-    apple = FakeAppleClient()
-    monkeypatch.setattr(apple_sign_in, "AppleClient", lambda: apple)
+def test_recovery_returns_a_grant_for_an_account_pending_deletion(
+    apple_user, apple, device_key
+) -> None:
+    apple_user(deletion_scheduled_for=utcnow() + timedelta(days=3))
     client = TestClient(app)
-    nonce = client.get(
-        "/auth/apple/start",
-        params={
-            "device_id": DEVICE_ID,
-            "purpose": "recover_deletion",
-            "device_public_key": device_key.public_key,
-        },
-    ).json()["nonce"]
+    nonce = start_nonce(
+        client, purpose="recover_deletion", device_public_key=device_key.public_key
+    )
 
-    response = client.post(
-        "/auth/apple/complete",
-        json={
-            "nonce": nonce,
-            "identity_token": apple.identity_token(nonce),
-            "authorization_code": "apple-code",
-            "device_id": DEVICE_ID,
-        },
-    ).json()
+    response = complete_route(client, nonce, apple.identity_token(nonce)).json()
 
     assert response["status"] == "authorized"
     assert response["purpose"] == "recover_deletion"
     assert response["grant"]
 
 
-def test_enrollment_start_requires_a_signed_in_session(session, device_key) -> None:
+def test_enrollment_start_requires_a_signed_in_session(device_key) -> None:
     response = TestClient(app).get(
         "/auth/apple/start",
         params={"device_id": DEVICE_ID, "purpose": "enroll_device", "device_public_key": device_key.public_key},
@@ -374,7 +299,7 @@ def test_enrollment_start_requires_a_signed_in_session(session, device_key) -> N
     assert response.status_code == 401
 
 
-def test_start_reports_missing_apple_configuration(session, monkeypatch) -> None:
+def test_start_reports_missing_apple_configuration(monkeypatch) -> None:
     monkeypatch.setattr(apple_sign_in, "missing_apple_keys", lambda settings: ["APPLE_KEY_ID"])
 
     response = TestClient(app).get("/auth/apple/start", params={"device_id": DEVICE_ID})
@@ -383,11 +308,11 @@ def test_start_reports_missing_apple_configuration(session, monkeypatch) -> None
 
 
 @pytest.mark.asyncio
-async def test_consent_revoked_signs_out_everywhere_and_forgets_the_token(session) -> None:
-    user = apple_user(session)
-    client = signed_in_client(session, user)
-    apple = FakeAppleClient()
-
+async def test_consent_revoked_signs_out_everywhere_and_forgets_the_token(
+    session, apple_user, apple, signed_in
+) -> None:
+    user = apple_user()
+    client = signed_in(user, device_id=DEVICE_ID)
     result = await handle_apple_notification(session, apple.notification("consent-revoked"), client=apple)
 
     session.expire_all()
@@ -399,12 +324,10 @@ async def test_consent_revoked_signs_out_everywhere_and_forgets_the_token(sessio
 
 
 @pytest.mark.asyncio
-async def test_apple_account_deletion_schedules_our_deletion(session) -> None:
-    user = apple_user(session)
+async def test_apple_account_deletion_schedules_our_deletion(session, apple_user, apple) -> None:
+    user = apple_user()
     session.add(HealthConnection(user_id=user.id, status=ConnectionStatus.connected))
     session.commit()
-    apple = FakeAppleClient()
-
     result = await handle_apple_notification(session, apple.notification("account-delete"), client=apple)
 
     session.expire_all()
@@ -414,10 +337,8 @@ async def test_apple_account_deletion_schedules_our_deletion(session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_other_and_unknown_notifications_change_nothing(session) -> None:
-    apple_user(session)
-    apple = FakeAppleClient()
-
+async def test_other_and_unknown_notifications_change_nothing(session, apple_user, apple) -> None:
+    apple_user()
     assert await handle_apple_notification(session, apple.notification("email-disabled"), client=apple) == "ignored"
     assert (
         await handle_apple_notification(session, apple.notification("account-delete", "stranger"), client=apple)
@@ -426,9 +347,7 @@ async def test_other_and_unknown_notifications_change_nothing(session) -> None:
     assert session.scalar(select(SignInIdentity)).encrypted_refresh_token is not None
 
 
-def test_notification_route_rejects_unsigned_payloads(session, monkeypatch) -> None:
-    apple = FakeAppleClient()
-    monkeypatch.setattr(apple_sign_in, "AppleClient", lambda: apple)
+def test_notification_route_rejects_unsigned_payloads(apple) -> None:
     forged = apple.token(
         {"events": '{"type": "account-delete", "sub": "apple-sub"}'},
         key=rsa.generate_private_key(public_exponent=65537, key_size=2048),
@@ -442,11 +361,9 @@ def test_notification_route_rejects_unsigned_payloads(session, monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_purge_revokes_the_apple_token(session) -> None:
+async def test_purge_revokes_the_apple_token(session, apple_user, apple) -> None:
     now = utcnow()
-    user = apple_user(session, deletion_requested_at=now - DELETION_GRACE_PERIOD, deletion_scheduled_for=now)
-    apple = FakeAppleClient()
-
+    user = apple_user(deletion_requested_at=now - DELETION_GRACE_PERIOD, deletion_scheduled_for=now)
     result = await purge_due_accounts(session, now=now, google_client=FakeGoogleClient(), apple_client=apple)
 
     assert result == {"purged": 1, "failed": 0, "revocation_failed": 0}
@@ -457,8 +374,7 @@ async def test_purge_revokes_the_apple_token(session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_invalid_private_key_fails_as_an_apple_error(session) -> None:
-    apple = FakeAppleClient()
+async def test_an_invalid_private_key_fails_as_an_apple_error(apple) -> None:
     apple.settings = replace(apple.settings, apple_private_key="not-a-key")
 
     with pytest.raises(AppleAuthError, match="private key"):

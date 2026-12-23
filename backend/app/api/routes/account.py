@@ -8,19 +8,15 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.api.deps import CurrentUser, DbSession, bearer_token_from_request
+from app.api.deps import CurrentUser, DbSession
+from app.api.routes.session_auth import consume_reauthentication
 from app.core.security import token_digest
 from app.models import User
 from app.services.account_deletion import schedule_account_deletion
 from app.services.account_recovery import AccountRecoveryError, recover_account
-from app.services.app_auth import (
-    AppAuthError,
-    TokenPair,
-    authenticate_access_token_with_session,
-    create_session_for_device,
-)
+from app.services.app_auth import AppAuthError, TokenPair, create_session_for_device
 from app.services.rate_limit import CONNECTION_MUTATION_LIMIT, client_ip, enforce_rate_limit
-from app.services.sensitive_actions import SensitiveActionError, consume_recovery_challenge, consume_sensitive_action_grant
+from app.services.sensitive_actions import SensitiveActionError, consume_recovery_challenge
 
 
 logger = logging.getLogger(__name__)
@@ -66,22 +62,14 @@ def schedule_deletion(
     user: CurrentUser,
 ) -> DeletionStatus:
     enforce_rate_limit(request, CONNECTION_MUTATION_LIMIT, user.id)
-    try:
-        authenticated_user, app_session = authenticate_access_token_with_session(
-            session, bearer_token_from_request(request)
-        )
-        if authenticated_user.id != user.id:
-            raise AppAuthError("Invalid or expired token")
-        consume_sensitive_action_grant(
-            session,
-            token=payload.sensitive_action_grant,
-            purpose="delete_account",
-            user_id=user.id,
-            device_id=payload.device_id,
-            session_id=app_session.id,
-        )
-    except (AppAuthError, SensitiveActionError) as exc:
-        raise HTTPException(status_code=403, detail="Reauthentication is required") from exc
+    consume_reauthentication(
+        request,
+        session,
+        user,
+        purpose="delete_account",
+        grant=payload.sensitive_action_grant,
+        device_id=payload.device_id,
+    )
 
     schedule_account_deletion(session, user)
     logger.info("Account deletion scheduled user=%s", token_digest(user.id)[:12])

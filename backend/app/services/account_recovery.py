@@ -5,7 +5,7 @@ from datetime import datetime
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.core.security import utcnow
+from app.core.security import aware, utcnow
 from app.models import ConnectionStatus, HealthConnection, User
 from app.services.device_ingestion import APPLE_HEALTH_PROVIDER
 
@@ -55,9 +55,3 @@ def connection_closed_by_deletion(
         )
         .order_by(HealthConnection.connected_at.desc())
     )
-
-
-def aware(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=utcnow().tzinfo)
-    return value

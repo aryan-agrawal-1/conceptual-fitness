@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import timedelta
 from dataclasses import dataclass
 import logging
@@ -10,13 +11,14 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings, missing_or_placeholder_keys
 from app.core.security import (
+    aware,
     decrypt_secret,
     encrypt_secret,
     expires_in,
-    generate_state_token,
-    state_digest,
+    generate_app_token,
+    token_digest,
     utcnow,
-    verify_state_digest,
+    verify_token_digest,
 )
 from app.google_health.client import GoogleHealthAPIError, GoogleHealthClient
 from app.google_health.data_types import GOOGLE_OAUTH_AUTHORIZE_URL
@@ -62,6 +64,41 @@ class SignInCompletion:
     connection_id: str | None = None
 
 
+def store_oauth_state(
+    session: Session,
+    *,
+    provider: str,
+    purpose: str,
+    device_id: str,
+    scopes: Sequence[str],
+    lifetime_minutes: int,
+    user_id: str | None,
+    device_public_key: str | None,
+    source_session_id: str | None,
+    redirect_after: str | None = None,
+) -> str:
+    normalized_public_key = normalize_public_key(device_public_key) if device_public_key else None
+    if purpose in SENSITIVE_PURPOSES and not normalized_public_key:
+        raise DeviceKeyError("Device public key is required")
+    state = generate_app_token()
+    session.add(
+        OAuthState(
+            provider=provider,
+            state_hash=token_digest(state),
+            user_id=user_id,
+            device_id_hash=device_id_digest(device_id),
+            redirect_after=redirect_after,
+            purpose=purpose,
+            device_public_key=normalized_public_key,
+            source_session_id=source_session_id,
+            scopes=list(scopes),
+            expires_at=expires_in(lifetime_minutes),
+        )
+    )
+    session.commit()
+    return state
+
+
 def create_authorization_url(
     session: Session,
     *,
@@ -79,25 +116,19 @@ def create_authorization_url(
     if purpose == CONNECT_HEALTH and user_id is None:
         raise OAuthConfigurationError("Connecting health data requires a signed-in user")
 
-    state = generate_state_token()
     scopes = settings.google_health_scopes if purpose == CONNECT_HEALTH else SIGN_IN_SCOPES
-    normalized_public_key = normalize_public_key(device_public_key) if device_public_key else None
-    if purpose in SENSITIVE_PURPOSES and not normalized_public_key:
-        raise DeviceKeyError("Device public key is required")
-    oauth_state = OAuthState(
-        state_hash=state_digest(state),
-        user_id=user_id,
-        device_id_hash=device_id_digest(device_id),
-        redirect_after=redirect_after,
+    state = store_oauth_state(
+        session,
+        provider=GOOGLE_SIGN_IN_PROVIDER,
         purpose=purpose,
-        device_public_key=normalized_public_key,
+        device_id=device_id,
+        scopes=scopes,
+        lifetime_minutes=15,
+        user_id=user_id,
+        device_public_key=device_public_key,
         source_session_id=source_session_id,
-        scopes=list(scopes),
-        expires_at=expires_in(15),
+        redirect_after=redirect_after,
     )
-    session.add(oauth_state)
-    session.commit()
-
     params = {
         "client_id": settings.google_health_client_id,
         "redirect_uri": settings.google_health_redirect_uri,
@@ -115,17 +146,14 @@ def create_authorization_url(
 def consume_oauth_state(
     session: Session, raw_state: str, *, provider: str = GOOGLE_SIGN_IN_PROVIDER
 ) -> OAuthState:
-    oauth_state = session.scalar(select(OAuthState).where(OAuthState.state_hash == state_digest(raw_state)))
+    oauth_state = session.scalar(select(OAuthState).where(OAuthState.state_hash == token_digest(raw_state)))
     if oauth_state is None or oauth_state.provider != provider:
         raise OAuthStateError("OAuth state was not found")
     if oauth_state.consumed_at is not None:
         raise OAuthStateError("OAuth state has already been used")
-    expires_at = oauth_state.expires_at
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=utcnow().tzinfo)
-    if expires_at < utcnow():
+    if aware(oauth_state.expires_at) < utcnow():
         raise OAuthStateError("OAuth state has expired")
-    if not verify_state_digest(raw_state, oauth_state.state_hash):
+    if not verify_token_digest(raw_state, oauth_state.state_hash):
         raise OAuthStateError("OAuth state failed validation")
     oauth_state.consumed_at = utcnow()
     session.add(oauth_state)
@@ -208,13 +236,7 @@ def complete_sign_in(
     identity.last_signed_in_at = utcnow()
     session.add_all([user, identity])
     session.commit()
-    return SignInCompletion(
-        user_id=user.id,
-        purpose=purpose,
-        device_id_hash=device_hash_for_state(oauth_state),
-        device_public_key=oauth_state.device_public_key,
-        source_session_id=oauth_state.source_session_id,
-    )
+    return completion_for(oauth_state, user)
 
 
 def sign_in_identity(session: Session, provider: str, subject: str) -> SignInIdentity | None:
@@ -307,14 +329,7 @@ async def complete_health_connection(
     session.commit()
     session.refresh(connection)
     await revoke_replaced_tokens(google_client, replaced_tokens)
-    return SignInCompletion(
-        user_id=user.id,
-        purpose=CONNECT_HEALTH,
-        device_id_hash=device_hash_for_state(oauth_state),
-        device_public_key=oauth_state.device_public_key,
-        source_session_id=oauth_state.source_session_id,
-        connection_id=connection.id,
-    )
+    return completion_for(oauth_state, user, connection_id=connection.id)
 
 
 def disconnect_other_connections(
@@ -349,10 +364,19 @@ async def revoke_replaced_tokens(google_client: GoogleHealthClient, encrypted_to
             logger.warning("Replaced health connection revocation failed (%s)", exc.status_code)
 
 
-def device_hash_for_state(oauth_state: OAuthState) -> str:
+def completion_for(
+    oauth_state: OAuthState, user: User, *, connection_id: str | None = None
+) -> SignInCompletion:
     if not oauth_state.device_id_hash:
         raise OAuthStateError("OAuth state is missing device binding")
-    return oauth_state.device_id_hash
+    return SignInCompletion(
+        user_id=user.id,
+        purpose=oauth_state.purpose,
+        device_id_hash=oauth_state.device_id_hash,
+        device_public_key=oauth_state.device_public_key,
+        source_session_id=oauth_state.source_session_id,
+        connection_id=connection_id,
+    )
 
 
 def find_health_connection(
@@ -360,22 +384,19 @@ def find_health_connection(
     external_user_id: str | None,
     external_legacy_user_id: str | None,
 ) -> HealthConnection | None:
-    if external_user_id:
+    for column, value in (
+        (HealthConnection.external_user_id, external_user_id),
+        (HealthConnection.external_legacy_user_id, external_legacy_user_id),
+    ):
+        if not value:
+            continue
         connection = session.scalar(
             select(HealthConnection).where(
-                HealthConnection.provider == GOOGLE_HEALTH_PROVIDER,
-                HealthConnection.external_user_id == external_user_id,
+                HealthConnection.provider == GOOGLE_HEALTH_PROVIDER, column == value
             )
         )
         if connection:
             return connection
-    if external_legacy_user_id:
-        return session.scalar(
-            select(HealthConnection).where(
-                HealthConnection.provider == GOOGLE_HEALTH_PROVIDER,
-                HealthConnection.external_legacy_user_id == external_legacy_user_id,
-            )
-        )
     return None
 
 

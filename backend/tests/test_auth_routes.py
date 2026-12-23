@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -13,7 +14,6 @@ from app.models import (
     ConnectionStatus,
     HealthConnection,
     OAuthState,
-    SignInIdentity,
     User,
 )
 from app.services.app_auth import create_app_auth_code, device_id_digest
@@ -25,17 +25,83 @@ from tests.oauth_fakes import FakeGoogleClient, state_from
 DEVICE_ID = f"test-device-{uuid4()}"
 
 
-def _user(session, email: str = "person@example.com") -> User:
-    user = User(email=email)
-    session.add(user)
-    session.commit()
-    return user
+def _app_code(session, user: User, device_key=None) -> str:
+    return create_app_auth_code(
+        session,
+        user_id=user.id,
+        device_id_hash=device_id_digest(DEVICE_ID),
+        device_public_key=device_key.public_key if device_key else None,
+    )
+
+
+def _exchange(client: TestClient, code: str, **signature):
+    return client.post("/auth/exchange", json={"code": code, "device_id": DEVICE_ID, **signature})
+
+
+def _refresh(client: TestClient, refresh_token: str):
+    return client.post(
+        "/auth/refresh", json={"refresh_token": refresh_token, "device_id": DEVICE_ID}
+    )
+
+
+def _health_url(client: TestClient) -> str:
+    response = client.get(
+        "/connections/google-health/start-url", params={"device_id": DEVICE_ID}
+    )
+    assert response.status_code == 200
+    return response.json()["authorization_url"]
+
+
+def _health_connection(user: User, name: str) -> HealthConnection:
+    return HealthConnection(
+        user_id=user.id,
+        external_user_id=f"health-{name}",
+        external_legacy_user_id=f"legacy-{name}",
+        status=ConnectionStatus.connected,
+        granted_scopes=[],
+    )
+
+
+@pytest.fixture
+def user(make_user) -> User:
+    return make_user("person@example.com")
+
+
+@pytest.fixture
+def google_user(make_identity_user) -> User:
+    return make_identity_user("google", "google-sub", email="person@example.com")
+
+
+@pytest.fixture
+def client(google_user, signed_in) -> TestClient:
+    return signed_in(google_user, device_id=DEVICE_ID)
+
+
+@pytest.fixture
+def google_callback(monkeypatch):
+    def _callback(state: str, queued: list | None = None, **google) -> str:
+        monkeypatch.setattr(
+            "app.services.oauth.GoogleHealthClient",
+            lambda settings=None: FakeGoogleClient(**google),
+        )
+        monkeypatch.setattr(
+            "app.api.routes.auth.enqueue_initial_backfill",
+            lambda connection_id: queued.append(connection_id) or True
+            if queued is not None
+            else False,
+        )
+        response = TestClient(app).get(
+            "/auth/google/callback",
+            params={"code": "auth-code", "state": state},
+            follow_redirects=False,
+        )
+        return response.headers["location"]
+
+    return _callback
 
 
 def test_start_url_requires_device_and_persists_bound_state(session, device_key) -> None:
-    client = TestClient(app)
-
-    response = client.get(
+    response = TestClient(app).get(
         "/auth/google/start-url",
         params={"device_id": DEVICE_ID, "device_public_key": device_key.public_key},
     )
@@ -61,36 +127,24 @@ def test_normal_start_allows_unbound_simulator_session(session) -> None:
     assert state.device_public_key is None
 
 
-def test_exchange_refresh_me_and_logout_flow(session) -> None:
-    user = _user(session)
-    session.add(
-        HealthConnection(
-            user_id=user.id,
-            external_user_id="health-id",
-            external_legacy_user_id="legacy-id",
-            status=ConnectionStatus.connected,
-            granted_scopes=[],
-        )
-    )
+def test_exchange_refresh_me_and_logout_flow(session, user) -> None:
+    session.add(_health_connection(user, "id"))
     session.commit()
-    code = create_app_auth_code(
-        session,
-        user_id=user.id,
-        device_id_hash=device_id_digest(DEVICE_ID),
-    )
+    code = _app_code(session, user)
     client = TestClient(app)
 
-    exchange = client.post("/auth/exchange", json={"code": code, "device_id": DEVICE_ID})
+    exchange = _exchange(client, code)
 
     assert exchange.status_code == 200
     token_payload = exchange.json()
     assert token_payload["token_type"] == "bearer"
     assert token_payload["expires_in"] == 900
 
-    replay = client.post("/auth/exchange", json={"code": code, "device_id": DEVICE_ID})
+    replay = _exchange(client, code)
     assert replay.status_code == 401
 
-    me = client.get("/auth/me", headers={"Authorization": f"Bearer {token_payload['access_token']}"})
+    client.headers["Authorization"] = f"Bearer {token_payload['access_token']}"
+    me = client.get("/auth/me")
     assert me.status_code == 200
     assert me.json()["user"]["id"] == user.id
     assert me.json()["user"]["first_name"] is None
@@ -98,27 +152,18 @@ def test_exchange_refresh_me_and_logout_flow(session) -> None:
     assert me.json()["health_connection"]["status"] == "connected"
     assert me.json()["health_connection"]["provider"] == "google_health"
 
-    updated_me = client.patch(
-        "/auth/me",
-        headers={"Authorization": f"Bearer {token_payload['access_token']}"},
-        json={"first_name": " Aryan ", "last_name": "Test"},
-    )
+    updated_me = client.patch("/auth/me", json={"first_name": " Aryan ", "last_name": "Test"})
     assert updated_me.status_code == 200
     assert updated_me.json()["user"]["first_name"] == "Aryan"
     assert updated_me.json()["user"]["last_name"] == "Test"
 
-    refresh = client.post(
-        "/auth/refresh",
-        json={"refresh_token": token_payload["refresh_token"], "device_id": DEVICE_ID},
-    )
+    del client.headers["Authorization"]
+    refresh = _refresh(client, token_payload["refresh_token"])
     assert refresh.status_code == 200
     rotated = refresh.json()
     assert rotated["refresh_token"] != token_payload["refresh_token"]
 
-    reused = client.post(
-        "/auth/refresh",
-        json={"refresh_token": token_payload["refresh_token"], "device_id": DEVICE_ID},
-    )
+    reused = _refresh(client, token_payload["refresh_token"])
     assert reused.status_code == 401
     app_session = session.scalar(select(AppSession).where(AppSession.user_id == user.id))
     assert app_session.revoked_at is not None
@@ -136,34 +181,19 @@ def test_exchange_refresh_me_and_logout_flow(session) -> None:
 
 
 def test_key_bound_exchange_requires_valid_signature_before_consuming_code(
-    session,
-    device_key,
+    session, user, device_key
 ) -> None:
-    user = _user(session)
-    code = create_app_auth_code(
-        session,
-        user_id=user.id,
-        device_id_hash=device_id_digest(DEVICE_ID),
-        device_public_key=device_key.public_key,
-    )
+    code = _app_code(session, user, device_key)
     client = TestClient(app)
 
-    invalid = client.post(
-        "/auth/exchange",
-        json={"code": code, "device_id": DEVICE_ID, "signature": device_key.sign(b"wrong")},
-    )
+    invalid = _exchange(client, code, signature=device_key.sign(b"wrong"))
 
     assert invalid.status_code == 401
     stored_code = session.scalar(select(AppAuthCode).where(AppAuthCode.user_id == user.id))
     assert stored_code.consumed_at is None
 
-    valid = client.post(
-        "/auth/exchange",
-        json={
-            "code": code,
-            "device_id": DEVICE_ID,
-            "signature": device_key.sign(auth_code_transcript(code, DEVICE_ID)),
-        },
+    valid = _exchange(
+        client, code, signature=device_key.sign(auth_code_transcript(code, DEVICE_ID))
     )
 
     assert valid.status_code == 200
@@ -171,52 +201,28 @@ def test_key_bound_exchange_requires_valid_signature_before_consuming_code(
     assert app_session.device_public_key == device_key.public_key
 
 
-def test_device_challenge_requires_enrollment_and_is_one_use(session, auth_headers, device_key) -> None:
-    user = _user(session)
-    client = TestClient(app)
-    legacy = client.post(
-        "/auth/device/challenge",
-        headers=auth_headers(user),
-        json={"purpose": "export"},
-    )
+def test_device_challenge_requires_enrollment_and_is_one_use(
+    session, user, signed_in, device_key
+) -> None:
+    legacy = signed_in(user).post("/auth/device/challenge", json={"purpose": "export"})
     assert legacy.status_code == 409
     assert legacy.json()["detail"]["code"] == "device_key_enrollment_required"
 
-    code = create_app_auth_code(
-        session,
-        user_id=user.id,
-        device_id_hash=device_id_digest(DEVICE_ID),
-        device_public_key=device_key.public_key,
-    )
-    tokens = client.post(
-        "/auth/exchange",
-        json={
-            "code": code,
-            "device_id": DEVICE_ID,
-            "signature": device_key.sign(auth_code_transcript(code, DEVICE_ID)),
-        },
+    client = TestClient(app)
+    code = _app_code(session, user, device_key)
+    tokens = _exchange(
+        client, code, signature=device_key.sign(auth_code_transcript(code, DEVICE_ID))
     ).json()
-    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
-    challenge_response = client.post(
-        "/auth/device/challenge",
-        headers=headers,
-        json={"purpose": "export"},
-    )
+    client.headers["Authorization"] = f"Bearer {tokens['access_token']}"
+    challenge_response = client.post("/auth/device/challenge", json={"purpose": "export"})
     assert challenge_response.status_code == 200
     challenge = challenge_response.json()["challenge"]
     session_id = challenge_response.json()["session_id"]
     signature = device_key.sign(sensitive_action_transcript("export", session_id, challenge))
 
-    authorized = client.post(
-        "/auth/device/authorize",
-        headers=headers,
-        json={"purpose": "export", "challenge": challenge, "signature": signature},
-    )
-    replay = client.post(
-        "/auth/device/authorize",
-        headers=headers,
-        json={"purpose": "export", "challenge": challenge, "signature": signature},
-    )
+    authorization = {"purpose": "export", "challenge": challenge, "signature": signature}
+    authorized = client.post("/auth/device/authorize", json=authorization)
+    replay = client.post("/auth/device/authorize", json=authorization)
 
     assert authorized.status_code == 200
     assert authorized.json()["sensitive_action_grant"] == challenge
@@ -224,37 +230,18 @@ def test_device_challenge_requires_enrollment_and_is_one_use(session, auth_heade
 
 
 def test_protected_routes_require_bearer_token() -> None:
-    client = TestClient(app)
-
-    response = client.get("/dashboard/today")
+    response = TestClient(app).get("/dashboard/today")
 
     assert response.status_code == 401
 
 
-def test_connections_are_scoped_to_current_user(session, auth_headers) -> None:
-    user = _user(session, "one@example.com")
-    other = _user(session, "two@example.com")
-    session.add_all(
-        [
-            HealthConnection(
-                user_id=user.id,
-                external_user_id="health-one",
-                external_legacy_user_id="legacy-one",
-                status=ConnectionStatus.connected,
-                granted_scopes=[],
-            ),
-            HealthConnection(
-                user_id=other.id,
-                external_user_id="health-two",
-                external_legacy_user_id="legacy-two",
-                status=ConnectionStatus.connected,
-                granted_scopes=[],
-            ),
-        ]
-    )
+def test_connections_are_scoped_to_current_user(session, make_user, signed_in) -> None:
+    user = make_user("one@example.com")
+    other = make_user("two@example.com")
+    session.add_all([_health_connection(user, "one"), _health_connection(other, "two")])
     session.commit()
 
-    response = TestClient(app).get("/connections/google-health", headers=auth_headers(user))
+    response = signed_in(user).get("/connections/google-health")
 
     assert response.status_code == 200
     payload = response.json()
@@ -263,31 +250,7 @@ def test_connections_are_scoped_to_current_user(session, auth_headers) -> None:
     assert "user_id" not in payload[0]
 
 
-def _signed_in_client(session) -> tuple[TestClient, User]:
-    user = _user(session)
-    session.add(SignInIdentity(user_id=user.id, provider="google", subject="google-sub"))
-    session.commit()
-    code = create_app_auth_code(session, user_id=user.id, device_id_hash=device_id_digest(DEVICE_ID))
-    client = TestClient(app)
-    tokens = client.post("/auth/exchange", json={"code": code, "device_id": DEVICE_ID}).json()
-    client.headers["Authorization"] = f"Bearer {tokens['access_token']}"
-    return client, user
-
-
-def _callback(monkeypatch, state: str, google_client: FakeGoogleClient, queued: list | None = None):
-    monkeypatch.setattr("app.services.oauth.GoogleHealthClient", lambda settings=None: google_client)
-    monkeypatch.setattr(
-        "app.api.routes.auth.enqueue_initial_backfill",
-        lambda connection_id: queued.append(connection_id) or True if queued is not None else False,
-    )
-    return TestClient(app).get(
-        "/auth/google/callback", params={"code": "auth-code", "state": state}, follow_redirects=False
-    )
-
-
-def test_me_reports_no_health_connection_after_sign_in_only(session) -> None:
-    client, _ = _signed_in_client(session)
-
+def test_me_reports_no_health_connection_after_sign_in_only(client) -> None:
     health = client.get("/auth/me").json()["health_connection"]
 
     assert health == {
@@ -299,75 +262,69 @@ def test_me_reports_no_health_connection_after_sign_in_only(session) -> None:
     }
 
 
-def test_sign_in_callback_issues_an_app_code(session, monkeypatch) -> None:
+def test_sign_in_callback_issues_an_app_code(session, google_callback) -> None:
     state = state_from(create_authorization_url(session, device_id=DEVICE_ID))
 
-    response = _callback(monkeypatch, state, FakeGoogleClient())
+    location = google_callback(state)
 
-    location = response.headers["location"]
     assert location.startswith("healthapp://auth/callback?status=signed_in&code=")
     assert session.scalar(select(AppAuthCode)) is not None
     assert session.scalar(select(HealthConnection)) is None
 
 
-def test_connect_start_url_requires_sign_in(session) -> None:
+def test_connect_start_url_requires_sign_in() -> None:
     response = TestClient(app).get("/connections/google-health/start-url", params={"device_id": DEVICE_ID})
 
     assert response.status_code == 401
 
 
-def test_connect_start_url_binds_state_to_the_signed_in_user(session) -> None:
-    client, user = _signed_in_client(session)
-
-    response = client.get("/connections/google-health/start-url", params={"device_id": DEVICE_ID})
-
-    assert response.status_code == 200
-    assert "googlehealth" in response.json()["authorization_url"]
+def test_connect_start_url_binds_state_to_the_signed_in_user(session, google_user, client) -> None:
+    assert "googlehealth" in _health_url(client)
     state = session.scalar(select(OAuthState).where(OAuthState.purpose == CONNECT_HEALTH))
-    assert state.user_id == user.id
+    assert state.user_id == google_user.id
 
 
-def test_connect_callback_creates_connection_and_queues_backfill(session, monkeypatch) -> None:
-    client, user = _signed_in_client(session)
-    url = client.get("/connections/google-health/start-url", params={"device_id": DEVICE_ID}).json()
+def test_connect_callback_creates_connection_and_queues_backfill(
+    session, google_user, client, google_callback
+) -> None:
     queued: list[str] = []
 
-    response = _callback(monkeypatch, state_from(url["authorization_url"]), FakeGoogleClient(), queued)
+    location = google_callback(state_from(_health_url(client)), queued)
 
     connection = session.scalar(select(HealthConnection))
-    assert response.headers["location"] == "healthapp://auth/callback?status=health_connected_queued"
-    assert "code=" not in response.headers["location"]
-    assert connection.user_id == user.id
+    assert location == "healthapp://auth/callback?status=health_connected_queued"
+    assert "code=" not in location
+    assert connection.user_id == google_user.id
     assert queued == [connection.id]
     assert client.get("/auth/me").json()["health_connection"]["status"] == "connected"
 
 
-def test_connect_callback_reports_health_account_in_use(session, monkeypatch) -> None:
-    owner = _user(session, "owner@example.com")
+def test_connect_callback_reports_health_account_in_use(
+    session, make_user, client, google_callback
+) -> None:
+    owner = make_user("owner@example.com")
     session.add(
         HealthConnection(user_id=owner.id, external_user_id="google-health-id", status=ConnectionStatus.connected)
     )
     session.commit()
-    client, _ = _signed_in_client(session)
-    url = client.get("/connections/google-health/start-url", params={"device_id": DEVICE_ID}).json()
 
-    response = _callback(monkeypatch, state_from(url["authorization_url"]), FakeGoogleClient())
+    location = google_callback(state_from(_health_url(client)))
 
-    assert response.headers["location"] == "healthapp://auth/callback?status=error&reason=health_account_in_use"
+    assert location == "healthapp://auth/callback?status=error&reason=health_account_in_use"
 
 
-def test_google_sign_in_callback_reports_google_account_in_use(session, monkeypatch) -> None:
-    owner = _user(session, "owner@example.com")
+def test_google_sign_in_callback_reports_google_account_in_use(
+    session, make_user, google_callback
+) -> None:
+    owner = make_user("owner@example.com")
     session.add(HealthConnection(user_id=owner.id, account_subject="google-sub", status=ConnectionStatus.connected))
     session.commit()
     state = state_from(create_authorization_url(session, device_id=DEVICE_ID))
 
-    response = _callback(monkeypatch, state, FakeGoogleClient(subject="google-sub"))
+    location = google_callback(state, subject="google-sub")
 
-    assert response.headers["location"] == "healthapp://auth/callback?status=error&reason=google_account_in_use"
+    assert location == "healthapp://auth/callback?status=error&reason=google_account_in_use"
 
 
-def test_me_reports_the_sign_in_provider(session) -> None:
-    client, _ = _signed_in_client(session)
-
+def test_me_reports_the_sign_in_provider(client) -> None:
     assert client.get("/auth/me").json()["user"]["sign_in_provider"] == "google"

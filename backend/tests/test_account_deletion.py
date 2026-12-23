@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 
-from app.core.security import encrypt_secret, generate_app_token, token_digest, utcnow
+from app.core.security import encrypt_secret, utcnow
 from app.db.session import Base
 from app.main import app
 from app.models import (
@@ -48,26 +48,56 @@ from app.services.sync import sync_google_health_range
 DEVICE_ID = f"deletion-test-device-{uuid4()}"
 
 
-def verified_grant(
-    session,
-    user: User,
-    purpose: str,
-    session_id: str | None = None,
-) -> str:
-    token = generate_app_token()
-    session.add(
-        SensitiveActionGrant(
-            user_id=user.id,
-            device_id_hash=device_id_digest(DEVICE_ID),
-            session_id=session_id,
-            purpose=purpose,
-            token_hash=token_digest(token),
-            expires_at=utcnow() + timedelta(minutes=5),
-            verified_at=utcnow(),
-        )
+def health_connection(user: User, **fields) -> HealthConnection:
+    values = {
+        "status": ConnectionStatus.connected,
+        "encrypted_refresh_token": encrypt_secret("provider-token"),
+    }
+    return HealthConnection(user_id=user.id, **(values | fields))
+
+
+@pytest.fixture
+def due_user(make_user) -> User:
+    now = utcnow()
+    return make_user(deletion_requested_at=now - DELETION_GRACE_PERIOD, deletion_scheduled_for=now)
+
+
+def request_deletion(client: TestClient, grant: str, *, confirmation="DELETE", device_id=DEVICE_ID):
+    return client.post(
+        "/account/deletion",
+        json={
+            "confirmation": confirmation,
+            "sensitive_action_grant": grant,
+            "device_id": device_id,
+        },
     )
-    session.commit()
-    return token
+
+
+def request_recovery(client: TestClient, grant: str, device_key):
+    return client.post(
+        "/account/deletion/recover",
+        json={
+            "sensitive_action_grant": grant,
+            "device_id": DEVICE_ID,
+            "signature": device_key.sign(recovery_transcript(grant, DEVICE_ID)),
+        },
+    )
+
+
+def recovery_grant(session, user: User, device_key) -> str:
+    return create_sensitive_action_challenge(
+        session,
+        user_id=user.id,
+        device_id_hash=device_id_digest(DEVICE_ID),
+        purpose="recover_deletion",
+        device_public_key=device_key.public_key,
+    )
+
+
+def app_code(session, user: User) -> str:
+    return create_app_auth_code(
+        session, user_id=user.id, device_id_hash=device_id_digest(DEVICE_ID)
+    )
 
 
 def test_every_user_foreign_key_cascades_on_permanent_erasure() -> None:
@@ -82,16 +112,10 @@ def test_every_user_foreign_key_cascades_on_permanent_erasure() -> None:
     assert all(foreign_key.ondelete == "CASCADE" for foreign_key in user_foreign_keys)
 
 
-def test_schedule_revokes_access_and_can_recover_during_grace_period(session) -> None:
+def test_schedule_revokes_access_and_can_recover_during_grace_period(session, make_user) -> None:
     now = utcnow()
-    user = User()
-    session.add(user)
-    session.flush()
-    account = HealthConnection(
-        user_id=user.id,
-        status=ConnectionStatus.connected,
-        encrypted_refresh_token=encrypt_secret("provider-token"),
-    )
+    user = make_user()
+    account = health_connection(user)
     app_session = AppSession(
         user_id=user.id,
         device_id_hash="device",
@@ -131,14 +155,11 @@ def test_schedule_revokes_access_and_can_recover_during_grace_period(session) ->
     assert account.status == ConnectionStatus.connected
 
 
-def test_recovery_fails_at_deadline(session) -> None:
+def test_recovery_fails_at_deadline(session, make_user) -> None:
     now = utcnow()
-    user = User(
-        deletion_requested_at=now - DELETION_GRACE_PERIOD,
-        deletion_scheduled_for=now,
+    user = make_user(
+        deletion_requested_at=now - DELETION_GRACE_PERIOD, deletion_scheduled_for=now
     )
-    session.add(user)
-    session.commit()
 
     with pytest.raises(AccountRecoveryError, match="period has ended"):
         recover_account(session, user, now=now)
@@ -146,16 +167,10 @@ def test_recovery_fails_at_deadline(session) -> None:
 
 @pytest.mark.parametrize("session_source", ["sign_in", "recovery"])
 def test_session_creation_rechecks_deletion_after_another_session_schedules_it(
-    session, session_source
+    session, make_user, session_source
 ) -> None:
-    user = User()
-    session.add(user)
-    session.commit()
-    code = create_app_auth_code(
-        session,
-        user_id=user.id,
-        device_id_hash=device_id_digest(DEVICE_ID),
-    )
+    user = make_user()
+    code = app_code(session, user)
 
     with Session(session.get_bind()) as deletion_session:
         schedule_account_deletion(deletion_session, deletion_session.get(User, user.id))
@@ -172,80 +187,43 @@ def test_session_creation_rechecks_deletion_after_another_session_schedules_it(
 
 
 def test_deletion_routes_revoke_old_access_and_issue_only_a_fresh_recovery_session(
-    session,
-    device_key,
+    session, make_user, verified_grant, device_key
 ) -> None:
-    user = User(email="delete@example.com")
-    session.add(user)
-    session.flush()
-    account = HealthConnection(
-        user_id=user.id,
-        status=ConnectionStatus.connected,
-        encrypted_refresh_token=encrypt_secret("provider-token"),
-    )
+    user = make_user("delete@example.com")
+    account = health_connection(user)
     session.add(account)
     session.commit()
-    app_code = create_app_auth_code(
-        session,
-        user_id=user.id,
-        device_id_hash=device_id_digest(DEVICE_ID),
-    )
-    old_tokens = exchange_auth_code(session, code=app_code, device_id=DEVICE_ID)
-    old_headers = {"Authorization": f"Bearer {old_tokens.access_token}"}
-    old_session = session.get(AppSession, old_tokens.session_id)
-    delete_grant = verified_grant(session, user, "delete_account", old_session.id)
+    old_tokens = exchange_auth_code(session, code=app_code(session, user), device_id=DEVICE_ID)
     client = TestClient(app)
-
-    scheduled = client.post(
-        "/account/deletion",
-        headers=old_headers,
-        json={
-            "confirmation": "DELETE",
-            "sensitive_action_grant": delete_grant,
-            "device_id": DEVICE_ID,
-        },
+    old_client = TestClient(app, headers={"Authorization": f"Bearer {old_tokens.access_token}"})
+    delete_grant = verified_grant(
+        user, "delete_account", device_id=DEVICE_ID, session_id=old_tokens.session_id
     )
+
+    scheduled = request_deletion(old_client, delete_grant)
 
     assert scheduled.status_code == 200
     assert scheduled.json()["status"] == "pending"
     assert scheduled.json()["scheduled_for"] is not None
-    assert client.get("/auth/me", headers=old_headers).status_code == 401
+    assert old_client.get("/auth/me").status_code == 401
     assert client.post(
         "/auth/refresh",
         json={"refresh_token": old_tokens.refresh_token, "device_id": DEVICE_ID},
     ).status_code == 401
 
-    normal_code = create_app_auth_code(
-        session,
-        user_id=user.id,
-        device_id_hash=device_id_digest(DEVICE_ID),
-    )
+    normal_code = app_code(session, user)
     assert client.post(
         "/auth/exchange",
         json={"code": normal_code, "device_id": DEVICE_ID},
     ).status_code == 401
 
-    recover_grant = create_sensitive_action_challenge(
-        session,
-        user_id=user.id,
-        device_id_hash=device_id_digest(DEVICE_ID),
-        purpose="recover_deletion",
-        device_public_key=device_key.public_key,
-    )
-    recovered = client.post(
-        "/account/deletion/recover",
-        json={
-            "sensitive_action_grant": recover_grant,
-            "device_id": DEVICE_ID,
-            "signature": device_key.sign(recovery_transcript(recover_grant, DEVICE_ID)),
-        },
-    )
+    recovered = request_recovery(client, recovery_grant(session, user, device_key), device_key)
 
     assert recovered.status_code == 200
     assert recovered.json()["status"] == "recovered"
     fresh_headers = {"Authorization": f"Bearer {recovered.json()['access_token']}"}
     assert client.get("/auth/me", headers=fresh_headers).status_code == 200
-    assert client.get("/auth/me", headers=old_headers).status_code == 401
+    assert old_client.get("/auth/me").status_code == 401
     fresh_session = session.scalar(
         select(AppSession).where(AppSession.id == recovered.json().get("session_id"))
     )
@@ -258,85 +236,49 @@ def test_deletion_routes_revoke_old_access_and_issue_only_a_fresh_recovery_sessi
     assert account.status == ConnectionStatus.connected
 
 
-def test_schedule_requires_exact_confirmation_and_matching_grant_device(session, auth_headers) -> None:
-    user = User()
-    session.add(user)
-    session.commit()
-    headers = auth_headers(user, device_id=DEVICE_ID)
-    client = TestClient(app)
+def test_schedule_requires_exact_confirmation_and_matching_grant_device(
+    session, make_user, signed_in, verified_grant
+) -> None:
+    user = make_user()
+    client = signed_in(user, device_id=DEVICE_ID)
 
-    invalid_confirmation = client.post(
-        "/account/deletion",
-        headers=headers,
-        json={
-            "confirmation": "delete",
-            "sensitive_action_grant": "unused",
-            "device_id": DEVICE_ID,
-        },
-    )
+    invalid_confirmation = request_deletion(client, "unused", confirmation="delete")
     assert invalid_confirmation.status_code == 422
 
     app_session = session.scalar(select(AppSession).where(AppSession.user_id == user.id))
-    export_grant = verified_grant(session, user, "export", app_session.id)
-    wrong_purpose = client.post(
-        "/account/deletion",
-        headers=headers,
-        json={
-            "confirmation": "DELETE",
-            "sensitive_action_grant": export_grant,
-            "device_id": DEVICE_ID,
-        },
+    export_grant = verified_grant(
+        user, "export", device_id=DEVICE_ID, session_id=app_session.id
     )
+    wrong_purpose = request_deletion(client, export_grant)
     assert wrong_purpose.status_code == 403
 
-    delete_grant = verified_grant(session, user, "delete_account", app_session.id)
-    wrong_device = client.post(
-        "/account/deletion",
-        headers=headers,
-        json={
-            "confirmation": "DELETE",
-            "sensitive_action_grant": delete_grant,
-            "device_id": "different-device-0000000",
-        },
+    delete_grant = verified_grant(
+        user, "delete_account", device_id=DEVICE_ID, session_id=app_session.id
     )
+    wrong_device = request_deletion(client, delete_grant, device_id="different-device-0000000")
     assert wrong_device.status_code == 403
 
 
-def test_expired_recovery_grant_is_rejected_without_authentication(session, device_key) -> None:
+def test_expired_recovery_grant_is_rejected_without_authentication(
+    session, make_user, device_key
+) -> None:
     now = utcnow()
-    user = User(deletion_requested_at=now, deletion_scheduled_for=now + DELETION_GRACE_PERIOD)
-    session.add(user)
-    session.commit()
-    token = create_sensitive_action_challenge(
-        session,
-        user_id=user.id,
-        device_id_hash=device_id_digest(DEVICE_ID),
-        purpose="recover_deletion",
-        device_public_key=device_key.public_key,
-    )
+    user = make_user(deletion_requested_at=now, deletion_scheduled_for=now + DELETION_GRACE_PERIOD)
+    token = recovery_grant(session, user, device_key)
     grant = session.scalar(select(SensitiveActionGrant).where(SensitiveActionGrant.user_id == user.id))
     grant.expires_at = now - timedelta(seconds=1)
     session.add(grant)
     session.commit()
 
-    response = TestClient(app).post(
-        "/account/deletion/recover",
-        json={
-            "sensitive_action_grant": token,
-            "device_id": DEVICE_ID,
-            "signature": device_key.sign(recovery_transcript(token, DEVICE_ID)),
-        },
-    )
+    response = request_recovery(TestClient(app), token, device_key)
 
     assert response.status_code == 403
 
 
 @pytest.mark.asyncio
-async def test_purge_waits_until_the_exact_deadline(session) -> None:
+async def test_purge_waits_until_the_exact_deadline(session, make_user) -> None:
     now = utcnow()
-    user = User(deletion_requested_at=now, deletion_scheduled_for=now + timedelta(microseconds=1))
-    session.add(user)
-    session.commit()
+    user = make_user(deletion_requested_at=now, deletion_scheduled_for=now + timedelta(microseconds=1))
 
     result = await purge_due_accounts(session, now=now, google_client=StubGoogleClient())
 
@@ -345,16 +287,10 @@ async def test_purge_waits_until_the_exact_deadline(session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_in_flight_sync_cannot_reconnect_a_pending_account(session) -> None:
+async def test_in_flight_sync_cannot_reconnect_a_pending_account(session, make_user) -> None:
     now = utcnow()
-    user = User()
-    session.add(user)
-    session.flush()
-    account = HealthConnection(
-        user_id=user.id,
-        status=ConnectionStatus.connected,
-        encrypted_refresh_token=encrypt_secret("provider-token"),
-    )
+    user = make_user()
+    account = health_connection(user)
     session.add(account)
     session.commit()
     client = DeletingDuringRefreshClient(session, user)
@@ -388,11 +324,7 @@ async def test_due_purge_revokes_provider_and_cascades_current_user_data() -> No
     user = User(deletion_requested_at=now - DELETION_GRACE_PERIOD, deletion_scheduled_for=now)
     session.add(user)
     session.flush()
-    account = HealthConnection(
-        user_id=user.id,
-        status=ConnectionStatus.disconnected,
-        encrypted_refresh_token=encrypt_secret("provider-token"),
-    )
+    account = health_connection(user, status=ConnectionStatus.disconnected)
     session.add_all([account, UserProfile(user_id=user.id)])
     session.flush()
     raw = RawHealthRecord(
@@ -437,30 +369,21 @@ async def test_due_purge_revokes_provider_and_cascades_current_user_data() -> No
 
 
 @pytest.mark.asyncio
-async def test_provider_failure_does_not_delay_local_erasure(session) -> None:
-    now = utcnow()
-    user = User(deletion_requested_at=now - DELETION_GRACE_PERIOD, deletion_scheduled_for=now)
-    session.add(user)
-    session.flush()
-    session.add(HealthConnection(
-        user_id=user.id,
-        status=ConnectionStatus.disconnected,
-        encrypted_refresh_token=encrypt_secret("provider-token"),
-    ))
+async def test_provider_failure_does_not_delay_local_erasure(session, due_user) -> None:
+    session.add(health_connection(due_user, status=ConnectionStatus.disconnected))
     session.commit()
 
-    result = await purge_due_accounts(session, now=now, google_client=FailingGoogleClient())
+    result = await purge_due_accounts(
+        session, now=due_user.deletion_scheduled_for, google_client=FailingGoogleClient()
+    )
 
     assert result == {"purged": 1, "failed": 0, "revocation_failed": 1}
-    assert session.get(User, user.id) is None
+    assert session.get(User, due_user.id) is None
 
 
-
-def test_recovery_restores_the_apple_health_connection_it_paused(session) -> None:
+def test_recovery_restores_the_apple_health_connection_it_paused(session, make_user) -> None:
     now = utcnow()
-    user = User()
-    session.add(user)
-    session.flush()
+    user = make_user()
     earlier = HealthConnection(
         user_id=user.id,
         provider="google_health",
@@ -492,25 +415,21 @@ def test_recovery_restores_the_apple_health_connection_it_paused(session) -> Non
 
 
 @pytest.mark.asyncio
-async def test_purge_revokes_every_sign_in_provider_token(session) -> None:
-    now = utcnow()
-    user = User(deletion_requested_at=now - DELETION_GRACE_PERIOD, deletion_scheduled_for=now)
-    session.add(user)
-    session.flush()
+async def test_purge_revokes_every_sign_in_provider_token(session, due_user) -> None:
     session.add_all([
-        HealthConnection(
-            user_id=user.id,
+        health_connection(
+            due_user,
             status=ConnectionStatus.disconnected,
             encrypted_refresh_token=encrypt_secret("health-token"),
         ),
         SignInIdentity(
-            user_id=user.id,
+            user_id=due_user.id,
             provider="google",
             subject="google-subject",
             encrypted_refresh_token=encrypt_secret("google-sign-in-token"),
         ),
         SignInIdentity(
-            user_id=user.id,
+            user_id=due_user.id,
             provider="apple",
             subject="apple-subject",
             encrypted_refresh_token=encrypt_secret("apple-sign-in-token"),
@@ -520,11 +439,14 @@ async def test_purge_revokes_every_sign_in_provider_token(session) -> None:
     google = StubGoogleClient()
     apple = StubGoogleClient()
 
-    result = await purge_due_accounts(session, now=now, google_client=google, apple_client=apple)
+    result = await purge_due_accounts(
+        session, now=due_user.deletion_scheduled_for, google_client=google, apple_client=apple
+    )
 
     assert result == {"purged": 1, "failed": 0, "revocation_failed": 0}
     assert sorted(google.revoked) == ["google-sign-in-token", "health-token"]
     assert apple.revoked == ["apple-sign-in-token"]
+
 
 class StubGoogleClient:
     def __init__(self) -> None:

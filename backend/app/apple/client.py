@@ -113,28 +113,21 @@ class AppleClient:
         )
 
     async def exchange_code(self, authorization_code: str) -> dict[str, Any]:
-        return await self.request(
-            "POST",
-            APPLE_TOKEN_URL,
-            data={
-                "client_id": self.settings.apple_client_id,
-                "client_secret": self.client_secret(),
-                "code": authorization_code,
-                "grant_type": "authorization_code",
-            },
+        return await self.request_as_client(
+            APPLE_TOKEN_URL, code=authorization_code, grant_type="authorization_code"
         )
 
     async def revoke_token(self, refresh_token: str) -> None:
-        await self.request(
-            "POST",
-            APPLE_REVOKE_URL,
-            data={
-                "client_id": self.settings.apple_client_id,
-                "client_secret": self.client_secret(),
-                "token": refresh_token,
-                "token_type_hint": "refresh_token",
-            },
+        await self.request_as_client(
+            APPLE_REVOKE_URL, token=refresh_token, token_type_hint="refresh_token"
         )
+
+    async def request_as_client(self, url: str, **fields: str) -> dict[str, Any]:
+        credentials = {
+            "client_id": self.settings.apple_client_id,
+            "client_secret": self.client_secret(),
+        }
+        return await self.request("POST", url, data={**credentials, **fields})
 
     async def request(self, method: str, url: str, data: dict[str, str] | None = None) -> dict[str, Any]:
         try:

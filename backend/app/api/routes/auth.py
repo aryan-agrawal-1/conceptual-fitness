@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession, bearer_token_from_request
+from app.api.routes.session_auth import authenticated_session
+from app.api.routes.text_fields import blank_as_none, required_text
 from app.apple.client import AppleAuthError
 from app.core.config import get_settings, missing_or_placeholder_keys
 from app.core.security import decrypt_secret, utcnow
@@ -25,7 +27,6 @@ from app.services.health_dates import get_or_create_profile
 from app.services.app_auth import (
     AppAuthError,
     TokenPair,
-    authenticate_access_token_with_session,
     create_app_auth_code,
     exchange_auth_code,
     refresh_tokens,
@@ -40,6 +41,7 @@ from app.services.oauth import (
     HealthAccountInUseError,
     OAuthConfigurationError,
     OAuthStateError,
+    SignInCompletion,
     complete_google_oauth,
     create_authorization_url,
     latest_health_connection,
@@ -233,15 +235,12 @@ def start_google_oauth(
     device_public_key: str | None = Query(default=None, max_length=128),
 ) -> RedirectResponse:
     enforce_rate_limit(request, AUTH_START_LIMIT, client_ip(request), device_id)
-    try:
-        url = create_authorization_url(
-            session,
-            device_id=device_id,
-            redirect_after=redirect_after,
-            device_public_key=device_public_key,
-        )
-    except (OAuthConfigurationError, DeviceKeyError) as exc:
-        raise HTTPException(status_code=500, detail="OAuth configuration is incomplete") from exc
+    url = _authorization_url(
+        session,
+        device_id=device_id,
+        redirect_after=redirect_after,
+        device_public_key=device_public_key,
+    )
     return RedirectResponse(url)
 
 
@@ -254,17 +253,13 @@ def start_google_oauth_url(
     device_public_key: str | None = Query(default=None, max_length=128),
 ) -> dict[str, str]:
     enforce_rate_limit(request, AUTH_START_LIMIT, client_ip(request), device_id)
-    try:
-        return {
-            "authorization_url": create_authorization_url(
-                session,
-                device_id=device_id,
-                redirect_after=redirect_after,
-                device_public_key=device_public_key,
-            )
-        }
-    except (OAuthConfigurationError, DeviceKeyError) as exc:
-        raise HTTPException(status_code=500, detail="OAuth configuration is incomplete") from exc
+    url = _authorization_url(
+        session,
+        device_id=device_id,
+        redirect_after=redirect_after,
+        device_public_key=device_public_key,
+    )
+    return {"authorization_url": url}
 
 
 @router.get("/google/sensitive-start-url")
@@ -277,19 +272,15 @@ def start_sensitive_google_oauth_url(
 ) -> dict[str, str]:
     enforce_rate_limit(request, AUTH_START_LIMIT, client_ip(request), device_id)
     user_id, source_session_id = enrolling_session(request, session, purpose)
-    try:
-        return {
-            "authorization_url": create_authorization_url(
-                session,
-                device_id=device_id,
-                user_id=user_id,
-                purpose=purpose,
-                device_public_key=device_public_key,
-                source_session_id=source_session_id,
-            )
-        }
-    except (OAuthConfigurationError, DeviceKeyError) as exc:
-        raise HTTPException(status_code=500, detail="OAuth configuration is incomplete") from exc
+    url = _authorization_url(
+        session,
+        device_id=device_id,
+        user_id=user_id,
+        purpose=purpose,
+        device_public_key=device_public_key,
+        source_session_id=source_session_id,
+    )
+    return {"authorization_url": url}
 
 
 @router.get("/google/callback")
@@ -308,28 +299,9 @@ async def google_oauth_callback(
         if completion.purpose == CONNECT_HEALTH:
             queued = enqueue_initial_backfill(completion.connection_id)
             return _deep_link_redirect(status="health_connected_queued" if queued else "health_connected")
-        if completion.purpose == "recover_deletion":
-            if not completion.device_public_key:
-                raise OAuthStateError("OAuth state is missing device key binding")
-            grant = create_sensitive_action_challenge(
-                session,
-                user_id=completion.user_id,
-                device_id_hash=completion.device_id_hash,
-                purpose=completion.purpose,
-                device_public_key=completion.device_public_key,
-            )
-            return _deep_link_redirect(
-                status="authorized",
-                grant=grant,
-                purpose=completion.purpose,
-            )
-        app_code = create_app_auth_code(
-            session,
-            user_id=completion.user_id,
-            device_id_hash=completion.device_id_hash,
-            device_public_key=completion.device_public_key,
-            source_session_id=completion.source_session_id,
-        )
+        if completion.purpose == "recover_deletion" and not completion.device_public_key:
+            raise OAuthStateError("OAuth state is missing device key binding")
+        outcome = _sign_in_outcome(session, completion)
     except HealthAccountInUseError:
         logger.warning("Google OAuth failed reason=health_account_in_use")
         return _deep_link_redirect(status="error", reason="health_account_in_use")
@@ -341,7 +313,7 @@ async def google_oauth_callback(
         logger.warning("Google OAuth failed reason=%s", reason)
         return _deep_link_redirect(status="error", reason="oauth_failed")
 
-    return _deep_link_redirect(status="signed_in", code=app_code)
+    return _deep_link_redirect(**outcome)
 
 
 @router.get("/apple/start", response_model=AppleNonceResponse)
@@ -386,27 +358,12 @@ async def complete_apple(
             first_name=payload.first_name,
             last_name=payload.last_name,
         )
-        if completion.purpose == "recover_deletion":
-            grant = create_sensitive_action_challenge(
-                session,
-                user_id=completion.user_id,
-                device_id_hash=completion.device_id_hash,
-                purpose=completion.purpose,
-                device_public_key=completion.device_public_key,
-            )
-            return AppleCompletionResponse(status="authorized", grant=grant, purpose=completion.purpose)
-        app_code = create_app_auth_code(
-            session,
-            user_id=completion.user_id,
-            device_id_hash=completion.device_id_hash,
-            device_public_key=completion.device_public_key,
-            source_session_id=completion.source_session_id,
-        )
+        outcome = _sign_in_outcome(session, completion)
     except (OAuthConfigurationError, OAuthStateError, AppleAuthError) as exc:
         reason = sensitive_oauth_failure_reason(exc)
         logger.warning("Apple sign-in failed reason=%s", reason)
         raise HTTPException(status_code=403, detail={"code": public_failure_code(reason)}) from exc
-    return AppleCompletionResponse(status="signed_in", code=app_code)
+    return AppleCompletionResponse(**outcome)
 
 
 @router.post("/apple/notifications", status_code=204)
@@ -445,12 +402,7 @@ def device_challenge(
     payload: DeviceChallengeRequest,
     session: DbSession,
 ) -> DeviceChallengeResponse:
-    try:
-        user, app_session = authenticate_access_token_with_session(
-            session, bearer_token_from_request(request)
-        )
-    except AppAuthError as exc:
-        raise HTTPException(status_code=401, detail="Invalid or expired token") from exc
+    user, app_session = authenticated_session(request, session)
     enforce_rate_limit(request, CONNECTION_MUTATION_LIMIT, user.id, app_session.id)
     if not app_session.device_public_key:
         raise HTTPException(
@@ -474,12 +426,7 @@ def authorize_device_challenge(
     payload: DeviceAuthorizeRequest,
     session: DbSession,
 ) -> DeviceAuthorizeResponse:
-    try:
-        user, app_session = authenticate_access_token_with_session(
-            session, bearer_token_from_request(request)
-        )
-    except AppAuthError as exc:
-        raise HTTPException(status_code=401, detail="Invalid or expired token") from exc
+    user, app_session = authenticated_session(request, session)
     enforce_rate_limit(request, CONNECTION_MUTATION_LIMIT, user.id, app_session.id)
     try:
         authorize_sensitive_action_challenge(
@@ -542,8 +489,8 @@ def me(session: DbSession, user: CurrentUser) -> MeResponse:
 
 @router.patch("/me", response_model=MeResponse)
 def update_me(payload: UserUpdate, session: DbSession, user: CurrentUser) -> MeResponse:
-    user.first_name = _clean_string(payload.first_name)
-    user.last_name = _clean_optional_string(payload.last_name)
+    user.first_name = required_text(payload.first_name)
+    user.last_name = blank_as_none(payload.last_name)
     session.add(user)
     session.commit()
     session.refresh(user)
@@ -561,17 +508,13 @@ def start_google_health_connection_url(
     device_id: str = Query(..., min_length=16),
 ) -> dict[str, str]:
     enforce_rate_limit(request, AUTH_START_LIMIT, client_ip(request), device_id)
-    try:
-        return {
-            "authorization_url": create_authorization_url(
-                session,
-                device_id=device_id,
-                purpose=CONNECT_HEALTH,
-                user_id=user.id,
-            )
-        }
-    except OAuthConfigurationError as exc:
-        raise HTTPException(status_code=500, detail="OAuth configuration is incomplete") from exc
+    url = _authorization_url(
+        session,
+        device_id=device_id,
+        purpose=CONNECT_HEALTH,
+        user_id=user.id,
+    )
+    return {"authorization_url": url}
 
 
 @connections_router.get("/google-health")
@@ -611,15 +554,37 @@ async def disconnect_google_health(
     return {"status": "disconnected", "account_id": connection.id}
 
 
+def _authorization_url(session: DbSession, **options: str | None) -> str:
+    try:
+        return create_authorization_url(session, **options)
+    except (OAuthConfigurationError, DeviceKeyError) as exc:
+        raise HTTPException(status_code=500, detail="OAuth configuration is incomplete") from exc
+
+
+def _sign_in_outcome(session: DbSession, completion: SignInCompletion) -> dict[str, str]:
+    if completion.purpose == "recover_deletion":
+        grant = create_sensitive_action_challenge(
+            session,
+            user_id=completion.user_id,
+            device_id_hash=completion.device_id_hash,
+            purpose=completion.purpose,
+            device_public_key=completion.device_public_key,
+        )
+        return {"status": "authorized", "grant": grant, "purpose": completion.purpose}
+    code = create_app_auth_code(
+        session,
+        user_id=completion.user_id,
+        device_id_hash=completion.device_id_hash,
+        device_public_key=completion.device_public_key,
+        source_session_id=completion.source_session_id,
+    )
+    return {"status": "signed_in", "code": code}
+
+
 def enrolling_session(request: Request, session: DbSession, purpose: str) -> tuple[str | None, str | None]:
     if purpose != "enroll_device":
         return None, None
-    try:
-        user, app_session = authenticate_access_token_with_session(
-            session, bearer_token_from_request(request)
-        )
-    except AppAuthError as exc:
-        raise HTTPException(status_code=401, detail="Invalid or expired token") from exc
+    user, app_session = authenticated_session(request, session)
     if app_session.device_public_key is not None:
         raise HTTPException(status_code=409, detail={"code": "device_key_already_enrolled"})
     return user.id, app_session.id
@@ -639,12 +604,7 @@ def _deep_link_redirect(**params: str) -> RedirectResponse:
 
 
 def _token_response(token_pair: TokenPair) -> TokenResponse:
-    return TokenResponse(
-        access_token=token_pair.access_token,
-        refresh_token=token_pair.refresh_token,
-        token_type=token_pair.token_type,
-        expires_in=token_pair.expires_in,
-    )
+    return TokenResponse.model_validate(token_pair, from_attributes=True)
 
 
 def _user_payload(session: DbSession, user: User) -> UserPayload:
@@ -666,25 +626,8 @@ def _me_response(session: DbSession, user: User) -> MeResponse:
     return MeResponse(
         user=_user_payload(session, user),
         health_connection=_health_connection_status(session, user.id),
-        profile=MeProfileStatus(
-            onboarding_completed_at=profile.onboarding_completed_at,
-            weather_enabled=profile.weather_enabled,
-        ),
+        profile=MeProfileStatus.model_validate(profile, from_attributes=True),
     )
-
-
-def _clean_string(value: str) -> str:
-    cleaned = value.strip()
-    if not cleaned:
-        raise HTTPException(status_code=422, detail="String fields cannot be blank")
-    return cleaned
-
-
-def _clean_optional_string(value: str | None) -> str | None:
-    if value is None:
-        return None
-    cleaned = value.strip()
-    return cleaned or None
 
 
 def _health_connection_status(session: DbSession, user_id: str) -> HealthConnectionStatus:

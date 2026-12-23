@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.apple.client import AppleClient
-from app.core.security import decrypt_secret, token_digest, utcnow
+from app.core.security import aware, decrypt_secret, token_digest, utcnow
 from app.google_health.client import GoogleHealthClient
 from app.models import AppSession, ConnectionStatus, HealthConnection, SignInIdentity, User
 from app.services.app_auth import revoke_session
@@ -124,9 +124,3 @@ async def purge_due_accounts(
             )
 
     return {"purged": purged, "failed": failed, "revocation_failed": revocation_failed}
-
-
-def aware(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=utcnow().tzinfo)
-    return value
