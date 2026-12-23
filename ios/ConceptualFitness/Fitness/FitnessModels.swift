@@ -326,6 +326,7 @@ struct LocalWorkoutDraft: Codable, Identifiable, Equatable {
     var editingOriginalRevision: Int?
     var editorID: String? = UUID().uuidString.lowercased()
     var isSynced: Bool?
+    var routineChoices: WorkoutRoutineChoices?
 
     var isEditingExistingWorkout: Bool {
         editingOriginalRevision != nil
@@ -395,6 +396,12 @@ struct LocalWorkoutDraft: Codable, Identifiable, Equatable {
         editingOriginalRevision = workout.status == "completed" ? workout.revision : nil
         isSynced = true
     }
+}
+
+struct WorkoutRoutineChoices: Codable, Equatable {
+    var newRoutineName: String?
+    var weekdays: [Int] = []
+    var updatesSourceRoutine = false
 }
 
 struct LocalWorkoutExercise: Codable, Identifiable, Equatable {

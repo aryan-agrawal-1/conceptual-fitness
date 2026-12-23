@@ -333,31 +333,27 @@ final class FitnessStore: ObservableObject {
         current.endTime = current.endTime ?? Date()
         current.pendingCompletion = true
         current.isSynced = false
+        current.routineChoices = WorkoutRoutineChoices(
+            newRoutineName: saveRoutineName,
+            weekdays: weekdays,
+            updatesSourceRoutine: updateSourceRoutine
+        )
         draft = current
         persist()
         isSyncing = true
-        let task = Task {
-            try await complete(
-                saveRoutineName: saveRoutineName,
-                weekdays: weekdays,
-                updateSourceRoutine: updateSourceRoutine
-            )
-        }
+        let task = Task { try await complete() }
         completionTask = task
         try await task.value
     }
 
-    private func complete(
-        saveRoutineName: String?,
-        weekdays: [Int],
-        updateSourceRoutine: Bool
-    ) async throws {
+    private func complete() async throws {
         defer {
             completionTask = nil
             isSyncing = false
         }
         await uploadTask?.value
         guard var current = draft else { return }
+        let choices = current.routineChoices ?? WorkoutRoutineChoices()
         do {
             var remote: FitnessWorkout
             if current.serverID == nil {
@@ -371,16 +367,16 @@ final class FitnessStore: ObservableObject {
                 remote = try await client.updateWorkout(current, completed: true)
             }
             var secondaryWarning: String?
-            if updateSourceRoutine, let routine = sourceRoutine {
+            if choices.updatesSourceRoutine, let routine = sourceRoutine {
                 do {
                     _ = try await client.updateRoutine(routine, from: current)
                 } catch {
                     secondaryWarning = "Workout saved, but the routine could not be updated."
                 }
             }
-            if let name = saveRoutineName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            if let name = choices.newRoutineName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
                 do {
-                    _ = try await client.saveRoutine(from: remote.id, name: name, weekdays: weekdays)
+                    _ = try await client.saveRoutine(from: remote.id, name: name, weekdays: choices.weekdays)
                 } catch {
                     secondaryWarning = "Workout saved, but the new routine could not be created."
                 }
@@ -422,8 +418,13 @@ final class FitnessStore: ObservableObject {
     }
 
     private func retryPendingCompletion() async {
+        let choices = draft?.routineChoices ?? WorkoutRoutineChoices()
         do {
-            try await finish(saveRoutineName: nil, weekdays: [])
+            try await finish(
+                saveRoutineName: choices.newRoutineName,
+                weekdays: choices.weekdays,
+                updateSourceRoutine: choices.updatesSourceRoutine
+            )
         } catch {
             return
         }

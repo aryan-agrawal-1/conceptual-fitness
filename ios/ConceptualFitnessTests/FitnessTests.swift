@@ -139,6 +139,29 @@ final class WorkoutSavingTests: XCTestCase {
         XCTAssertEqual(store.draftStatus, .syncing)
     }
 
+    func testAnAutomaticRetryKeepsTheRoutineChoices() async throws {
+        let store = try await startedStore()
+        store.updateDraft { $0.routineID = "routine-1" }
+        AuthStubProtocol.fail("PUT \(workout)")
+        try? await store.finish(saveRoutineName: "Push day", weekdays: [1, 4], updateSourceRoutine: true)
+        XCTAssertEqual(AuthStubProtocol.count("\(workout)/save-as-routine"), 0)
+
+        AuthStubProtocol.respond(to: "PUT \(workout)", status: 200, body: saved(revision: 2, status: "completed"))
+        AuthStubProtocol.respond(to: "/fitness/overview", status: 200, body: """
+        {"active_workout": null, "due_routines": [], "recent_workouts": [], "routines": [
+         {"id": "routine-1", "name": "Legs", "notes": null, "scheduled_weekdays": [], "is_favorite": false,
+          "last_performed_at": null, "exercises": []}]}
+        """)
+        let relaunched = makeStore()
+        await relaunched.load()
+
+        let routine = try XCTUnwrap(AuthStubProtocol.bodies("POST", "\(workout)/save-as-routine").first)
+        XCTAssertEqual(routine["name"] as? String, "Push day")
+        XCTAssertEqual(routine["scheduled_weekdays"] as? [Int], [1, 4])
+        XCTAssertEqual(AuthStubProtocol.bodies("PUT", "/fitness/routines/routine-1").count, 1)
+        XCTAssertNil(relaunched.draft)
+    }
+
     func testAWorkoutDeletedElsewhereCanBeDiscarded() async throws {
         let store = try await startedStore()
         AuthStubProtocol.respond(to: "DELETE \(workout)", status: 404, body: #"{"detail": "Workout not found"}"#)
