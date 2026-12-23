@@ -134,15 +134,15 @@ struct MetricDetailScreen<Detail, Prepared, Content: View>: View {
 
     @ViewBuilder
     private var content: some View {
-        if let entry = entry(for: timeframe) {
-            loadedContent(entry.detail, entry.prepared, timeframe)
-        } else if failedKey == loadKey {
+        if failedKey == loadKey {
             DetailErrorPanel(
                 title: errorTitle,
                 message: "The backend was unavailable at \(backendBaseURL.absoluteString)."
             ) {
                 Task { await loadDetail() }
             }
+        } else if let entry = entry(for: timeframe) {
+            loadedContent(entry.detail, entry.prepared, timeframe)
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity)

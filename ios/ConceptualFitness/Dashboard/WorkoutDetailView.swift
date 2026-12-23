@@ -112,8 +112,6 @@ struct WorkoutDetailView: View {
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
             logger.error("Workout detail request failed: \(String(describing: type(of: error)), privacy: .public)")
-            let isMissing = (error as? HTTPResponseError)?.statusCode == 404
-            guard isMissing || !showsRequestedWorkout else { return }
             loadState = .failed("The backend was unavailable at \(client.baseURL.absoluteString).")
         }
     }
