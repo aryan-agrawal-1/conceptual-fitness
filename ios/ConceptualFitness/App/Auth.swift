@@ -174,6 +174,7 @@ final class AuthStore: ObservableObject {
     private var refreshTask: Task<TokenResponse, Error>?
     private var bootstrapTask: Task<Void, Never>?
     private var credentialRevision = 0
+    private var launchRevocationCheck: Task<Bool, Never>?
     private static let deletionDeadlineKey = "accountDeletion.scheduledFor"
     private static let deletionProviderKey = "accountDeletion.signInProvider"
 
@@ -230,7 +231,7 @@ final class AuthStore: ObservableObject {
             return
         }
         let revision = credentialRevision
-        if await appleCredentialWasRevoked() {
+        if await appleCredentialWasRevokedBeforeLaunch() {
             guard revision == credentialRevision else { return }
             await signOut()
             return
@@ -350,6 +351,12 @@ final class AuthStore: ObservableObject {
         return await SignInServices.load().value?.isAppleCredentialRevoked(user: appleUserID) ?? false
     }
 
+    private func appleCredentialWasRevokedBeforeLaunch() async -> Bool {
+        let check = launchRevocationCheck ?? Task { await appleCredentialWasRevoked() }
+        launchRevocationCheck = check
+        return await check.value
+    }
+
     func handleAppleCredentialRevoked() async {
         guard keychain.appleUserID != nil, keychain.refreshToken != nil else { return }
         await signOut()
@@ -391,6 +398,7 @@ final class AuthStore: ObservableObject {
 
     private func clearCredentials() {
         credentialRevision += 1
+        launchRevocationCheck = nil
         refreshTask?.cancel()
         refreshTask = nil
         accessToken = nil
@@ -673,6 +681,7 @@ final class AuthStore: ObservableObject {
         if let accessToken {
             return accessToken
         }
+        if await appleCredentialWasRevokedBeforeLaunch() { throw CancellationError() }
         return try await refreshAccessToken().accessToken
     }
 
