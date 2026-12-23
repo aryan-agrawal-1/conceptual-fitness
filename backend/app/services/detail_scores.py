@@ -73,8 +73,12 @@ def score_values_by_type(session, user_id, score_types, start, end):
     return values
 
 
+def base_sleep_need_minutes(profile):
+    return max(420, min(540, profile.sleep_target_minutes or 480))
+
+
 def sleep_targets_by_date(session, user_id, profile, strain_values, start, end):
-    base = max(420, min(540, profile.sleep_target_minutes or 480))
+    base = base_sleep_need_minutes(profile)
     baselines = dict(
         session.execute(
             select(BASELINE.c.baseline_date, BASELINE.c.median_value).where(
