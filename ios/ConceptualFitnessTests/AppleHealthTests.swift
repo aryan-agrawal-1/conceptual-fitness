@@ -10,8 +10,7 @@ final class AppleHealthTests: XCTestCase {
     }
 
     private func day(_ value: String) -> Date {
-        let formatter = ISO8601DateFormatter()
-        return formatter.date(from: "\(value)T12:00:00Z")!
+        ISO8601DateFormatter().date(from: "\(value)T12:00:00Z")!
     }
 
     func testWindowImportsFourteenDaysThenNinetyInTotal() {

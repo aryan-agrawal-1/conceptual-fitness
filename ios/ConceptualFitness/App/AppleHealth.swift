@@ -216,7 +216,7 @@ struct AppleHealthWindow: Equatable, Sendable {
         calendar.date(byAdding: .day, value: -(Self.totalDays - Self.currentDays), to: currentStart) ?? currentStart
     }
 
-    func range(for phase: AppleHealthPhase, now: Date = Date(), calendar: Calendar = .current) -> (start: Date, end: Date?) {
+    func range(for phase: AppleHealthPhase, calendar: Calendar = .current) -> (start: Date, end: Date?) {
         switch phase {
         case .current: (currentStart, nil)
         case .historical: (historicalStart(calendar: calendar), currentStart)
@@ -308,7 +308,7 @@ struct AppleHealthState {
     }
 
     func save(_ anchor: HKQueryAnchor?, _ type: String, _ phase: AppleHealthPhase) {
-        guard let anchor, let data = try? NSKeyedArchiver.archivedData(withRootObject: anchor, requiringSecureCoding: true) else { return }
+        guard let data = Self.archived(anchor) else { return }
         defaults.set(data, forKey: key("anchor.\(phase.rawValue).\(type)"))
     }
 
@@ -333,8 +333,12 @@ struct AppleHealthState {
     }
 
     static func anchorString(_ anchor: HKQueryAnchor?) -> String? {
-        guard let anchor, let data = try? NSKeyedArchiver.archivedData(withRootObject: anchor, requiringSecureCoding: true) else { return nil }
-        return data.base64EncodedString()
+        archived(anchor)?.base64EncodedString()
+    }
+
+    private static func archived(_ anchor: HKQueryAnchor?) -> Data? {
+        guard let anchor else { return nil }
+        return try? NSKeyedArchiver.archivedData(withRootObject: anchor, requiringSecureCoding: true)
     }
 }
 
@@ -430,7 +434,7 @@ final class AppleHealthSync {
                 final: final
             )
             do {
-                let _: DeviceBatchResult = try await authStore.authenticatedJSON(
+                let _: EmptyResponse = try await authStore.authenticatedJSON(
                     path: "/ingest/apple-health/batches", method: "POST", body: batch
                 )
             } catch let error as HTTPResponseError where error.statusCode == 409 {
@@ -498,8 +502,6 @@ final class AppleHealthSync {
         }
     }
 }
-
-private struct DeviceBatchResult: Decodable {}
 
 @MainActor
 final class AppleHealthAccessPrompt: ObservableObject {

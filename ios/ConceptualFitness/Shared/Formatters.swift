@@ -35,8 +35,8 @@ enum DashboardFormatters {
             ?? fractionalLocalDateTime.date(from: value)
     }
 
-    private static let internetDateTime = internetFormatter([.withInternetDateTime])
-    private static let fractionalInternetDateTime = internetFormatter([.withInternetDateTime, .withFractionalSeconds])
+    static let internetDateTime = internetFormatter([.withInternetDateTime])
+    static let fractionalInternetDateTime = internetFormatter([.withInternetDateTime, .withFractionalSeconds])
     private static let localDateTime = localFormatter("yyyy-MM-dd'T'HH:mm:ss")
     private static let fractionalLocalDateTime = localFormatter("yyyy-MM-dd'T'HH:mm:ss.SSSSSS")
 

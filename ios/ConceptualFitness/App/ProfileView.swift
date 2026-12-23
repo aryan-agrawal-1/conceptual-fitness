@@ -9,11 +9,7 @@ struct ProfileView: View {
     @State private var confirmsSignOut = false
     @State private var connectionError: String?
 
-
-    private var session: AuthSession? {
-        if case .authenticated(let session) = authStore.state { return session }
-        return nil
-    }
+    private var session: AuthSession? { authStore.connectedSession }
 
     private var displayName: String {
         let name = [session?.user.firstName, session?.user.lastName].compactMap { $0 }.joined(separator: " ")
@@ -46,23 +42,15 @@ struct ProfileView: View {
 
             if let profile = store.profile {
                 Section {
-                    NavigationLink { ProfileDetailsEditor(store: store, profile: profile, user: session?.user) } label: {
-                        row("Personal details")
+                    link("Personal details") { ProfileDetailsEditor(store: store, profile: profile, user: session?.user) }
+                    link("Goals and sleep", value: profile.primaryGoal ?? "Not set") {
+                        ProfileGoalsEditor(store: store, profile: profile)
                     }
-                    NavigationLink { ProfileGoalsEditor(store: store, profile: profile) } label: {
-                        row("Goals and sleep", value: profile.primaryGoal ?? "Not set")
-                    }
-                    NavigationLink { ProfileConstraintsEditor(store: store, profile: profile) } label: {
-                        row("Schedule and constraints")
-                    }
-                    NavigationLink { ProfileUnitsEditor(store: store, profile: profile) } label: {
-                        row("Units", value: profile.unitSystem.title)
-                    }
-                    NavigationLink { ProfileBodyEditor(store: store, profile: profile) } label: {
-                        row("Body measurements")
-                    }
-                    NavigationLink { ProfileWeatherEditor(store: store, profile: profile) } label: {
-                        row("Location and weather", value: profile.weatherEnabled ? "On" : "Off")
+                    link("Schedule and constraints") { ProfileConstraintsEditor(store: store, profile: profile) }
+                    link("Units", value: profile.unitSystem.title) { ProfileUnitsEditor(store: store, profile: profile) }
+                    link("Body measurements") { ProfileBodyEditor(store: store, profile: profile) }
+                    link("Location and weather", value: profile.weatherEnabled ? "On" : "Off") {
+                        ProfileWeatherEditor(store: store, profile: profile)
                     }
                 }
                 .listRowBackground(HealthTheme.card)
@@ -75,30 +63,26 @@ struct ProfileView: View {
             }
 
             Section("Data") {
-                NavigationLink { DataSourcesView(authStore: authStore, coordinator: coordinator) } label: {
-                    row("Data sources", value: sourceTitle)
+                link("Data sources", value: sourceTitle) {
+                    DataSourcesView(authStore: authStore, coordinator: coordinator)
                 }
                 if let connectionError {
                     Text(connectionError).foregroundStyle(HealthTheme.color(for: .risk))
                     Button("Check connection again") { Task { await refreshConnection() } }
                 }
-                NavigationLink {
+                link("History import", value: historyTitle) {
                     ScrollView { HistoricalBackfillView(coordinator: coordinator, expanded: true).padding() }
                         .navigationTitle("History import")
                         .navigationBarTitleDisplayMode(.inline)
                         .refreshable { await coordinator.checkHistory() }
-                } label: {
-                    row("History import", value: historyTitle)
                 }
             }
             .listRowBackground(HealthTheme.card)
 
             Section("Privacy and account") {
-                NavigationLink { ProfilePrivacyView() } label: { row("Privacy and data") }
-                NavigationLink { AccountExportView(authStore: authStore, userID: userID) } label: {
-                    row("Export your data")
-                }
-                .accessibilityHint("Choose categories for a portable account archive")
+                link("Privacy and data") { ProfilePrivacyView() }
+                link("Export your data") { AccountExportView(authStore: authStore, userID: userID) }
+                    .accessibilityHint("Choose categories for a portable account archive")
                 Button { confirmsSignOut = true } label: { row("Sign out") }
                 NavigationLink { AccountDeletionView(authStore: authStore, userID: userID) } label: {
                     Text("Delete account").foregroundStyle(HealthTheme.color(for: .risk))
@@ -139,6 +123,12 @@ struct ProfileView: View {
         if history.coverageState == "untracked" { return "Available" }
         if history.status == "failed" { return "Needs attention" }
         return history.status == "complete" ? "Complete" : "\(history.completedSources) of \(history.totalSources)"
+    }
+
+    private func link(
+        _ title: String, value: String? = nil, @ViewBuilder destination: () -> some View
+    ) -> some View {
+        NavigationLink(destination: destination) { row(title, value: value) }
     }
 
     private func row(_ title: String, value: String? = nil) -> some View {

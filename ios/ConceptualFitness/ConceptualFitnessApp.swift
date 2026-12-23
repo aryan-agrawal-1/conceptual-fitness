@@ -13,7 +13,7 @@ struct ConceptualFitnessApp: App {
         _authStore = StateObject(wrappedValue: store)
         AppleHealthSync.shared.resumeIfEnabled(authStore: store)
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-BakeDeviceModels") {
+        if LaunchArguments.contains("-BakeDeviceModels") {
             Task { await DeviceReplicas.load().value?.bake() }
         }
         #endif
@@ -44,11 +44,11 @@ struct ConceptualFitnessApp: App {
             accountExportPreview.view
         } else if let historyPreview = HistoryPreviewState.current {
             historyPreview.view
-        } else if ProcessInfo.processInfo.arguments.contains("-WeatherLab") {
+        } else if LaunchArguments.contains("-WeatherLab") {
             WeatherBackgroundDebugControlsView()
-        } else if ProcessInfo.processInfo.arguments.contains("-FoundationModelsSmokeTest") {
+        } else if LaunchArguments.contains("-FoundationModelsSmokeTest") {
             FoundationModelsSmokeTestView()
-        } else if ProcessInfo.processInfo.arguments.contains("-VO2MaxDetailPreview") {
+        } else if LaunchArguments.contains("-VO2MaxDetailPreview") {
             NavigationStack {
                 VO2MaxDetailView(client: DashboardAPIClient(), previewDetail: VO2PreviewData.detail(for: .year))
             }
@@ -76,25 +76,18 @@ private struct FoundationModelsSmokeTestView: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 20)
         }
-        .task {
-            await run()
-        }
+        .task { await run() }
     }
 
     @MainActor
     private func run() async {
         guard #available(iOS 26.0, *) else {
-            status = "unavailable: iOS < 26"
-            print("[FoundationModelsSmokeTest] \(status)")
-            return
+            return report("unavailable: iOS < 26")
         }
 
         let model = SystemLanguageModel.default
-        let availability = String(describing: model.availability)
         guard model.availability == .available else {
-            status = "availability=\(availability)"
-            print("[FoundationModelsSmokeTest] \(status)")
-            return
+            return report("availability=\(String(describing: model.availability))")
         }
 
         do {
@@ -103,12 +96,15 @@ private struct FoundationModelsSmokeTestView: View {
                 to: "Reply with only the word OK.",
                 options: GenerationOptions(temperature: 0.0, maximumResponseTokens: 8)
             )
-            status = "success: \(response.content)"
-            print("[FoundationModelsSmokeTest] \(status)")
+            report("success: \(response.content)")
         } catch {
-            status = "failed: \(String(describing: error))"
-            print("[FoundationModelsSmokeTest] \(status)")
+            report("failed: \(String(describing: error))")
         }
+    }
+
+    private func report(_ outcome: String) {
+        status = outcome
+        print("[FoundationModelsSmokeTest] \(outcome)")
     }
 }
 
@@ -120,13 +116,7 @@ private enum DashboardPreviewLaunchState: String {
     case failed
 
     static var current: DashboardPreviewLaunchState? {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-DashboardPreviewState"),
-              arguments.indices.contains(index + 1)
-        else {
-            return nil
-        }
-        return DashboardPreviewLaunchState(rawValue: arguments[index + 1])
+        LaunchArguments.value(after: "-DashboardPreviewState").flatMap(Self.init)
     }
 
     var view: some View {
@@ -145,19 +135,10 @@ private enum DashboardPreviewLaunchState: String {
         }
     }
 
-    private var data: DashboardData {
-        switch self {
-        case .ai:
-            return .sample
-        case .noAI, .noAINoLocation, .failed:
-            return .previewWithoutInsights()
-        }
-    }
-
     private var loadState: DashboardLoadState {
         self == .failed
             ? .failed("Your latest health data couldn’t be loaded. Check your connection and try again.")
-            : .loaded(data)
+            : .loaded(self == .ai ? .sample : .previewWithoutInsights())
     }
 
     private var weatherEnabled: Bool {

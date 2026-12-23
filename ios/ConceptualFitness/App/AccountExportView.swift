@@ -38,41 +38,27 @@ struct AccountExportView: View {
     @State private var errorMessage: String?
 
     private let logger = Logger(subsystem: "ConceptualFitness", category: "AccountExport")
+    fileprivate static let failureMessage = "Your export couldn’t be created. Check your connection and try again."
 
-    init(authStore: AuthStore, userID: String) {
+    init(
+        authStore: AuthStore, userID: String,
+        isExporting: Bool = false, archiveURL: URL? = nil, errorMessage: String? = nil
+    ) {
         self.authStore = authStore
         self.userID = userID
+        _isExporting = State(initialValue: isExporting)
+        _archiveURL = State(initialValue: archiveURL)
+        _errorMessage = State(initialValue: errorMessage)
     }
-
-    #if DEBUG
-    init(authStore: AuthStore, userID: String, previewState: AccountExportPreviewState) {
-        self.authStore = authStore
-        self.userID = userID
-        _isExporting = State(initialValue: previewState == .loading)
-        _archiveURL = State(
-            initialValue: previewState == .success
-                ? URL(fileURLWithPath: "/tmp/conceptual-fitness-export-preview.zip")
-                : nil
-        )
-        let previewError: String? = switch previewState {
-            case .error: "Your export couldn’t be created. Check your connection and try again."
-            case .hardwareUnavailable: "Face ID or device passcode confirmation requires a physical device with Secure Enclave support."
-            default: nil
-        }
-        _errorMessage = State(initialValue: previewError)
-    }
-    #endif
 
     var body: some View {
         Form {
             Section {
                 Text("Choose the data to include. You’ll confirm with Face ID or your device passcode before the archive is created.")
                 Text("If this is an older app session, you may be asked to sign in once to link this device.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .secondaryNote()
                 Text("The ZIP contains documented JSON files. Authentication credentials are never included.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .secondaryNote()
             }
 
             Section("Include") {
@@ -80,9 +66,7 @@ struct AccountExportView: View {
                     Toggle(isOn: binding(for: category)) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(category.title)
-                            Text(category.detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            Text(category.detail).secondaryNote(.caption)
                         }
                     }
                     .accessibilityHint(category.detail)
@@ -102,9 +86,7 @@ struct AccountExportView: View {
                 }
 
                 if selected.isEmpty {
-                    Text("Select at least one category.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    Text("Select at least one category.").secondaryNote()
                 }
 
                 if let archiveURL {
@@ -159,7 +141,7 @@ struct AccountExportView: View {
         } catch {
             guard let message = AuthStore.sensitiveActionMessage(
                 for: error,
-                fallback: "Your export couldn’t be created. Check your connection and try again."
+                fallback: Self.failureMessage
             ) else { return }
             logger.error("Account export failed: \(String(describing: type(of: error)), privacy: .public)")
             errorMessage = message
@@ -172,16 +154,26 @@ enum AccountExportPreviewState: String {
     case idle, loading, error, hardwareUnavailable, success
 
     static var current: Self? {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-AccountExportPreview"),
-              arguments.indices.contains(index + 1)
-        else { return nil }
-        return Self(rawValue: arguments[index + 1])
+        LaunchArguments.value(after: "-AccountExportPreview").flatMap(Self.init)
     }
 
     @MainActor var view: some View {
         NavigationStack {
-            AccountExportView(authStore: AuthStore(), userID: "preview", previewState: self)
+            AccountExportView(
+                authStore: AuthStore(),
+                userID: "preview",
+                isExporting: self == .loading,
+                archiveURL: self == .success ? URL(fileURLWithPath: "/tmp/conceptual-fitness-export-preview.zip") : nil,
+                errorMessage: errorMessage
+            )
+        }
+    }
+
+    @MainActor private var errorMessage: String? {
+        switch self {
+        case .error: AccountExportView.failureMessage
+        case .hardwareUnavailable: SensitiveActionError.secureEnclaveUnavailable.errorDescription
+        case .idle, .loading, .success: nil
         }
     }
 }
@@ -218,7 +210,7 @@ private struct AccountExportClient {
         )
         let (downloadURL, _) = try await authStore.authenticatedDownload(for: request)
         let destination = FileManager.default.temporaryDirectory
-            .appendingPathComponent("conceptual-fitness-export-\(Self.date.string(from: Date())).zip")
+            .appendingPathComponent("conceptual-fitness-export-\(ScoreDateFormatters.apiDate.string(from: Date())).zip")
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: downloadURL, to: destination)
         return destination
@@ -239,14 +231,6 @@ private struct AccountExportClient {
             case localJournal = "local_journal"
         }
     }
-
-    private static let date: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
 }
 
 #Preview {

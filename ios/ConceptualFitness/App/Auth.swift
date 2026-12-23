@@ -1,163 +1,8 @@
 import CryptoKit
 import Foundation
 import LocalAuthentication
-import Security
 import SwiftUI
-import UIKit
 import UserNotifications
-
-enum AuthState: Equatable {
-    case checking
-    case signedOut
-    case signingIn
-    case authenticated(AuthSession)
-    case deletionScheduled(Date, String?)
-    case failed(String)
-}
-
-enum HealthConnectionState: String, Codable, Equatable {
-    case connected
-    case disconnected
-    case errored
-}
-
-struct AuthSession: Codable, Equatable {
-    let user: AuthUser
-    let healthConnection: HealthConnectionStatus
-    let profile: AuthProfileStatus
-
-    enum CodingKeys: String, CodingKey {
-        case user
-        case healthConnection = "health_connection"
-        case profile
-    }
-}
-
-struct TokenResponse: Decodable {
-    let accessToken: String
-    let refreshToken: String
-    let tokenType: String
-    let expiresIn: Int
-
-    enum CodingKeys: String, CodingKey {
-        case accessToken = "access_token"
-        case refreshToken = "refresh_token"
-        case tokenType = "token_type"
-        case expiresIn = "expires_in"
-    }
-}
-
-struct AuthMeResponse: Decodable {
-    let user: AuthUser
-    let healthConnection: HealthConnectionStatus
-    let profile: AuthProfileStatus
-
-    enum CodingKeys: String, CodingKey {
-        case user
-        case healthConnection = "health_connection"
-        case profile
-    }
-
-    var session: AuthSession {
-        AuthSession(user: user, healthConnection: healthConnection, profile: profile)
-    }
-}
-
-enum SignInProvider: String, Codable, Equatable {
-    case apple
-    case google
-}
-
-struct AuthUser: Codable, Equatable {
-    let id: String
-    var signInProvider: SignInProvider? = nil
-    let email: String?
-    let firstName: String?
-    let lastName: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case signInProvider = "sign_in_provider"
-        case email
-        case firstName = "first_name"
-        case lastName = "last_name"
-    }
-}
-
-struct HealthConnectionStatus: Codable, Equatable {
-    let provider: String?
-    let status: HealthConnectionState
-    let connectedAt: String?
-    let lastSyncAt: String?
-    let lastError: String?
-
-    enum CodingKeys: String, CodingKey {
-        case provider
-        case status
-        case connectedAt = "connected_at"
-        case lastSyncAt = "last_sync_at"
-        case lastError = "last_error"
-    }
-}
-
-struct AuthProfileStatus: Codable, Equatable {
-    let onboardingCompletedAt: String?
-    let weatherEnabled: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case onboardingCompletedAt = "onboarding_completed_at"
-        case weatherEnabled = "weather_enabled"
-    }
-}
-
-private struct NameUpdateRequest: Encodable {
-    let firstName: String
-    let lastName: String?
-
-    enum CodingKeys: String, CodingKey {
-        case firstName = "first_name"
-        case lastName = "last_name"
-    }
-}
-
-enum AuthError: Error {
-    case badURL
-    case badCallback
-    case missingRefreshToken
-    case unauthenticated
-}
-
-enum SensitiveActionError: LocalizedError {
-    case cancelled
-    case secureEnclaveUnavailable
-    case authenticationUnavailable
-    case signingKeyUnavailable
-
-    var errorDescription: String? {
-        switch self {
-        case .cancelled:
-            nil
-        case .secureEnclaveUnavailable:
-            "Face ID or device passcode confirmation requires a physical device with Secure Enclave support."
-        case .authenticationUnavailable:
-            "Face ID or device passcode is unavailable. Check your device security settings and try again."
-        case .signingKeyUnavailable:
-            "This device’s protected signing key is unavailable. Sign in again to reconnect this device."
-        }
-    }
-}
-
-struct HTTPResponseError: Error {
-    let statusCode: Int
-    let code: String?
-}
-
-enum SensitiveActionPurpose: String {
-    case export
-    case deleteAccount = "delete_account"
-    case recoverDeletion = "recover_deletion"
-    case enrollDevice = "enroll_device"
-}
 
 @MainActor
 final class AuthStore: ObservableObject {
@@ -195,7 +40,7 @@ final class AuthStore: ObservableObject {
         self.keychain = keychain
         self.signingKeys = signingKeys
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-FitnessTestSession") {
+        if LaunchArguments.contains("-FitnessTestSession") {
             accessToken = ProcessInfo.processInfo.environment["FITNESS_TEST_ACCESS_TOKEN"]
         }
         if let refresh = ProcessInfo.processInfo.environment["DEBUG_REFRESH_TOKEN"],
@@ -268,18 +113,11 @@ final class AuthStore: ObservableObject {
             case .google:
                 try await googleSignInCode(deviceID: deviceID, publicKey: publicKey)
             }
-            var body = ["code": code, "device_id": deviceID]
-            if canEnrollDevice {
-                body["signature"] = try await signingKeys.signatureBase64(
-                    for: Self.transcript("auth-code-exchange", code, deviceID),
-                    reason: "Confirm signing in to Conceptual Fitness"
-                )
-            }
-            let tokenResponse: TokenResponse = try await post(
-                path: "/auth/exchange",
-                body: body
+            try await exchange(
+                code,
+                deviceID: deviceID,
+                signingReason: canEnrollDevice ? "Confirm signing in to Conceptual Fitness" : nil
             )
-            apply(tokenResponse)
             try await loadMe()
         } catch {
             if hadSession {
@@ -295,15 +133,48 @@ final class AuthStore: ObservableObject {
     private func googleSignInCode(deviceID: String, publicKey: String?) async throws -> String {
         var query = ["device_id": deviceID]
         if let publicKey { query["device_public_key"] = publicKey }
-        let startURL: StartURLResponse = try await request(path: try Self.path("/auth/google/start-url", query: query))
-        guard let authURL = URL(string: startURL.authorizationURL) else {
-            throw AuthError.badURL
-        }
-        let callbackURL = try await authenticate(with: authURL)
+        let callbackURL = try await googleCallback(path: "/auth/google/start-url", query: query, isAuthenticated: false)
         if let reason = Self.callbackReason(from: callbackURL) {
             throw SignInRefusal(reason: reason)
         }
-        return try authCode(from: callbackURL)
+        return try callbackValue("code", from: callbackURL)
+    }
+
+    private func googleSensitiveCallback(
+        for purpose: SensitiveActionPurpose,
+        deviceID: String,
+        publicKey: String,
+        isAuthenticated: Bool
+    ) async throws -> URL {
+        try await googleCallback(
+            path: "/auth/google/sensitive-start-url",
+            query: [
+                "device_id": deviceID,
+                "purpose": purpose.rawValue,
+                "device_public_key": publicKey,
+            ],
+            isAuthenticated: isAuthenticated
+        )
+    }
+
+    private func googleCallback(path: String, query: [String: String], isAuthenticated: Bool) async throws -> URL {
+        let path = try Self.path(path, query: query)
+        let start: StartURLResponse = isAuthenticated
+            ? try await authenticatedRequest(path: path)
+            : try await request(path: path)
+        guard let authURL = URL(string: start.authorizationURL) else { throw AuthError.badURL }
+        return try await authenticate(with: authURL)
+    }
+
+    private func exchange(_ code: String, deviceID: String, signingReason: String?) async throws {
+        var body = ["code": code, "device_id": deviceID]
+        if let signingReason {
+            body["signature"] = try await signingKeys.signatureBase64(
+                for: Self.transcript("auth-code-exchange", code, deviceID),
+                reason: signingReason
+            )
+        }
+        apply(try await post(path: "/auth/exchange", body: body))
     }
 
     private func appleSignInCode(purpose: String, deviceID: String, publicKey: String?) async throws -> String {
@@ -366,10 +237,11 @@ final class AuthStore: ObservableObject {
 
     func connectFitbit() async -> String? {
         do {
-            let path = try Self.path("/connections/google-health/start-url", query: ["device_id": keychain.deviceID])
-            let start: StartURLResponse = try await authenticatedRequest(path: path)
-            guard let authURL = URL(string: start.authorizationURL) else { throw AuthError.badURL }
-            let callbackURL = try await authenticate(with: authURL)
+            let callbackURL = try await googleCallback(
+                path: "/connections/google-health/start-url",
+                query: ["device_id": keychain.deviceID],
+                isAuthenticated: true
+            )
             let outcome = Self.healthConnectionOutcome(from: callbackURL)
             try await loadMe()
             return outcome
@@ -384,13 +256,8 @@ final class AuthStore: ObservableObject {
             "refresh_token": keychain.refreshToken ?? "",
             "device_id": keychain.deviceID,
         ]
-        var request = try? makeRequest(path: "/auth/logout", method: "POST")
-        if let accessToken {
-            request?.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        }
-        request?.httpBody = try? JSONEncoder().encode(body)
-        request?.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let request {
+        if var request = try? makeRequest(path: "/auth/logout", method: "POST", body: body) {
+            if let accessToken { Self.authorize(&request, with: accessToken) }
             _ = try? await session.data(for: request)
         }
         clearCredentials()
@@ -409,45 +276,40 @@ final class AuthStore: ObservableObject {
     }
 
     func authenticatedData(for url: URL) async throws -> Data {
-        let request = URLRequest(url: url)
-        return try await authenticatedData(for: request)
+        try await authenticatedData(for: URLRequest(url: url))
     }
 
     func authenticatedData(for request: URLRequest) async throws -> Data {
-        var request = request
-        request.setValue("Bearer \(try await validAccessToken())", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await session.data(for: request)
-        if !Self.isUnauthorized(response) {
-            try Self.validate(response, data: data)
-            return data
-        }
-
-        request.setValue("Bearer \(try await refreshAccessToken().accessToken)", forHTTPHeaderField: "Authorization")
-        let (retryData, retryResponse) = try await session.data(for: request)
-        try Self.validate(retryResponse, data: retryData)
-        return retryData
+        let (data, response) = try await withAccessToken(request) { try await session.data(for: $0) }
+        try Self.validate(response, data: data)
+        return data
     }
 
     func authenticatedDownload(for request: URLRequest) async throws -> (URL, URLResponse) {
-        var request = request
-        request.setValue("Bearer \(try await validAccessToken())", forHTTPHeaderField: "Authorization")
-        let (url, response) = try await session.download(for: request)
-        if !Self.isUnauthorized(response) {
-            try Self.validate(response)
-            return (url, response)
-        }
+        let (url, response) = try await withAccessToken(request) { try await session.download(for: $0) }
+        try Self.validate(response)
+        return (url, response)
+    }
 
-        request.setValue("Bearer \(try await refreshAccessToken().accessToken)", forHTTPHeaderField: "Authorization")
-        let (retryURL, retryResponse) = try await session.download(for: request)
-        try Self.validate(retryResponse)
-        return (retryURL, retryResponse)
+    private func withAccessToken<Value>(
+        _ request: URLRequest,
+        perform: (URLRequest) async throws -> (Value, URLResponse)
+    ) async throws -> (Value, URLResponse) {
+        var request = request
+        Self.authorize(&request, with: try await validAccessToken())
+        let (value, response) = try await perform(request)
+        guard (response as? HTTPURLResponse)?.statusCode == 401 else { return (value, response) }
+
+        Self.authorize(&request, with: try await refreshAccessToken().accessToken)
+        return try await perform(request)
+    }
+
+    private static func authorize(_ request: inout URLRequest, with accessToken: String) {
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
     }
 
     func authenticatedRequest<T: Decodable>(path: String) async throws -> T {
-        var request = try makeRequest(path: path, method: "GET")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let data = try await authenticatedData(for: request)
-        return try JSONDecoder().decode(T.self, from: data)
+        try await authenticatedValue(for: makeRequest(path: path))
     }
 
     func authenticatedJSON<T: Decodable, Body: Encodable>(
@@ -455,9 +317,11 @@ final class AuthStore: ObservableObject {
         method: String,
         body: Body
     ) async throws -> T {
-        var request = try makeRequest(path: path, method: method)
-        request.httpBody = try JSONEncoder().encode(body)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        try await authenticatedValue(for: makeRequest(path: path, method: method, body: body))
+    }
+
+    private func authenticatedValue<T: Decodable>(for request: URLRequest) async throws -> T {
+        var request = request
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let data = try await authenticatedData(for: request)
         return try JSONDecoder().decode(T.self, from: data)
@@ -470,12 +334,9 @@ final class AuthStore: ObservableObject {
 
     func updateName(firstName: String, lastName: String?) async throws {
         let request = nextSessionRequest()
-        let response: AuthMeResponse = try await authenticatedJSON(
-            path: "/auth/me",
-            method: "PATCH",
-            body: NameUpdateRequest(firstName: firstName, lastName: lastName)
-        )
-        setAuthenticated(response.session, from: request)
+        var body = ["first_name": firstName]
+        if let lastName { body["last_name"] = lastName }
+        setAuthenticated(try await authenticatedJSON(path: "/auth/me", method: "PATCH", body: body), from: request)
     }
 
     func sensitiveActionGrant(for purpose: SensitiveActionPurpose) async throws -> String {
@@ -522,23 +383,23 @@ final class AuthStore: ObservableObject {
                     )
                 )
             case .google:
-                try await googleRecoveryGrant(deviceID: deviceID, publicKey: publicKey)
+                try recoveryGrant(from: try await googleSensitiveCallback(
+                    for: .recoverDeletion, deviceID: deviceID, publicKey: publicKey, isAuthenticated: false
+                ))
             }
             let signature = try await signingKeys.signatureBase64(
                 for: Self.transcript("account-recovery", grant, deviceID),
                 reason: "Confirm restoring your Conceptual Fitness account"
             )
-            let response: TokenResponse = try await post(
+            apply(try await post(
                 path: "/account/deletion/recover",
                 body: [
                     "sensitive_action_grant": grant,
                     "device_id": deviceID,
                     "signature": signature,
                 ]
-            )
-            apply(response)
-            UserDefaults.standard.removeObject(forKey: Self.deletionDeadlineKey)
-            UserDefaults.standard.removeObject(forKey: Self.deletionProviderKey)
+            ))
+            clearScheduledDeletion()
             try await loadMe()
         } catch {
             let message = Self.isCancellation(error)
@@ -550,21 +411,6 @@ final class AuthStore: ObservableObject {
                 state = .failed(message ?? "No recoverable account was found for that sign-in.")
             }
         }
-    }
-
-    private func googleRecoveryGrant(deviceID: String, publicKey: String) async throws -> String {
-        let path = try Self.path(
-            "/auth/google/sensitive-start-url",
-            query: [
-                "device_id": deviceID,
-                "purpose": SensitiveActionPurpose.recoverDeletion.rawValue,
-                "device_public_key": publicKey,
-            ]
-        )
-        let start: StartURLResponse = try await request(path: path)
-        guard let authURL = URL(string: start.authorizationURL) else { throw AuthError.badURL }
-        let callbackURL = try await authenticate(with: authURL)
-        return try sensitiveActionGrant(from: callbackURL, purpose: .recoverDeletion)
     }
 
     nonisolated static func recoveryGrant(from completion: AppleCompletionResponse) throws -> String {
@@ -582,35 +428,22 @@ final class AuthStore: ObservableObject {
         if let error = signingKeys.enrollmentAvailabilityError() { throw error }
         let deviceID = keychain.deviceID
         let publicKey = try signingKeys.publicKeyBase64()
-        let code: String
-        if currentSignInProvider == .apple {
-            code = try await appleSignInCode(
+        let code = if currentSignInProvider == .apple {
+            try await appleSignInCode(
                 purpose: SensitiveActionPurpose.enrollDevice.rawValue,
                 deviceID: deviceID,
                 publicKey: publicKey
             )
         } else {
-            let path = try Self.path(
-                "/auth/google/sensitive-start-url",
-                query: [
-                    "device_id": deviceID,
-                    "purpose": SensitiveActionPurpose.enrollDevice.rawValue,
-                    "device_public_key": publicKey,
-                ]
-            )
-            let start: StartURLResponse = try await authenticatedRequest(path: path)
-            guard let authURL = URL(string: start.authorizationURL) else { throw AuthError.badURL }
-            code = try authCode(from: try await authenticate(with: authURL))
+            try callbackValue("code", from: try await googleSensitiveCallback(
+                for: .enrollDevice, deviceID: deviceID, publicKey: publicKey, isAuthenticated: true
+            ))
         }
-        let signature = try await signingKeys.signatureBase64(
-            for: Self.transcript("auth-code-exchange", code, deviceID),
-            reason: "Confirm linking this device to your Conceptual Fitness account"
+        try await exchange(
+            code,
+            deviceID: deviceID,
+            signingReason: "Confirm linking this device to your Conceptual Fitness account"
         )
-        let response: TokenResponse = try await post(
-            path: "/auth/exchange",
-            body: ["code": code, "device_id": deviceID, "signature": signature]
-        )
-        apply(response)
     }
 
     private var currentSignInProvider: SignInProvider? {
@@ -622,7 +455,7 @@ final class AuthStore: ObservableObject {
         let challenge: DeviceChallengeResponse = try await authenticatedJSON(
             path: "/auth/device/challenge",
             method: "POST",
-            body: DeviceChallengeRequest(purpose: purpose.rawValue)
+            body: ["purpose": purpose.rawValue]
         )
         let signature = try await signingKeys.signatureBase64(
             for: Self.transcript("sensitive-action", purpose.rawValue, challenge.sessionID, challenge.challenge),
@@ -633,11 +466,7 @@ final class AuthStore: ObservableObject {
         let authorization: DeviceAuthorizationResponse = try await authenticatedJSON(
             path: "/auth/device/authorize",
             method: "POST",
-            body: DeviceAuthorizationRequest(
-                purpose: purpose.rawValue,
-                challenge: challenge.challenge,
-                signature: signature
-            )
+            body: ["purpose": purpose.rawValue, "challenge": challenge.challenge, "signature": signature]
         )
         return authorization.sensitiveActionGrant
     }
@@ -652,14 +481,12 @@ final class AuthStore: ObservableObject {
             defaults.removeObject(forKey: key)
         }
         if let applicationSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            let draft = applicationSupport
-                .appendingPathComponent("FitnessDrafts", isDirectory: true)
-                .appendingPathComponent("\(userID).json")
-            try? FileManager.default.removeItem(at: draft)
-            let journal = applicationSupport
-                .appendingPathComponent("Journal", isDirectory: true)
-                .appendingPathComponent("\(userID).json")
-            try? FileManager.default.removeItem(at: journal)
+            for folder in ["FitnessDrafts", "Journal"] {
+                let file = applicationSupport
+                    .appendingPathComponent(folder, isDirectory: true)
+                    .appendingPathComponent("\(userID).json")
+                try? FileManager.default.removeItem(at: file)
+            }
         }
         if let temporaryItems = try? FileManager.default.contentsOfDirectory(
             at: FileManager.default.temporaryDirectory,
@@ -675,9 +502,13 @@ final class AuthStore: ObservableObject {
     }
 
     func continueAfterRecoveryPeriod() {
+        clearScheduledDeletion()
+        state = .signedOut
+    }
+
+    private func clearScheduledDeletion() {
         UserDefaults.standard.removeObject(forKey: Self.deletionDeadlineKey)
         UserDefaults.standard.removeObject(forKey: Self.deletionProviderKey)
-        state = .signedOut
     }
 
     private func validAccessToken() async throws -> String {
@@ -699,9 +530,7 @@ final class AuthStore: ObservableObject {
         let revision = credentialRevision
         let task = Task<TokenResponse, Error> {
             defer { if revision == credentialRevision { refreshTask = nil } }
-            let response: TokenResponse = try await Self.postToken(
-                baseURL: baseURL,
-                session: session,
+            let response: TokenResponse = try await post(
                 path: "/auth/refresh",
                 body: ["refresh_token": refreshToken, "device_id": deviceID]
             )
@@ -722,10 +551,10 @@ final class AuthStore: ObservableObject {
     private func loadMe() async throws -> AuthSession {
         let revision = credentialRevision
         let request = nextSessionRequest()
-        let me: AuthMeResponse = try await authenticatedRequest(path: "/auth/me")
+        let session: AuthSession = try await authenticatedRequest(path: "/auth/me")
         guard revision == credentialRevision else { throw CancellationError() }
-        setAuthenticated(me.session, from: request)
-        return me.session
+        setAuthenticated(session, from: request)
+        return session
     }
 
     private func nextSessionRequest() -> Int {
@@ -748,42 +577,31 @@ final class AuthStore: ObservableObject {
     }
 
     private func request<T: Decodable>(path: String) async throws -> T {
-        guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
-            throw AuthError.badURL
-        }
-        let (data, response) = try await session.data(from: url)
+        try await send(makeRequest(path: path))
+    }
+
+    private func post<T: Decodable>(path: String, body: [String: String]) async throws -> T {
+        try await send(makeRequest(path: path, method: "POST", body: body))
+    }
+
+    private func send<T: Decodable>(_ request: URLRequest) async throws -> T {
+        let (data, response) = try await session.data(for: request)
         try Self.validate(response, data: data)
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    private func post<T: Decodable>(path: String, body: [String: String]) async throws -> T {
-        try await Self.postToken(baseURL: baseURL, session: session, path: path, body: body)
-    }
-
-    private static func postToken<T: Decodable>(
-        baseURL: URL,
-        session: URLSession,
-        path: String,
-        body: [String: String]
-    ) async throws -> T {
+    private func makeRequest(path: String) throws -> URLRequest {
         guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
             throw AuthError.badURL
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
+        return URLRequest(url: url)
+    }
+
+    private func makeRequest(path: String, method: String, body: some Encodable) throws -> URLRequest {
+        var request = try makeRequest(path: path)
+        request.httpMethod = method
         request.httpBody = try JSONEncoder().encode(body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let (data, response) = try await session.data(for: request)
-        try validate(response, data: data)
-        return try JSONDecoder().decode(T.self, from: data)
-    }
-
-    private func makeRequest(path: String, method: String) throws -> URLRequest {
-        guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
-            throw AuthError.badURL
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = method
         return request
     }
 
@@ -792,22 +610,34 @@ final class AuthStore: ObservableObject {
         return try await services.webCallback(from: url, scheme: callbackScheme)
     }
 
-    private func authCode(from callbackURL: URL) throws -> String {
+    private func callbackValue(_ name: String, from callbackURL: URL) throws -> String {
         guard callbackURL.scheme == callbackScheme,
               callbackURL.host == "auth",
               callbackURL.path == "/callback",
-              let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
-              let code = components.queryItems?.first(where: { $0.name == "code" })?.value,
-              !code.isEmpty
+              let value = Self.queryValue(name, in: callbackURL),
+              !value.isEmpty
         else {
             throw AuthError.badCallback
         }
-        return code
+        return value
+    }
+
+    private func recoveryGrant(from callbackURL: URL) throws -> String {
+        let grant = try callbackValue("grant", from: callbackURL)
+        guard Self.queryValue("status", in: callbackURL) == "authorized",
+              Self.queryValue("purpose", in: callbackURL) == SensitiveActionPurpose.recoverDeletion.rawValue
+        else {
+            throw AuthError.badCallback
+        }
+        return grant
+    }
+
+    private nonisolated static func queryValue(_ name: String, in url: URL) -> String? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == name }?.value
     }
 
     nonisolated static func healthConnectionOutcome(from callbackURL: URL) -> String? {
-        let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        let status = items.first(where: { $0.name == "status" })?.value
+        let status = queryValue("status", in: callbackURL)
         if status == "health_connected" || status == "health_connected_queued" { return nil }
         switch callbackReason(from: callbackURL) {
         case "health_account_in_use":
@@ -820,9 +650,8 @@ final class AuthStore: ObservableObject {
     }
 
     nonisolated static func callbackReason(from callbackURL: URL) -> String? {
-        let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        guard items.first(where: { $0.name == "status" })?.value == "error" else { return nil }
-        return items.first(where: { $0.name == "reason" })?.value ?? "oauth_failed"
+        guard queryValue("status", in: callbackURL) == "error" else { return nil }
+        return queryValue("reason", in: callbackURL) ?? "oauth_failed"
     }
 
     nonisolated static func signInFailureMessage(for error: Error, provider: SignInProvider) -> String {
@@ -847,24 +676,6 @@ final class AuthStore: ObservableObject {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func sensitiveActionGrant(
-        from callbackURL: URL,
-        purpose: SensitiveActionPurpose
-    ) throws -> String {
-        guard callbackURL.scheme == callbackScheme,
-              callbackURL.host == "auth",
-              callbackURL.path == "/callback",
-              let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
-              components.queryItems?.first(where: { $0.name == "status" })?.value == "authorized",
-              components.queryItems?.first(where: { $0.name == "purpose" })?.value == purpose.rawValue,
-              let grant = components.queryItems?.first(where: { $0.name == "grant" })?.value,
-              !grant.isEmpty
-        else {
-            throw AuthError.badCallback
-        }
-        return grant
-    }
-
     private static func validate(_ response: URLResponse, data: Data? = nil) throws {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = data.flatMap { body -> String? in
@@ -878,10 +689,6 @@ final class AuthStore: ObservableObject {
                 code: code
             )
         }
-    }
-
-    private static func isUnauthorized(_ response: URLResponse) -> Bool {
-        (response as? HTTPURLResponse)?.statusCode == 401
     }
 
     private static func path(_ path: String, query: [String: String]) throws -> String {
@@ -923,37 +730,12 @@ final class AuthStore: ObservableObject {
     }
 
     #if DEBUG
-    func setDeletionPreview(deadline: Date) {
-        state = .deletionScheduled(deadline, nil)
+    static func deletionPreview(deadline: Date) -> AuthStore {
+        let store = AuthStore()
+        store.state = .deletionScheduled(deadline, nil)
+        return store
     }
     #endif
-}
-
-struct SignInRefusal: Error {
-    let reason: String
-}
-
-struct AppleNonceResponse: Decodable {
-    let nonce: String
-}
-
-struct AppleCompletionResponse: Decodable {
-    let status: String
-    let code: String?
-    let grant: String?
-    let purpose: String?
-}
-
-struct StartURLResponse: Decodable {
-    let authorizationURL: String
-
-    enum CodingKeys: String, CodingKey {
-        case authorizationURL = "authorization_url"
-    }
-}
-
-private struct DeviceChallengeRequest: Encodable {
-    let purpose: String
 }
 
 private struct DeviceChallengeResponse: Decodable {
@@ -966,565 +748,10 @@ private struct DeviceChallengeResponse: Decodable {
     }
 }
 
-private struct DeviceAuthorizationRequest: Encodable {
-    let purpose: String
-    let challenge: String
-    let signature: String
-}
-
 private struct DeviceAuthorizationResponse: Decodable {
     let sensitiveActionGrant: String
 
     enum CodingKeys: String, CodingKey {
         case sensitiveActionGrant = "sensitive_action_grant"
-    }
-}
-
-struct AuthGateView: View {
-    @ObservedObject var authStore: AuthStore
-    @State private var isChoosingRestoreMethod = false
-
-    var body: some View {
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-FitnessTestSession"),
-           let userID = ProcessInfo.processInfo.environment["FITNESS_TEST_USER_ID"] {
-            AppShellView(authStore: authStore, session: .fitnessTest(userID: userID))
-        } else if ProcessInfo.processInfo.arguments.contains("-skipAuthForWeatherDebug") {
-            AppShellView(authStore: authStore, session: .preview)
-        } else {
-            authContent
-        }
-        #else
-        authContent
-        #endif
-    }
-
-    private var appleCredentialRevocations: NotificationCenter.Publisher {
-        NotificationCenter.default.publisher(for: .appleCredentialRevoked)
-    }
-
-    private var authContent: some View {
-        authStates
-            .modifier(AppleHealthAccessModifier())
-            .task { await authStore.bootstrap() }
-            .onReceive(appleCredentialRevocations) { _ in
-                Task { await authStore.handleAppleCredentialRevoked() }
-            }
-    }
-
-    @ViewBuilder
-    private var authStates: some View {
-        switch authStore.state {
-        case .checking:
-            ProgressView()
-        case .signedOut:
-            signInView(errorMessage: nil)
-        case .failed(let message):
-            signInView(errorMessage: message)
-        case .signingIn:
-            ProgressView("Signing in")
-        case .deletionScheduled(let deadline, let message):
-            deletionScheduledView(deadline: deadline, message: message)
-        case .authenticated(let session):
-            if session.profile.onboardingCompletedAt != nil {
-                AppShellView(authStore: authStore, session: session)
-                    .id(session.user.id)
-            } else {
-                OnboardingView(authStore: authStore, session: session)
-            }
-        }
-    }
-
-    private func signInView(errorMessage: String?) -> some View {
-        ZStack {
-            OnboardingSky(scene: .welcome)
-            GeometryReader { geometry in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        Spacer(minLength: geometry.size.height * 0.42)
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Conceptual Fitness")
-                                .font(.system(size: 40, weight: .bold, design: .rounded))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityAddTraits(.isHeader)
-                            Text("Sleep, recovery and training, turned into one clear daily picture.")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.8))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .foregroundStyle(.white)
-
-                        VStack(spacing: 12) {
-                            if let errorMessage {
-                                Label(errorMessage, systemImage: "exclamationmark.circle.fill")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(14)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .onboardingGlass(cornerRadius: 16)
-                                    .accessibilityLabel("Sign-in error: \(errorMessage)")
-                            }
-
-                            AppleSignInButton {
-                                Task { await authStore.signIn(with: .apple) }
-                            }
-                            .frame(height: SignInButtonMetrics.height)
-
-                            Button {
-                                Task { await authStore.signIn(with: .google) }
-                            } label: {
-                                Label("Continue with Google", systemImage: "person.crop.circle.badge.checkmark")
-                                    .font(.system(size: SignInButtonMetrics.fontSize, weight: .medium))
-                                    .frame(maxWidth: .infinity, minHeight: SignInButtonMetrics.height)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.black)
-                            .background(.white, in: Capsule())
-
-                            Button("Restore an account scheduled for deletion") {
-                                isChoosingRestoreMethod = true
-                            }
-                            .buttonStyle(OnboardingQuietButtonStyle())
-                            .font(.subheadline)
-                            .accessibilityHint("Signs in and restores the account if it is still within the 14-day recovery period")
-                            .confirmationDialog(
-                                "How did you sign in to that account?",
-                                isPresented: $isChoosingRestoreMethod,
-                                titleVisibility: .visible
-                            ) {
-                                Button("Restore with Apple") {
-                                    Task { await authStore.restoreDeletedAccount(using: .apple) }
-                                }
-                                Button("Restore with Google") {
-                                    Task { await authStore.restoreDeletedAccount(using: .google) }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 16)
-                    .frame(minHeight: geometry.size.height)
-                }
-                .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize)
-            }
-        }
-        .environment(\.colorScheme, .dark)
-    }
-
-    private func deletionScheduledView(deadline: Date, message: String?) -> some View {
-        ZStack {
-            AppBackground()
-
-            VStack(alignment: .leading, spacing: 20) {
-                Spacer()
-                Image(systemName: deadline > Date() ? "clock.badge.exclamationmark" : "trash.slash")
-                    .font(.system(size: 52, weight: .semibold))
-                    .foregroundStyle(deadline > Date() ? .orange : .secondary)
-                    .symbolRenderingMode(.hierarchical)
-
-                Text("Account deletion scheduled")
-                    .font(.title.bold())
-
-                Text(deadline > Date()
-                     ? "Your account is suspended and its app data is scheduled for permanent deletion on \(deadline.formatted(date: .long, time: .shortened))."
-                     : "The scheduled deletion time has arrived. Ask the server to confirm whether restoration is still available.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if let message {
-                    Text(message)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.red)
-                        .accessibilityLabel("Restoration error: \(message)")
-                }
-
-                Button {
-                    if let provider = authStore.deletionSignInProvider {
-                        Task { await authStore.restoreDeletedAccount(using: provider) }
-                    } else {
-                        isChoosingRestoreMethod = true
-                    }
-                } label: {
-                    Label("Restore account", systemImage: "arrow.uturn.backward.circle.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .accessibilityHint("Sign in the same way as before to cancel the deletion")
-                .confirmationDialog(
-                    "How did you sign in to that account?",
-                    isPresented: $isChoosingRestoreMethod,
-                    titleVisibility: .visible
-                ) {
-                    Button("Restore with Apple") {
-                        Task { await authStore.restoreDeletedAccount(using: .apple) }
-                    }
-                    Button("Restore with Google") {
-                        Task { await authStore.restoreDeletedAccount(using: .google) }
-                    }
-                }
-
-                if deadline <= Date() {
-                    Button("Return to sign in") {
-                        authStore.continueAfterRecoveryPeriod()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .accessibilityHint("Returns to the sign-in screen to start a new account")
-                }
-
-                Spacer()
-            }
-            .padding(28)
-        }
-    }
-}
-
-private enum SignInButtonMetrics {
-    static let height: CGFloat = 50
-    static let fontSize: CGFloat = 19
-}
-
-private struct AppleSignInButton: View {
-    let action: () -> Void
-    @State private var services: SignInServicesProviding?
-
-    var body: some View {
-        ZStack {
-            if let services {
-                AppleSignInControl(services: services, action: action)
-            } else {
-                placeholder
-            }
-        }
-        .task { services = await SignInServices.load().value }
-    }
-
-    private var placeholder: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: "apple.logo")
-                    .font(.system(size: 15))
-                    .offset(y: -1)
-                    .accessibilityHidden(true)
-                Text("Continue with Apple")
-                    .font(.system(size: SignInButtonMetrics.fontSize, weight: .medium))
-            }
-            .frame(maxWidth: .infinity, minHeight: SignInButtonMetrics.height)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.black)
-        .background(.white, in: Capsule())
-    }
-}
-
-private struct AppleSignInControl: UIViewRepresentable {
-    let services: SignInServicesProviding
-    let action: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(action: action)
-    }
-
-    func makeUIView(context: Context) -> UIView {
-        let coordinator = context.coordinator
-        return services.appleButton(cornerRadius: SignInButtonMetrics.height / 2) { coordinator.action() }
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.action = action
-    }
-
-    final class Coordinator {
-        var action: () -> Void
-
-        init(action: @escaping () -> Void) {
-            self.action = action
-        }
-    }
-}
-
-#if DEBUG
-private extension AuthSession {
-    static func fitnessTest(userID: String) -> AuthSession {
-        AuthSession(
-            user: AuthUser(
-                id: userID,
-                email: "fitness-test@local.invalid",
-                firstName: "Test",
-                lastName: "User"
-            ),
-            healthConnection: HealthConnectionStatus(
-                provider: "google_health",
-                status: .connected,
-                connectedAt: nil,
-                lastSyncAt: nil,
-                lastError: nil
-            ),
-            profile: AuthProfileStatus(
-                onboardingCompletedAt: FitnessDate.string(Date().addingTimeInterval(-30 * 86400)),
-                weatherEnabled: false
-            )
-        )
-    }
-}
-#endif
-
-final class DeviceSigningKeyStore {
-    private let tag = Data("com.conceptualfitness.device-signing-key.v1".utf8)
-
-    func enrollmentAvailabilityError() -> SensitiveActionError? {
-        guard Self.secureEnclaveAvailable else {
-            return .secureEnclaveUnavailable
-        }
-        let context = LAContext()
-        var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            return .authenticationUnavailable
-        }
-        return nil
-    }
-
-    func publicKeyBase64() throws -> String {
-        let key = try privateKey()
-        guard let publicKey = SecKeyCopyPublicKey(key),
-              let representation = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?,
-              representation.count == 65,
-              representation.first == 0x04
-        else {
-            throw SensitiveActionError.signingKeyUnavailable
-        }
-        return representation.base64EncodedString()
-    }
-
-    func replaceKeyAndGetPublicKeyBase64() throws -> String {
-        deleteKey()
-        return try publicKeyBase64()
-    }
-
-    func signatureBase64(for message: Data, reason: String) async throws -> String {
-        guard Self.secureEnclaveAvailable else {
-            throw SensitiveActionError.secureEnclaveUnavailable
-        }
-        let context = LAContext()
-        var policyError: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
-            throw policyError ?? SensitiveActionError.authenticationUnavailable
-        }
-        do {
-            try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
-        } catch {
-            throw error
-        }
-        let key = try existingPrivateKey(authenticationContext: context)
-        var error: Unmanaged<CFError>?
-        guard let signature = SecKeyCreateSignature(
-            key,
-            .ecdsaSignatureMessageX962SHA256,
-            message as CFData,
-            &error
-        ) as Data? else {
-            if let error { throw error.takeRetainedValue() }
-            throw SensitiveActionError.signingKeyUnavailable
-        }
-        return signature.base64EncodedString()
-    }
-
-    func deleteKey() {
-        SecItemDelete(keyQuery() as CFDictionary)
-    }
-
-    private func privateKey() throws -> SecKey {
-        if let key = try? existingPrivateKey(authenticationContext: nil) {
-            return key
-        }
-        guard Self.secureEnclaveAvailable else {
-            throw SensitiveActionError.secureEnclaveUnavailable
-        }
-        var accessError: Unmanaged<CFError>?
-        guard let accessControl = SecAccessControlCreateWithFlags(
-            nil,
-            kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            [.privateKeyUsage, .userPresence],
-            &accessError
-        ) else {
-            if let accessError { throw accessError.takeRetainedValue() }
-            throw SensitiveActionError.signingKeyUnavailable
-        }
-        let attributes: [String: Any] = [
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeySizeInBits as String: 256,
-            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
-            kSecPrivateKeyAttrs as String: [
-                kSecAttrIsPermanent as String: true,
-                kSecAttrApplicationTag as String: tag,
-                kSecAttrAccessControl as String: accessControl,
-            ],
-        ]
-        var keyError: Unmanaged<CFError>?
-        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &keyError) else {
-            if let keyError { throw keyError.takeRetainedValue() }
-            throw SensitiveActionError.signingKeyUnavailable
-        }
-        return key
-    }
-
-    private func existingPrivateKey(authenticationContext: LAContext?) throws -> SecKey {
-        var query = keyQuery()
-        query[kSecReturnRef as String] = true
-        if let authenticationContext {
-            query[kSecUseAuthenticationContext as String] = authenticationContext
-        }
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let key = result as! SecKey?
-        else {
-            throw SensitiveActionError.signingKeyUnavailable
-        }
-        return key
-    }
-
-    private func keyQuery() -> [String: Any] {
-        [
-            kSecClass as String: kSecClassKey,
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrApplicationTag as String: tag,
-        ]
-    }
-
-    private static var secureEnclaveAvailable: Bool {
-        #if targetEnvironment(simulator)
-        false
-        #else
-        SecureEnclave.isAvailable
-        #endif
-    }
-}
-
-class KeychainStore {
-    private let service: String
-    private let refreshAccount = "refresh-token"
-    private let deviceAccount = "device-id"
-    private let cachedSessionAccount = "verified-session"
-    private let appleUserAccount = "apple-user-id"
-    #if DEBUG
-    private let debugSeedAccount = "debug-seed-refresh-token"
-    #endif
-
-    init(service: String = "com.conceptualfitness.auth") {
-        self.service = service
-    }
-
-    var appleUserID: String? {
-        get { read(account: appleUserAccount) }
-        set {
-            if let newValue {
-                save(newValue, account: appleUserAccount)
-            } else {
-                delete(account: appleUserAccount)
-            }
-        }
-    }
-
-    private struct CachedSession: Codable {
-        let baseURL: String
-        let session: AuthSession
-    }
-
-    func cacheSession(_ session: AuthSession, baseURL: URL) {
-        guard let data = try? JSONEncoder().encode(CachedSession(baseURL: baseURL.absoluteString, session: session)),
-              let value = String(data: data, encoding: .utf8) else { return }
-        save(value, account: cachedSessionAccount)
-    }
-
-    func cachedSession(baseURL: URL) -> AuthSession? {
-        guard let value = read(account: cachedSessionAccount),
-              let cached = try? JSONDecoder().decode(CachedSession.self, from: Data(value.utf8)),
-              cached.baseURL == baseURL.absoluteString else { return nil }
-        return cached.session
-    }
-
-    var refreshToken: String? {
-        get { read(account: refreshAccount) }
-        set {
-            if let newValue {
-                save(newValue, account: refreshAccount)
-            } else {
-                delete(account: refreshAccount)
-            }
-        }
-    }
-
-    var deviceID: String {
-        if let existing = read(account: deviceAccount) {
-            return existing
-        }
-        let next = UUID().uuidString + "-" + UUID().uuidString
-        save(next, account: deviceAccount)
-        return next
-    }
-
-    #if DEBUG
-    func debugSeed(refreshToken: String, deviceID: String) -> Bool {
-        guard !refreshToken.isEmpty, !deviceID.isEmpty,
-              read(account: debugSeedAccount) != refreshToken
-        else { return false }
-        clearTokens()
-        save(refreshToken, account: debugSeedAccount)
-        save(deviceID, account: deviceAccount)
-        self.refreshToken = refreshToken
-        return true
-    }
-    #endif
-
-    func clearTokens() {
-        delete(account: refreshAccount)
-        delete(account: cachedSessionAccount)
-        delete(account: appleUserAccount)
-    }
-
-    func read(account: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data
-        else {
-            return nil
-        }
-        return String(data: data, encoding: .utf8)
-    }
-
-    func save(_ value: String, account: String) {
-        let data = Data(value.utf8)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let attributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        if SecItemUpdate(query as CFDictionary, attributes as CFDictionary) != errSecSuccess {
-            var add = query
-            add.merge(attributes) { _, new in new }
-            SecItemAdd(add as CFDictionary, nil)
-        }
-    }
-
-    func delete(account: String) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
     }
 }

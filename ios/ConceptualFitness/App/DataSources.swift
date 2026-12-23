@@ -1,10 +1,9 @@
 import SwiftUI
 
-private struct ConnectionChangeResponse: Decodable {}
-
 extension HealthConnectionStatus {
     var device: DataSourceDevice? { DataSourceDevice(provider: provider) }
     var activeDevice: DataSourceDevice? { status == .disconnected ? nil : device }
+    var connectedDevice: DataSourceDevice? { status == .connected ? device : nil }
 }
 
 extension AuthStore {
@@ -32,7 +31,7 @@ extension AuthStore {
             return "Apple Health access couldn’t be requested. Try again."
         }
         do {
-            let _: ConnectionChangeResponse = try await authenticatedJSON(
+            let _: EmptyResponse = try await authenticatedJSON(
                 path: "/connections/apple-health", method: "POST", body: [String: String]()
             )
             let session = try await refreshSession()
@@ -47,7 +46,7 @@ extension AuthStore {
         if device == .appleWatch { AppleHealthSync.shared.disable() }
         do {
             let body: [String: Bool] = device == .fitbit ? ["revoke": true] : [:]
-            let _: ConnectionChangeResponse = try await authenticatedJSON(path: device.disconnectPath, method: "POST", body: body)
+            let _: EmptyResponse = try await authenticatedJSON(path: device.disconnectPath, method: "POST", body: body)
             try await refreshSession()
             return nil
         } catch {
@@ -91,7 +90,7 @@ struct DeviceChoiceList: View {
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(device.title).font(.headline)
-                Text(device.detail).font(.subheadline).foregroundStyle(.secondary)
+                Text(device.detail).secondaryNote(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
                 if connected == device {
                     Text("Connected").font(.caption.weight(.semibold)).foregroundStyle(.green)
@@ -143,7 +142,7 @@ struct DataSourcesView: View {
     var body: some View {
         Form {
             Section {
-                DeviceChoiceList(selection: $selection, connected: connection?.status == .connected ? active : nil)
+                DeviceChoiceList(selection: $selection, connected: connection?.connectedDevice)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             } footer: {
@@ -161,11 +160,11 @@ struct DataSourcesView: View {
                 if isUpdating {
                     ProgressView("Updating connection…")
                 } else if let selection {
-                    if selection == active && connection?.status == .connected {
+                    if selection == connection?.connectedDevice {
                         Button("Disconnect \(selection.shortName)", role: .destructive) { confirmsDisconnect = true }
                     } else {
                         Button(selection == active ? "Reconnect \(selection.shortName)" : "Connect \(selection.shortName)") {
-                            if let active, active != selection, connection?.status == .connected {
+                            if let connected = connection?.connectedDevice, connected != selection {
                                 pendingSwitch = selection
                             } else {
                                 Task { await connect(selection) }
@@ -179,7 +178,7 @@ struct DataSourcesView: View {
                 }
             }
 
-            if active != nil && connection?.status == .connected {
+            if connection?.connectedDevice != nil {
                 Section("Sync") {
                     LabeledContent("Last synced", value: coordinator.lastSyncAt?.formatted(date: .abbreviated, time: .shortened) ?? "Not synced yet")
                     if let connected = DashboardFormatters.parseBackendDateTime(connection?.connectedAt) {
@@ -187,7 +186,7 @@ struct DataSourcesView: View {
                     }
                     if let message = coordinator.failureMessage { Text(message).foregroundStyle(.secondary) }
                     if active == .appleWatch && coordinator.appleHealthLooksEmpty {
-                        Text(AppleHealthCopy.noData).font(.footnote).foregroundStyle(.secondary)
+                        Text(AppleHealthCopy.noData).secondaryNote()
                     }
                     Button(coordinator.isSyncing ? "Syncing…" : "Sync now") { Task { await coordinator.retry() } }
                         .disabled(coordinator.isSyncing)
@@ -245,8 +244,7 @@ struct ConnectSourceCard<Destination: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             Label(title, systemImage: needsAttention ? "exclamationmark.triangle" : "link.badge.plus")
                 .font(.headline)
-            Text(message)
-                .font(.subheadline).foregroundStyle(.secondary)
+            Text(message).secondaryNote(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             NavigationLink(needsAttention ? "Reconnect" : "Choose a device", destination: destination)
                 .buttonStyle(.borderedProminent)

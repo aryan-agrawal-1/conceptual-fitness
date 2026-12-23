@@ -308,17 +308,10 @@ extension JournalSnapshot {
 }
 
 enum JournalCoding {
-    static let fractionalSeconds = internetFormatter([.withInternetDateTime, .withFractionalSeconds])
-    static let wholeSeconds = internetFormatter([.withInternetDateTime])
+    static let fractionalSeconds = DashboardFormatters.fractionalInternetDateTime
+    static let wholeSeconds = DashboardFormatters.internetDateTime
     private static let zones = OSAllocatedUnfairLock(initialState: [String: TimeZone]())
     private static let quickRange = 0.0..<4_102_444_800.0
-
-    private static func internetFormatter(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = .gmt
-        formatter.formatOptions = options
-        return formatter
-    }
 
     static func encoder() -> JSONEncoder {
         let encoder = JSONEncoder()

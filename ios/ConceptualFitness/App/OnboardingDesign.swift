@@ -30,6 +30,8 @@ enum OnboardingPalette {
     static let readiness = Color(red: 0.30, green: 0.85, blue: 0.52)
     static let sleep = Color(red: 0.50, green: 0.56, blue: 1.0)
     static let strain = Color(red: 1.0, green: 0.60, blue: 0.24)
+    static let teal = Color(red: 0.55, green: 0.98, blue: 0.86)
+    static let ink = Color(red: 0.08, green: 0.10, blue: 0.24)
 }
 
 struct OnboardingSky: View {
@@ -98,6 +100,21 @@ private struct OnboardingSkyArt: View {
         Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
     }
 
+    private func line(_ points: CGPoint..., closed: Bool = false) -> Path {
+        Path { path in
+            path.addLines(points)
+            if closed { path.closeSubpath() }
+        }
+    }
+
+    private func strokeHalo(
+        _ path: Path, _ color: Color, lineWidth: CGFloat, blur: CGFloat, _ context: GraphicsContext
+    ) {
+        var halo = context
+        halo.addFilter(.blur(radius: blur))
+        halo.stroke(path, with: .color(color), lineWidth: lineWidth)
+    }
+
     private func glow(_ center: CGPoint, _ radius: CGFloat, _ color: Color, _ strength: Double, _ context: inout GraphicsContext) {
         context.fill(dot(center, radius), with: .radialGradient(
             Gradient(colors: [color.opacity(strength), color.opacity(0)]),
@@ -122,15 +139,16 @@ private struct OnboardingSkyArt: View {
         for (index, ring) in rings.enumerated() {
             let breathe = 0.06 * sin(time * 0.6 + Double(index))
             let start = Angle(radians: time * ring.3 - .pi / 2)
-            var track = Path()
-            track.addArc(center: center, radius: ring.1 * scale, startAngle: .zero, endAngle: .degrees(360), clockwise: false)
+            func arc(from start: Angle, to end: Angle) -> Path {
+                Path { $0.addArc(center: center, radius: ring.1 * scale, startAngle: start, endAngle: end, clockwise: false) }
+            }
+            let track = arc(from: .zero, to: .degrees(360))
             context.stroke(track, with: .color(ring.0.opacity(0.18)), style: StrokeStyle(lineWidth: 14 * scale))
-            var arc = Path()
-            arc.addArc(center: center, radius: ring.1 * scale, startAngle: start, endAngle: start + .radians(2 * .pi * (ring.2 + breathe)), clockwise: false)
+            let progress = arc(from: start, to: start + .radians(2 * .pi * (ring.2 + breathe)))
             var glowContext = context
             glowContext.addFilter(.blur(radius: 8 * scale))
-            glowContext.stroke(arc, with: .color(ring.0.opacity(0.7)), style: StrokeStyle(lineWidth: 16 * scale, lineCap: .round))
-            context.stroke(arc, with: .color(ring.0), style: StrokeStyle(lineWidth: 14 * scale, lineCap: .round))
+            glowContext.stroke(progress, with: .color(ring.0.opacity(0.7)), style: StrokeStyle(lineWidth: 16 * scale, lineCap: .round))
+            context.stroke(progress, with: .color(ring.0), style: StrokeStyle(lineWidth: 14 * scale, lineCap: .round))
         }
     }
 
@@ -141,11 +159,12 @@ private struct OnboardingSkyArt: View {
         let sun = CGPoint(x: center.x + radius * 0.74, y: center.y - radius * 0.70)
         for ray in 0..<14 {
             let angle = Double(ray) / 14 * 2 * .pi + time * 0.04
-            var path = Path()
-            path.move(to: sun)
-            path.addLine(to: CGPoint(x: sun.x + cos(angle - 0.05) * size.width, y: sun.y + sin(angle - 0.05) * size.width))
-            path.addLine(to: CGPoint(x: sun.x + cos(angle + 0.05) * size.width, y: sun.y + sin(angle + 0.05) * size.width))
-            path.closeSubpath()
+            let path = line(
+                sun,
+                CGPoint(x: sun.x + cos(angle - 0.05) * size.width, y: sun.y + sin(angle - 0.05) * size.width),
+                CGPoint(x: sun.x + cos(angle + 0.05) * size.width, y: sun.y + sin(angle + 0.05) * size.width),
+                closed: true
+            )
             context.fill(path, with: .radialGradient(Gradient(colors: [gold.opacity(0.14), gold.opacity(0)]), center: sun, startRadius: 20, endRadius: size.width * 0.8))
         }
         glow(sun, radius * 1.5, gold, 0.6, &context)
@@ -187,7 +206,7 @@ private struct OnboardingSkyArt: View {
     }
 
     private func drawPulse(_ time: Double, _ context: inout GraphicsContext, _ size: CGSize) {
-        let teal = Color(red: 0.55, green: 0.98, blue: 0.86)
+        let teal = OnboardingPalette.teal
         glow(CGPoint(x: size.width / 2, y: size.height * 0.28), size.width * 0.75, teal, 0.18, &context)
         let baseline = size.height * 0.26
         let sweep = (time * 0.25).truncatingRemainder(dividingBy: 1)
@@ -205,11 +224,18 @@ private struct OnboardingSkyArt: View {
         context.stroke(line, with: .color(teal.opacity(0.18)), lineWidth: 2)
         let head = CGFloat(sweep) * size.width
         var lit = context
-        lit.clip(to: Path(CGRect(x: head - size.width * 0.45, y: 0, width: size.width * 0.45, height: size.height)))
+        let tail = size.width * 0.45
+        lit.clip(to: Path(CGRect(x: head - tail, y: 0, width: tail, height: size.height)))
+        func fade(into color: Color) -> GraphicsContext.Shading {
+            .linearGradient(
+                Gradient(colors: [teal.opacity(0), color]),
+                startPoint: CGPoint(x: head - tail, y: 0), endPoint: CGPoint(x: head, y: 0)
+            )
+        }
         var glowing = lit
         glowing.addFilter(.blur(radius: 6))
-        glowing.stroke(line, with: .linearGradient(Gradient(colors: [teal.opacity(0), teal]), startPoint: CGPoint(x: head - size.width * 0.45, y: 0), endPoint: CGPoint(x: head, y: 0)), lineWidth: 6)
-        lit.stroke(line, with: .linearGradient(Gradient(colors: [teal.opacity(0), .white]), startPoint: CGPoint(x: head - size.width * 0.45, y: 0), endPoint: CGPoint(x: head, y: 0)), lineWidth: 2.5)
+        glowing.stroke(line, with: fade(into: teal), lineWidth: 6)
+        lit.stroke(line, with: fade(into: .white), lineWidth: 2.5)
         for index in 0..<22 {
             let drift = (time * (6 + noise(index, 7) * 10) + noise(index, 8) * Double(size.height)).truncatingRemainder(dividingBy: Double(size.height))
             context.fill(dot(CGPoint(x: noise(index, 9) * size.width, y: size.height - drift), 1 + noise(index, 10) * 1.6), with: .color(teal.opacity(0.3)))
@@ -231,10 +257,8 @@ private struct OnboardingSkyArt: View {
         }
         for zone in 0...5 {
             let x = frame.minX + frame.width * CGFloat(zone) / 5
-            var line = Path()
-            line.move(to: CGPoint(x: x, y: frame.minY))
-            line.addLine(to: CGPoint(x: x, y: frame.maxY))
-            context.stroke(line, with: .color(.white.opacity(0.07)), style: StrokeStyle(lineWidth: 1, dash: [3, 5]))
+            let divider = line(CGPoint(x: x, y: frame.minY), CGPoint(x: x, y: frame.maxY))
+            context.stroke(divider, with: .color(.white.opacity(0.07)), style: StrokeStyle(lineWidth: 1, dash: [3, 5]))
         }
         for reference in [1.67, 1.92] {
             context.stroke(curve(reference), with: .color(.white.opacity(0.16)), lineWidth: 1.5)
@@ -245,9 +269,7 @@ private struct OnboardingSkyArt: View {
         area.closeSubpath()
         context.fill(area, with: .linearGradient(Gradient(colors: [orange.opacity(0.34), orange.opacity(0)]),
                                                  startPoint: CGPoint(x: 0, y: frame.minY), endPoint: CGPoint(x: 0, y: frame.maxY)))
-        var halo = context
-        halo.addFilter(.blur(radius: 7))
-        halo.stroke(curve(coefficient), with: .color(orange.opacity(0.8)), lineWidth: 6)
+        strokeHalo(curve(coefficient), orange.opacity(0.8), lineWidth: 6, blur: 7, context)
         context.stroke(curve(coefficient), with: .linearGradient(Gradient(colors: [orange.opacity(0.3), .white]),
                                                                  startPoint: CGPoint(x: frame.minX, y: 0), endPoint: CGPoint(x: frame.maxX, y: 0)),
                        style: StrokeStyle(lineWidth: 3, lineCap: .round))
@@ -259,31 +281,25 @@ private struct OnboardingSkyArt: View {
     }
 
     private func drawHeight(_ centimetres: Double, _ context: inout GraphicsContext, _ size: CGSize) {
-        let teal = Color(red: 0.55, green: 0.98, blue: 0.86)
+        let teal = OnboardingPalette.teal
         let floor: CGFloat = 252
         let perCentimetre: CGFloat = 0.6
         let middle = size.width / 2
         glow(CGPoint(x: middle, y: 180), size.width * 0.7, teal, 0.16, &context)
         let ruler = middle + 74
-        var spine = Path()
-        spine.move(to: CGPoint(x: ruler, y: floor))
-        spine.addLine(to: CGPoint(x: ruler, y: floor - 235 * perCentimetre))
+        let spine = line(CGPoint(x: ruler, y: floor), CGPoint(x: ruler, y: floor - 235 * perCentimetre))
         context.stroke(spine, with: .color(.white.opacity(0.25)), lineWidth: 1)
         for mark in stride(from: 0, through: 230, by: 10) {
             let y = floor - CGFloat(mark) * perCentimetre
             let major = mark % 50 == 0
-            var tick = Path()
-            tick.move(to: CGPoint(x: ruler, y: y))
-            tick.addLine(to: CGPoint(x: ruler + (major ? 14 : 7), y: y))
+            let tick = line(CGPoint(x: ruler, y: y), CGPoint(x: ruler + (major ? 14 : 7), y: y))
             context.stroke(tick, with: .color(.white.opacity(major ? 0.5 : 0.25)), lineWidth: 1)
             if major && mark > 0 {
                 context.draw(Text("\(mark)").font(.system(.caption2, design: .rounded, weight: .semibold)).foregroundStyle(.white.opacity(0.5)),
                              at: CGPoint(x: ruler + 30, y: y))
             }
         }
-        var ground = Path()
-        ground.move(to: CGPoint(x: middle - 110, y: floor))
-        ground.addLine(to: CGPoint(x: ruler + 14, y: floor))
+        let ground = line(CGPoint(x: middle - 110, y: floor), CGPoint(x: ruler + 14, y: floor))
         context.stroke(ground, with: .color(.white.opacity(0.25)), lineWidth: 1)
 
         let tall = CGFloat(centimetres) * perCentimetre
@@ -293,18 +309,14 @@ private struct OnboardingSkyArt: View {
         let wide = tall * figure.size.width / max(figure.size.height, 1)
         context.draw(figure, in: CGRect(x: middle - 22 - wide / 2, y: floor - tall, width: wide, height: tall))
 
-        var marker = Path()
-        marker.move(to: CGPoint(x: middle - 70, y: floor - tall))
-        marker.addLine(to: CGPoint(x: ruler + 14, y: floor - tall))
-        var halo = context
-        halo.addFilter(.blur(radius: 5))
-        halo.stroke(marker, with: .color(teal.opacity(0.9)), lineWidth: 4)
+        let marker = line(CGPoint(x: middle - 70, y: floor - tall), CGPoint(x: ruler + 14, y: floor - tall))
+        strokeHalo(marker, teal.opacity(0.9), lineWidth: 4, blur: 5, context)
         context.stroke(marker, with: .color(.white), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
         context.fill(dot(CGPoint(x: ruler, y: floor - tall), 4), with: .color(.white))
     }
 
     private func drawScale(_ reading: Double, _ context: inout GraphicsContext, _ size: CGSize) {
-        let teal = Color(red: 0.55, green: 0.98, blue: 0.86)
+        let teal = OnboardingPalette.teal
         let middle = size.width / 2
         let base: CGFloat = 222
         let spacing: CGFloat = 9
@@ -314,27 +326,23 @@ private struct OnboardingSkyArt: View {
             let x = middle + (CGFloat(mark) - CGFloat(reading)) * spacing
             let fade = max(0, 1 - pow(abs(x - middle) / middle, 2))
             let major = mark % 10 == 0
-            var tick = Path()
-            tick.move(to: CGPoint(x: x, y: base))
-            tick.addLine(to: CGPoint(x: x, y: base - (major ? 38 : mark % 5 == 0 ? 26 : 16)))
+            let length: CGFloat = major ? 38 : mark % 5 == 0 ? 26 : 16
+            let tick = line(CGPoint(x: x, y: base), CGPoint(x: x, y: base - length))
             context.stroke(tick, with: .color(.white.opacity((major ? 0.75 : 0.35) * fade)), style: StrokeStyle(lineWidth: major ? 2 : 1, lineCap: .round))
             if major {
                 context.draw(Text("\(mark)").font(.system(.footnote, design: .rounded, weight: .semibold)).foregroundStyle(.white.opacity(0.6 * fade)),
                              at: CGPoint(x: x, y: base + 18))
             }
         }
-        var needle = Path()
-        needle.move(to: CGPoint(x: middle, y: base + 4))
-        needle.addLine(to: CGPoint(x: middle, y: base - 64))
-        var halo = context
-        halo.addFilter(.blur(radius: 6))
-        halo.stroke(needle, with: .color(teal), lineWidth: 6)
+        let needle = line(CGPoint(x: middle, y: base + 4), CGPoint(x: middle, y: base - 64))
+        strokeHalo(needle, teal, lineWidth: 6, blur: 6, context)
         context.stroke(needle, with: .color(.white), style: StrokeStyle(lineWidth: 3, lineCap: .round))
-        var cap = Path()
-        cap.move(to: CGPoint(x: middle - 8, y: base - 78))
-        cap.addLine(to: CGPoint(x: middle + 8, y: base - 78))
-        cap.addLine(to: CGPoint(x: middle, y: base - 66))
-        cap.closeSubpath()
+        let cap = line(
+            CGPoint(x: middle - 8, y: base - 78),
+            CGPoint(x: middle + 8, y: base - 78),
+            CGPoint(x: middle, y: base - 66),
+            closed: true
+        )
         context.fill(cap, with: .color(.white))
     }
 
@@ -385,14 +393,26 @@ struct OnboardingHeadline: View {
     }
 }
 
+struct OnboardingErrorLabel: View {
+    let message: String
+
+    var body: some View {
+        Label(message, systemImage: "exclamationmark.circle.fill")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onboardingGlass(cornerRadius: 16)
+    }
+}
+
 struct OnboardingPrimaryButtonStyle: ButtonStyle {
-    var ink: Color = Color(red: 0.08, green: 0.10, blue: 0.24)
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
-            .foregroundStyle(ink)
+            .foregroundStyle(OnboardingPalette.ink)
             .frame(maxWidth: .infinity, minHeight: 56)
             .background(.white.opacity(isEnabled ? 1 : 0.45), in: Capsule())
             .shadow(color: .white.opacity(isEnabled ? 0.25 : 0), radius: 16)

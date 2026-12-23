@@ -1,5 +1,10 @@
-import CoreLocation
 import SwiftUI
+
+extension Text {
+    func secondaryNote(_ font: Font = .footnote) -> Text {
+        self.font(font).foregroundStyle(.secondary)
+    }
+}
 
 struct ProfileSaveForm<Content: View>: View {
     let title: String
@@ -87,7 +92,7 @@ struct ProfileDetailsEditor: View {
         _lastName = State(initialValue: user?.lastName ?? "")
         _ageEntry = State(initialValue: profile.dateOfBirth != nil ? "date" : profile.birthYear != nil ? "year" : "none")
         _birthYear = State(initialValue: profile.birthYear.map(String.init) ?? "")
-        _dateOfBirth = State(initialValue: profile.dateOfBirth.flatMap(Self.dateFormatter.date) ?? Calendar.current.date(byAdding: .year, value: -30, to: Date())!)
+        _dateOfBirth = State(initialValue: profile.dateOfBirth.flatMap(ScoreDateFormatters.apiDate.date) ?? Calendar.current.date(byAdding: .year, value: -30, to: Date())!)
         _sex = State(initialValue: profile.sex ?? "")
         _timezone = State(initialValue: profile.timezone)
     }
@@ -98,7 +103,7 @@ struct ProfileDetailsEditor: View {
                 TextField("First name", text: $firstName).textContentType(.givenName)
                 TextField("Last name (optional)", text: $lastName).textContentType(.familyName)
                 Text(user?.email ?? "Email unavailable").foregroundStyle(.secondary)
-                Text("Your email comes from the account you sign in with.").font(.caption).foregroundStyle(.secondary)
+                Text("Your email comes from the account you sign in with.").secondaryNote(.caption)
             }
             Section("Body details") {
                 Picker("Birth details", selection: $ageEntry) {
@@ -107,7 +112,7 @@ struct ProfileDetailsEditor: View {
                     Text("Birth year only").tag("year")
                 }
                 if ageEntry == "date" {
-                    DatePicker("Date of birth", selection: $dateOfBirth, in: Self.dateFormatter.date(from: "1900-01-01")!...Date(), displayedComponents: .date)
+                    DatePicker("Date of birth", selection: $dateOfBirth, in: ScoreDateFormatters.apiDate.date(from: "1900-01-01")!...Date(), displayedComponents: .date)
                 } else if ageEntry == "year" {
                     TextField("Birth year", text: $birthYear).keyboardType(.numberPad)
                 }
@@ -117,14 +122,16 @@ struct ProfileDetailsEditor: View {
                     Text("Male").tag("male")
                     Text("Prefer not to say").tag("not_specified")
                 }
-                Text("These details help estimates that depend on age and body metrics.").font(.caption).foregroundStyle(.secondary)
+                Text("These details help estimates that depend on age and body metrics.")
+                    .secondaryNote(.caption)
             }
             Section("Local days") {
                 Picker("Timezone", selection: $timezone) {
                     ForEach(Array(Set(TimeZone.knownTimeZoneIdentifiers + [timezone])).sorted(), id: \.self) { Text($0).tag($0) }
                 }
                 .pickerStyle(.navigationLink)
-                Text("Sleep, workouts, and daily records use this timezone.").font(.caption).foregroundStyle(.secondary)
+                Text("Sleep, workouts, and daily records use this timezone.")
+                    .secondaryNote(.caption)
             }
         }
     }
@@ -146,19 +153,11 @@ struct ProfileDetailsEditor: View {
             try await store.authStore.updateName(firstName: first, lastName: last.isEmpty ? nil : last)
         }
         try await store.update([
-            "date_of_birth": ageEntry == "date" ? .text(Self.dateFormatter.string(from: dateOfBirth)) : .null,
+            "date_of_birth": ageEntry == "date" ? .text(ScoreDateFormatters.apiDate.string(from: dateOfBirth)) : .null,
             "birth_year": ageEntry == "year" ? .number(Double(birthYear)!) : .null,
             "sex": .optionalText(sex), "timezone": .text(timezone)
         ])
     }
-
-    private static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
 }
 
 struct ProfileGoalsEditor: View {
@@ -251,7 +250,7 @@ struct ProfileUnitsEditor: View {
             Section {
                 Picker("Display units", selection: $units) { ForEach(ProfileUnits.allCases) { Text($0.title).tag($0) } }
                 Text("Metric uses cm, kg, km, and °C. Imperial uses inches, lb, miles, and °F. Workout entries use the selected units; saved measurements retain their original precision.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .secondaryNote()
             }
         }
     }
