@@ -11,18 +11,25 @@ struct HeartRateDetailView: View {
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .day,
             backendBaseURL: client.baseURL,
-            cached: { date, timeframe in
-                client.cachedDetail(.heartRate, date: date, timeframe: timeframe)
-            },
-            load: { date, timeframe in
-                try await client.loadHeartRateDetail(date: date, timeframe: timeframe)
-            },
+            cached: { client.cachedDetail(.heartRate, date: $0, timeframe: $1) },
+            load: client.loadHeartRateDetail,
             prepare: HeartRateChartData.init
         ) { detail, chartData, timeframe in
             VStack(alignment: .leading, spacing: 18) {
                 HeartRateSummaryPanel(detail: detail, timeframe: timeframe)
-                HeartRateChartPanel(intraday: detail.intraday, chartData: chartData, timeframe: timeframe)
-                HeartRateZonesExplanationPanel()
+                HeartRateChartPanel(
+                    intraday: detail.intraday,
+                    chartData: chartData,
+                    timeframe: timeframe
+                )
+                MetricExplanationPanel(
+                    title: "What HR Zones Mean",
+                    systemImage: "heart.text.square.fill",
+                    paragraphs: [
+                        "Heart rate zones group your time by intensity, from easy aerobic work through harder threshold efforts.",
+                        "More time in higher zones usually means more cardiovascular stress, while lower zones are useful for recovery, base fitness, and steady volume."
+                    ]
+                )
                 HeartRateZonesPanel(zones: detail.zones)
                 HeartRateDriversPanel(detail: detail, timeframe: timeframe)
             }
@@ -34,10 +41,6 @@ private struct HeartRateSummaryPanel: View {
     let detail: HeartRateDetail
     let timeframe: ScoreTimeframe
 
-    private var latestPoint: HeartRateChartPoint? {
-        detail.series.last(where: { $0.value != nil || $0.minValue != nil || $0.maxValue != nil })
-    }
-
     var body: some View {
         MetricHeroPanel(
             eyebrow: "Heart rhythm",
@@ -47,9 +50,12 @@ private struct HeartRateSummaryPanel: View {
             caption: timeframe == .day ? "daily avg" : timeframe == .year ? "year avg" : "period avg",
             accent: HealthTheme.heartRate,
             stats: [
-                MetricHeroStat(title: "Range", value: rangeText ?? "--", tint: HealthTheme.heartRate),
-                MetricHeroStat(title: "Trend", value: metricHeroTrendText(detail.summary.trend), tint: heartRateHeroTrendColor(detail.summary.trend)),
-                MetricHeroStat(title: timeframe == .day ? "Source" : "Window", value: timeframe == .day ? "Daily summary" : timeframe.title, tint: .secondary)
+                MetricHeroStat(title: "Range", value: rangeText ?? "--"),
+                MetricHeroStat(title: "Trend", value: metricHeroTrendText(detail.summary.trend)),
+                MetricHeroStat(
+                    title: timeframe == .day ? "Source" : "Window",
+                    value: timeframe == .day ? "Daily summary" : timeframe.title
+                )
             ],
             accessibilityLabel: "Average heart rate \(detail.summary.primaryValue?.clean ?? "no value") beats per minute"
         )
@@ -65,8 +71,10 @@ private struct HeartRateSummaryPanel: View {
     }
 
     private var rangeText: String? {
-        guard let point = latestPoint, let min = point.minValue, let max = point.maxValue else { return nil }
-        return "\(min.clean)-\(max.clean) bpm"
+        let latestPoint = detail.series.last { point in
+            point.value != nil || point.minValue != nil || point.maxValue != nil
+        }
+        return heartRateRangeText(min: latestPoint?.minValue, max: latestPoint?.maxValue)
     }
 }
 
@@ -83,7 +91,11 @@ private struct HeartRateChartData {
 
     private static func intradayPlot(from points: [HeartRateIntradayPoint]) -> HeartRatePlot {
         let samples = points.compactMap { point -> (date: Date, value: Double)? in
-            guard let value = point.value, let date = DashboardFormatters.parseBackendDateTime(point.observedAt) else { return nil }
+            guard let value = point.value,
+                  let date = DashboardFormatters.parseBackendDateTime(point.observedAt)
+            else {
+                return nil
+            }
             return (date, value)
         }
         let first = samples.first?.date ?? .distantPast
@@ -107,7 +119,7 @@ private struct HeartRateChartData {
 }
 
 private struct HeartRateChartPanel: View {
-    let intraday: HeartRateIntraday
+    let intraday: MetricIntraday<HeartRateIntradayPoint>
     let chartData: HeartRateChartData
     let timeframe: ScoreTimeframe
     @State private var selectedDailyID: String?
@@ -130,8 +142,12 @@ private struct HeartRateChartPanel: View {
             if let intradayPlot = chartData.intradayPlot {
                 HeartRateIntradayChart(plot: intradayPlot)
                     .frame(height: 236)
-            } else if dailyPoints.contains(where: { $0.value != nil || $0.minValue != nil || $0.maxValue != nil }) {
-                HeartRateRangeChart(points: dailyPoints, timeframe: timeframe, selectedID: $selectedDailyID)
+            } else if dailyPoints.contains(where: \.hasData) {
+                HeartRateRangeChart(
+                    points: dailyPoints,
+                    timeframe: timeframe,
+                    selectedID: $selectedDailyID
+                )
                     .frame(height: 236)
                 if timeframe == .day {
                     Text("Minute-level heart rate is retained for \(intraday.retentionDays ?? 14) days. Older days use durable daily averages and ranges.")
@@ -151,14 +167,10 @@ private struct HeartRateChartPanel: View {
     }
 
     private var chartTitle: String {
-        if timeframe == .day {
-            return intraday.available ? "Intraday Heart Rate" : "Daily Heart Rate"
-        }
         switch timeframe {
-        case .week: return "Average Heart Rate"
-        case .month: return "Average Heart Rate"
+        case .day: return intraday.available ? "Intraday Heart Rate" : "Daily Heart Rate"
+        case .week, .month: return "Average Heart Rate"
         case .year: return "Monthly Average Heart Rate"
-        case .day: return "Heart Rate"
         }
     }
 }
@@ -243,61 +255,50 @@ private struct HeartRateRangeChart: View {
     @Binding var selectedID: String?
 
     private var selectedPoint: HeartRateDisplayPoint? {
-        if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
-            return point
-        }
-        return points.last(where: { $0.value != nil || $0.minValue != nil || $0.maxValue != nil })
+        points.first { $0.id == selectedID } ?? points.last(where: \.hasData)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            let selectedPoint = self.selectedPoint
             if let selectedPoint {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(selectedPoint.readoutLabel(for: timeframe))
-                            .font(.subheadline.weight(.bold))
-                        Text(selectedPoint.rangeText)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(selectedPoint.value?.clean ?? "--")
-                            .font(.title3.weight(.bold))
-                            .monospacedDigit()
-                        Text("bpm")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                ChartReadout(
+                    title: selectedPoint.readoutLabel(for: timeframe),
+                    subtitle: selectedPoint.rangeText ?? "No range",
+                    subtitleWeight: .semibold,
+                    value: selectedPoint.value?.clean ?? "--",
+                    unit: "bpm"
+                )
             }
 
             GeometryReader { proxy in
-                let topPadding: CGFloat = 14
-                let bottomPadding: CGFloat = 28
-                let plotHeight = max(1, proxy.size.height - topPadding - bottomPadding)
-                let plotWidth = max(1, proxy.size.width - 36)
+                let plot = CGRect(
+                    x: 0,
+                    y: 14,
+                    width: max(1, proxy.size.width - 36),
+                    height: max(1, proxy.size.height - 42)
+                )
                 let bounds = heartRateBounds(points.compactMap(\.value)).roundedOutward(to: 5)
-                let selectedID = selectedPoint?.id
 
                 ZStack(alignment: .topLeading) {
                     HeartRateRangeGrid(
                         points: points,
                         timeframe: timeframe,
                         bounds: bounds,
-                        size: proxy.size,
-                        plotWidth: plotWidth,
-                        plotHeight: plotHeight,
-                        topPadding: topPadding
+                        plot: plot,
+                        chartWidth: proxy.size.width
                     )
 
                     ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
                         if let value = point.value {
                             HeartRateAverageDot(
-                                isSelected: selectedID == point.id,
-                                position: CGPoint(
-                                    x: xPosition(index: index, count: points.count, width: plotWidth),
-                                    y: yPosition(for: value, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
+                                isSelected: selectedPoint?.id == point.id,
+                                position: SharedChartGeometry.location(
+                                    index: index,
+                                    count: points.count,
+                                    value: value,
+                                    bounds: bounds,
+                                    in: plot
                                 )
                             )
                         }
@@ -307,8 +308,13 @@ private struct HeartRateRangeChart: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            let index = nearestIndex(x: value.location.x, width: plotWidth, count: points.count)
-                            self.selectedID = points.indices.contains(index) ? points[index].id : self.selectedID
+                            selectedID = SharedChartGeometry
+                                .nearestIndex(
+                                    to: value.location.x,
+                                    width: plot.width,
+                                    count: points.count
+                                )
+                                .map { points[$0].id }
                         }
                 )
             }
@@ -332,91 +338,70 @@ private struct HeartRateRangeGrid: View {
     let points: [HeartRateDisplayPoint]
     let timeframe: ScoreTimeframe
     let bounds: ClosedRange<Double>
-    let size: CGSize
-    let plotWidth: CGFloat
-    let plotHeight: CGFloat
-    let topPadding: CGFloat
+    let plot: CGRect
+    let chartWidth: CGFloat
 
     var body: some View {
-        let guides = [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
+        let middle = (bounds.lowerBound + bounds.upperBound) / 2
+        let guides = [bounds.upperBound, middle, bounds.lowerBound]
 
         ZStack(alignment: .topLeading) {
             ForEach(guides, id: \.self) { guide in
-                let y = yPosition(for: guide, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
+                let y = SharedChartGeometry.yPosition(value: guide, bounds: bounds, in: plot)
                 Rectangle()
                     .fill(HealthTheme.hairline)
-                    .frame(width: plotWidth, height: 1)
-                    .position(x: plotWidth / 2, y: y)
+                    .frame(width: plot.width, height: 1)
+                    .position(x: plot.midX, y: y)
                 Text(guide.clean)
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(HealthTheme.secondaryInk)
                     .monospacedDigit()
                     .frame(width: 30, alignment: .trailing)
-                    .position(x: size.width - 15, y: y)
+                    .position(x: chartWidth - 15, y: y)
             }
 
-            Path { path in
-                path.addLines(points.enumerated().compactMap { index, point in
-                    point.value.map { value in
-                        CGPoint(
-                            x: xPosition(index: index, count: points.count, width: plotWidth),
-                            y: yPosition(for: value, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
-                        )
-                    }
-                })
-            }
-            .stroke(.pink, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+            MetricLineShape(values: points.map(\.value), bounds: bounds, connectsGaps: true)
+                .stroke(
+                    .pink,
+                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+                )
+                .placed(in: plot)
 
-            ForEach(axisTicks) { tick in
-                if tick.index < points.count {
-                    Text(tick.label)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: tick.width)
-                        .position(
-                            x: xPosition(index: tick.index, count: points.count, width: plotWidth),
-                            y: topPadding + plotHeight + 18
-                        )
-                }
+            ForEach(axisIndexes, id: \.self) { index in
+                Text(points[index].axisLabel(for: timeframe))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: axisLabelWidth)
+                    .position(
+                        x: SharedChartGeometry.xPosition(
+                            index: index,
+                            count: points.count,
+                            in: plot
+                        ),
+                        y: plot.maxY + 18
+                    )
             }
         }
     }
 
-    private var axisTicks: [HeartRateAxisTick] {
-        guard !points.isEmpty else { return [] }
+    private var axisIndexes: [Int] {
         switch timeframe {
-        case .week:
-            return points.enumerated().map { HeartRateAxisTick(index: $0.offset, label: $0.element.axisLabel(for: timeframe), width: 34) }
+        case .day:
+            return Array(points.indices.prefix(1))
         case .month:
             let stride = max(1, points.count / 4)
-            return points.indices.compactMap { index in
-                index % stride == 0 || index == points.count - 1
-                    ? HeartRateAxisTick(index: index, label: points[index].axisLabel(for: timeframe), width: 34)
-                    : nil
-            }
-        case .year:
-            return points.enumerated().map { HeartRateAxisTick(index: $0.offset, label: $0.element.axisLabel(for: timeframe), width: 28) }
-        case .day:
-            return [HeartRateAxisTick(index: 0, label: points[0].axisLabel(for: timeframe), width: 46)]
+            return points.indices.filter { $0 % stride == 0 || $0 == points.count - 1 }
+        case .week, .year:
+            return Array(points.indices)
         }
     }
-}
 
-private struct HeartRateZonesExplanationPanel: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("What HR Zones Mean", systemImage: "heart.text.square.fill")
-                .font(.headline)
-            Text("Heart rate zones group your time by intensity, from easy aerobic work through harder threshold efforts.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Text("More time in higher zones usually means more cardiovascular stress, while lower zones are useful for recovery, base fitness, and steady volume.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+    private var axisLabelWidth: CGFloat {
+        switch timeframe {
+        case .day: return 46
+        case .week, .month: return 34
+        case .year: return 28
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 20)
     }
 }
 
@@ -481,21 +466,15 @@ private struct HeartRateDriversPanel: View {
     let timeframe: ScoreTimeframe
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Drivers")
-                .font(.headline)
-
+        DetailSection(title: "Drivers", systemImage: nil, spacing: 16) {
             HeartRateSleepDriverCard(sleep: detail.drivers.sleep, timeframe: timeframe)
 
             VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    Label("Workouts", systemImage: "figure.run")
-                        .font(.subheadline.weight(.bold))
-                    Spacer()
-                    Text("\(detail.drivers.workouts.count)")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.secondary)
-                }
+                HeartRateDriverHeader(
+                    title: "Workouts",
+                    systemImage: "figure.run",
+                    detail: "\(detail.drivers.workouts.count)"
+                )
 
                 if detail.drivers.workouts.isEmpty {
                     Text("No workouts were recorded in this range.")
@@ -511,11 +490,11 @@ private struct HeartRateDriversPanel: View {
                 }
             }
             .padding(14)
-            .background(HealthTheme.track, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(
+                HealthTheme.track,
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 20)
     }
 }
 
@@ -525,17 +504,13 @@ private struct HeartRateSleepDriverCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Label("Sleep", systemImage: "bed.double.fill")
-                    .font(.subheadline.weight(.bold))
-                Spacer()
-                Text(scoreText)
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
-            }
+            HeartRateDriverHeader(title: "Sleep", systemImage: "bed.double.fill", detail: scoreText)
 
             HStack(spacing: 12) {
-                HeartRateDriverStat(title: timeframe == .day ? "Slept" : "Avg sleep", value: sleepDurationText)
+                HeartRateDriverStat(
+                    title: timeframe == .day ? "Slept" : "Avg sleep",
+                    value: sleepDurationText
+                )
                 HeartRateDriverStat(title: "Debt", value: debtText)
             }
         }
@@ -549,13 +524,32 @@ private struct HeartRateSleepDriverCard: View {
     }
 
     private var sleepDurationText: String {
-        let minutes = timeframe == .day ? sleep.sleepMinutes : sleep.averageSleepMinutes
-        return minutes.map { compactDurationText(minutes: $0) } ?? "--"
+        sleepText(timeframe == .day ? sleep.sleepMinutes : sleep.averageSleepMinutes)
     }
 
     private var debtText: String {
-        guard let minutes = sleep.sleepDebtMinutes else { return "--" }
-        return compactDurationText(minutes: minutes)
+        sleepText(sleep.sleepDebtMinutes)
+    }
+
+    private func sleepText(_ minutes: Double?) -> String {
+        minutes.map { durationText(minutes: max(0, Int($0.rounded()))) } ?? "--"
+    }
+}
+
+private struct HeartRateDriverHeader: View {
+    let title: String
+    let systemImage: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.bold))
+            Spacer()
+            Text(detail)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -580,68 +574,6 @@ private struct HeartRateDriverStat: View {
     }
 }
 
-private struct HeartRateMetricRow: View {
-    let title: String
-    let value: String?
-    let tint: Color
-
-    var body: some View {
-        HStack {
-            Text(title)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(value ?? "--")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(tint)
-                .monospacedDigit()
-        }
-    }
-}
-
-private struct HeartRateTrendRow: View {
-    let trend: String?
-
-    var body: some View {
-        HStack {
-            Text("Trend")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.secondary)
-            Spacer()
-            HStack(spacing: 5) {
-                Image(systemName: trendIcon)
-                    .font(.caption.weight(.bold))
-                Text(trendText)
-                    .font(.caption.weight(.bold))
-            }
-            .foregroundStyle(trendColor)
-        }
-    }
-
-    private var trendText: String {
-        guard let trend, trend != "unknown" else { return "--" }
-        return trend == "flat" ? "Steady" : trend.displayTitle
-    }
-
-    private var trendIcon: String {
-        switch trend {
-        case "up": return "chart.line.uptrend.xyaxis"
-        case "down": return "chart.line.downtrend.xyaxis"
-        case "flat": return "minus"
-        default: return "questionmark"
-        }
-    }
-
-    private var trendColor: Color {
-        switch trend {
-        case "up": return .orange
-        case "down": return .blue
-        case "flat": return .secondary
-        default: return .secondary
-        }
-    }
-}
-
 private struct HeartRateZoneStackedBar: View {
     let zones: [WorkoutHeartRateZone]
     let totalSeconds: Int
@@ -652,7 +584,10 @@ private struct HeartRateZoneStackedBar: View {
                 ForEach(zones) { zone in
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(heartRateZoneColor(zone.zone).gradient)
-                        .frame(width: max(4, proxy.size.width * CGFloat(zone.seconds) / CGFloat(max(1, totalSeconds))))
+                        .frame(width: max(
+                            4,
+                            proxy.size.width * CGFloat(zone.seconds) / CGFloat(max(1, totalSeconds))
+                        ))
                 }
             }
         }
@@ -689,7 +624,7 @@ private struct HeartRateZoneRow: View {
             Spacer()
 
             VStack(alignment: .trailing, spacing: 2) {
-                Text(hrDurationText(seconds: zone.seconds))
+                Text(durationText(minutes: zone.seconds / 60))
                     .font(.subheadline.weight(.bold))
                     .monospacedDigit()
                 Text("\(Int((ratio * 100).rounded()))%")
@@ -701,83 +636,60 @@ private struct HeartRateZoneRow: View {
     }
 }
 
-private struct HeartRateAxisTick: Identifiable {
-    let index: Int
-    let label: String
-    let width: CGFloat
-
-    var id: Int { index }
-}
-
 private struct HeartRateDisplayPoint: Identifiable {
     let id: String
     let date: Date?
-    let monthStartDate: Date?
     let value: Double?
     let minValue: Double?
     let maxValue: Double?
-    let sampleCount: Int
 
-    var rangeText: String {
-        guard let minValue, let maxValue else { return "No range" }
-        return "\(minValue.clean)-\(maxValue.clean) bpm"
+    var hasData: Bool {
+        value != nil || minValue != nil || maxValue != nil
+    }
+
+    var rangeText: String? {
+        heartRateRangeText(min: minValue, max: maxValue)
     }
 
     func axisLabel(for timeframe: ScoreTimeframe) -> String {
-        if timeframe == .year, let monthStartDate {
-            return ScoreDateFormatters.month.string(from: monthStartDate)
-        }
         guard let date else { return "--" }
-        switch timeframe {
-        case .day:
-            return ScoreDateFormatters.weekdayDate.string(from: date)
-        case .week:
-            return ScoreDateFormatters.weekday.string(from: date)
-        case .month:
-            return ScoreDateFormatters.dayOfMonth.string(from: date)
-        case .year:
-            return ScoreDateFormatters.month.string(from: date)
-        }
+        return timeframe == .day
+            ? ScoreDateFormatters.weekdayDate.string(from: date)
+            : ScoreDateFormatters.axisLabel(for: date, timeframe: timeframe)
     }
 
     func readoutLabel(for timeframe: ScoreTimeframe) -> String {
-        if timeframe == .year, let monthStartDate {
-            return ScoreDateFormatters.monthYear.string(from: monthStartDate)
-        }
         guard let date else { return "Heart rate" }
-        return timeframe == .week
-            ? ScoreDateFormatters.weekdayDate.string(from: date)
-            : ScoreDateFormatters.compactDate.string(from: date)
+        return ScoreDateFormatters.readoutLabel(
+            for: date,
+            timeframe: timeframe,
+            showsWeekday: timeframe == .week
+        )
     }
 
-    static func points(from rawPoints: [HeartRateChartPoint], timeframe: ScoreTimeframe) -> [HeartRateDisplayPoint] {
+    static func points(
+        from rawPoints: [HeartRateChartPoint],
+        timeframe: ScoreTimeframe
+    ) -> [HeartRateDisplayPoint] {
         let daily = rawPoints.map { point in
-            let date = ScoreDateFormatters.date(fromDay: point.date ?? "")
-            return HeartRateDisplayPoint(
+            HeartRateDisplayPoint(
                 id: point.date ?? point.id,
-                date: date,
-                monthStartDate: nil,
+                date: point.date.flatMap(ScoreDateFormatters.date(fromDay:)),
                 value: point.value,
                 minValue: point.minValue,
-                maxValue: point.maxValue,
-                sampleCount: point.sampleCount ?? 0
+                maxValue: point.maxValue
             )
         }
         guard timeframe == .year else { return daily }
 
         let datedPoints = daily.compactMap { point in point.date.map { (date: $0, item: point) } }
         return ScoreDateFormatters.groupedByMonth(datedPoints).map { month, points in
-            let values = points.compactMap(\.value)
-            let mins = points.compactMap(\.minValue)
-            let maxes = points.compactMap(\.maxValue)
-            return HeartRateDisplayPoint(
+            HeartRateDisplayPoint(
                 id: ScoreDateFormatters.apiDate.string(from: month),
-                date: nil,
-                monthStartDate: month,
-                value: values.isEmpty ? nil : values.reduce(0, +) / Double(values.count),
-                minValue: mins.min(),
-                maxValue: maxes.max(),
-                sampleCount: points.reduce(0) { $0 + $1.sampleCount }
+                date: month,
+                value: points.compactMap(\.value).average,
+                minValue: points.compactMap(\.minValue).min(),
+                maxValue: points.compactMap(\.maxValue).max()
             )
         }
     }
@@ -797,16 +709,16 @@ private extension WorkoutHeartRateZone {
     var hrThresholdText: String? {
         guard let thresholds, let threshold = thresholds[zone] else { return nil }
         switch (threshold.minBPM, threshold.maxBPM) {
-        case (.some(let min), .some(let max)):
-            return "\(min.clean)-\(max.clean) bpm"
-        case (.some(let min), .none):
-            return "\(min.clean)+ bpm"
-        case (.none, .some(let max)):
-            return "<\(max.clean) bpm"
-        default:
-            return nil
+        case (.some(let min), .none): return "\(min.clean)+ bpm"
+        case (.none, .some(let max)): return "<\(max.clean) bpm"
+        default: return heartRateRangeText(min: threshold.minBPM, max: threshold.maxBPM)
         }
     }
+}
+
+private func heartRateRangeText(min: Double?, max: Double?) -> String? {
+    guard let min, let max else { return nil }
+    return "\(min.clean)-\(max.clean) bpm"
 }
 
 private func heartRateBounds(_ values: [Double]) -> ClosedRange<Double> {
@@ -816,52 +728,7 @@ private func heartRateBounds(_ values: [Double]) -> ClosedRange<Double> {
     return lower...upper
 }
 
-private func yPosition(
-    for value: Double,
-    bounds: ClosedRange<Double>,
-    plotHeight: CGFloat,
-    topPadding: CGFloat
-) -> CGFloat {
-    topPadding + plotHeight - plotHeight * CGFloat((value - bounds.lowerBound) / max(1, bounds.upperBound - bounds.lowerBound))
-}
-
-private func xPosition(index: Int, count: Int, width: CGFloat) -> CGFloat {
-    SharedChartGeometry.xPosition(index: index, count: count, width: width)
-}
-
-private func nearestIndex(x: CGFloat, width: CGFloat, count: Int) -> Int {
-    SharedChartGeometry.nearestIndex(to: x, width: width, count: count) ?? 0
-}
-
-private func hrDurationText(seconds: Int?) -> String {
-    guard let seconds else { return "--" }
-    let hours = seconds / 3600
-    let minutes = (seconds % 3600) / 60
-    if hours > 0 {
-        return "\(hours)h \(minutes)m"
-    }
-    return "\(minutes)m"
-}
-
-private func compactDurationText(minutes: Double) -> String {
-    let rounded = max(0, Int(minutes.rounded()))
-    let hours = rounded / 60
-    let mins = rounded % 60
-    if hours > 0 {
-        return "\(hours)h \(mins)m"
-    }
-    return "\(mins)m"
-}
-
-private func heartRateHeroTrendColor(_ trend: String?) -> Color {
-    switch trend {
-    case "up":
-        return HealthTheme.color(for: .caution)
-    case "down":
-        return HealthTheme.color(for: .stable)
-    case "flat":
-        return .secondary
-    default:
-        return .secondary
-    }
+private func durationText(minutes: Int) -> String {
+    let hours = minutes / 60
+    return hours > 0 ? "\(hours)h \(minutes % 60)m" : "\(minutes)m"
 }

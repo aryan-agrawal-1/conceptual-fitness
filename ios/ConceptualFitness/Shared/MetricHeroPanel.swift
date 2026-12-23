@@ -115,7 +115,7 @@ struct MetricHeroRing: View {
 struct MetricHeroStat: View {
     let title: String
     let value: String
-    let tint: Color
+    var tint: Color = .secondary
 
     private var parts: (number: String, unit: String) {
         let tokens = value.split(separator: " ")

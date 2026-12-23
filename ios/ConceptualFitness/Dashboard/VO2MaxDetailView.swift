@@ -34,15 +34,24 @@ struct VO2MaxDetailView: View {
                 return try await client.loadVO2MaxDetail(date: date, timeframe: timeframe)
             },
             prepare: { detail, timeframe in
-                VO2DisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
+                MetricDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
             }
         ) { detail, displayPoints, timeframe in
             VStack(alignment: .leading, spacing: 18) {
                 VO2SummaryPanel(detail: detail, points: displayPoints, timeframe: timeframe)
-                VO2ChartPanel(displayPoints: displayPoints, timeframe: timeframe)
-                VO2ExplanationPanel()
+                VO2ChartPanel(points: displayPoints, timeframe: timeframe)
+                MetricExplanationPanel(
+                    title: "What VO2 Max Means",
+                    systemImage: "lungs.fill",
+                    paragraphs: [
+                        "VO2 Max estimates the maximum oxygen your body can use during hard exercise. Higher values generally reflect stronger cardiorespiratory fitness.",
+                        "Wearable estimates are best used as a long-term direction, not as a lab-grade measurement or a daily readiness signal."
+                    ],
+                    titleSpacing: 12,
+                    cornerRadius: 18
+                )
                 VO2EstimateContextPanel(detail: detail, points: displayPoints, timeframe: timeframe)
-                VO2HowToPanel(hasEstimate: detail.current?.value != nil || detail.summary.latestValue != nil)
+                VO2HowToPanel(hasEstimate: detail.latestEstimate != nil)
             }
         }
     }
@@ -50,45 +59,35 @@ struct VO2MaxDetailView: View {
 
 private struct VO2SummaryPanel: View {
     let detail: VO2MaxMetricDetail
-    let points: [VO2DisplayPoint]
+    let points: [MetricDisplayPoint]
     let timeframe: ScoreTimeframe
 
-    private var estimatePoints: [VO2DisplayPoint] {
-        points.filter { $0.value != nil }
-    }
-
-    private var latestValue: Double? {
-        detail.current?.value ?? detail.summary.latestValue
-    }
-
-    private var latestDate: String? {
-        detail.current?.date ?? estimatePoints.last?.date
+    private var values: [Double] {
+        points.compactMap(\.value)
     }
 
     var body: some View {
+        let latestText = detail.latestEstimate?.clean
+
         MetricHeroPanel(
             eyebrow: "Cardio fitness",
-            headline: statusTitle,
-            value: vo2ValueText(latestValue),
-            unit: latestValue == nil ? "" : "ml/kg/min",
-            caption: latestDate.map { "latest \(ScoreDateFormatters.shortDateLabel(from: $0))" } ?? "latest estimate",
+            headline: headline,
+            value: latestText,
+            unit: latestText == nil ? "" : "ml/kg/min",
+            caption: "latest \(detail.latestEstimateDateText(in: points) ?? "estimate")",
             accent: HealthTheme.vo2Max,
             stats: [
-                MetricHeroStat(title: "Change", value: changeText ?? "--", tint: changeColor),
-                MetricHeroStat(title: "Best", value: bestText ?? "--", tint: .green),
-                MetricHeroStat(title: "Recorded", value: recordedText ?? "--", tint: .secondary)
+                MetricHeroStat(title: "Change", value: changeText),
+                MetricHeroStat(title: "Best", value: values.max()?.clean ?? "--"),
+                MetricHeroStat(title: "Recorded", value: recordedText)
             ],
-            accessibilityLabel: "Latest VO2 Max \(vo2ValueText(latestValue) ?? "no value") milliliters per kilogram per minute"
+            accessibilityLabel: "Latest VO2 Max \(latestText ?? "no value") milliliters per kilogram per minute"
         )
     }
 
-    private var trend: String? {
-        detail.summary.trend ?? detail.trend.direction
-    }
-
-    private var statusTitle: String {
-        guard latestValue != nil else { return "No estimate" }
-        switch trend {
+    private var headline: String {
+        guard detail.latestEstimate != nil else { return "No estimate" }
+        switch detail.summary.trend ?? detail.trend.direction {
         case "up": return "Improving"
         case "down": return "Declining"
         case "flat": return "Stable"
@@ -96,190 +95,203 @@ private struct VO2SummaryPanel: View {
         }
     }
 
-    private var statusColor: Color {
-        guard latestValue != nil else { return .secondary }
-        switch trend {
-        case "up": return .green
-        case "down": return .orange
-        case "flat": return .blue
-        default: return .secondary
-        }
-    }
-
-    private var bestText: String? {
-        estimatePoints.compactMap(\.value).max().map { "\($0.clean)" }
-    }
-
-    private var recordedText: String? {
-        let count = estimatePoints.count
+    private var recordedText: String {
         switch timeframe {
-        case .week: return "\(count) this week"
-        case .month: return "\(count) this month"
-        case .year: return "\(count) months"
-        case .day: return "\(count)"
+        case .day: return "\(values.count)"
+        case .week, .month: return "\(values.count) this \(timeframe.rawValue)"
+        case .year: return "\(values.count) months"
         }
     }
 
-    private var changeText: String? {
-        if let latestChange {
-            return vo2SignedText(latestChange)
+    private var changeText: String {
+        let earlierValue = values.dropLast().last
+        let latestChange = earlierValue.map { values[values.count - 1] - $0 }
+        guard let change = latestChange ?? detail.summary.absoluteChange else { return "--" }
+        if abs(change) < 0.05 {
+            return "0"
         }
-        guard let absoluteChange = detail.summary.absoluteChange else { return nil }
-        return vo2SignedText(absoluteChange)
-    }
-
-    private var latestChange: Double? {
-        let values = estimatePoints.compactMap(\.value)
-        guard values.count >= 2, let latest = values.last else { return nil }
-        return latest - values[values.count - 2]
-    }
-
-    private var changeColor: Color {
-        guard let change = latestChange ?? detail.summary.absoluteChange else { return .secondary }
-        if change > 0.05 { return .green }
-        if change < -0.05 { return .orange }
-        return .secondary
+        return change > 0 ? "+\(change.clean)" : change.clean
     }
 }
 
 private struct VO2ChartPanel: View {
-    let displayPoints: [VO2DisplayPoint]
+    let points: [MetricDisplayPoint]
     let timeframe: ScoreTimeframe
-    @State private var selectedID: String?
 
-    private var estimatePoints: [VO2DisplayPoint] {
-        displayPoints.filter { $0.value != nil }
-    }
-
-    private var selectedPoint: VO2DisplayPoint? {
-        if let selectedID, let point = displayPoints.first(where: { $0.id == selectedID }) {
-            return point
-        }
-        return displayPoints.last(where: { $0.value != nil })
-    }
+    private let style = MetricLineStyle(
+        color: .green,
+        connectsGaps: true,
+        bounds: { points in
+            let values = points.compactMap(\.value)
+            guard let minValue = values.min(), let maxValue = values.max() else { return 0...1 }
+            let padding = max(maxValue - minValue, 6) * 0.2
+            return (minValue - padding)...(maxValue + padding)
+        },
+        text: \.clean,
+        showsDayAxisLabels: false
+    )
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label(chartTitle, systemImage: "chart.xyaxis.line")
-                .font(.headline)
-
-            if estimatePoints.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "figure.walk.motion")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                    Text("No VO2 Max estimates in this range.")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Record an eligible outdoor walk, run, or hike with heart-rate data to generate estimates.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity, minHeight: 180, alignment: .center)
-            } else {
-                VO2EstimateChart(points: displayPoints, timeframe: timeframe, selectedID: $selectedID)
-                    .frame(height: 236)
-
-                if let selectedPoint {
-                    HStack(alignment: .firstTextBaseline) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(selectedPoint.readoutLabel(for: timeframe))
-                                .font(.subheadline.weight(.bold))
-                            Text(selectedPoint.sampleCount > 1 ? "\(selectedPoint.sampleCount) estimates" : "Estimate")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(vo2ValueText(selectedPoint.value) ?? "--")
-                                .font(.title3.weight(.bold))
-                                .monospacedDigit()
-                            Text("ml/kg/min")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.top, 2)
-                }
+        MetricLinePanel(
+            title: title,
+            points: points,
+            timeframe: timeframe,
+            unit: "ml/kg/min",
+            text: style.text,
+            status: { point in
+                MetricStatus(
+                    title: point.sampleCount > 1 ? "\(point.sampleCount) estimates" : "Estimate",
+                    color: .secondary
+                )
             }
+        ) { selectedPoint, selectedID in
+            VO2EstimateChart(
+                points: points,
+                selectedPoint: selectedPoint,
+                timeframe: timeframe,
+                style: style,
+                selectedID: selectedID
+            )
+        } emptyState: {
+            VStack(spacing: 10) {
+                Image(systemName: "figure.walk.motion")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                Text("No VO2 Max estimates in this range.")
+                    .font(.subheadline.weight(.semibold))
+                Text("Record an eligible outdoor walk, run, or hike with heart-rate data to generate estimates.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity, minHeight: 180, alignment: .center)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 20)
     }
 
-    private var chartTitle: String {
+    private var title: String {
         switch timeframe {
+        case .day: return "VO2 Max"
         case .week: return "This Week's Estimates"
         case .month: return "Monthly Estimates"
         case .year: return "12-Month Trend"
-        case .day: return "VO2 Max"
+        }
+    }
+}
+
+private struct VO2EstimateChart: View {
+    let points: [MetricDisplayPoint]
+    let selectedPoint: MetricDisplayPoint?
+    let timeframe: ScoreTimeframe
+    let style: MetricLineStyle
+    @Binding var selectedID: String?
+
+    var body: some View {
+        let bounds = style.bounds(points)
+
+        InspectableChart(yAxisWidth: style.yAxisWidth) { x, plotWidth in
+            selectedID = points.nearestID(to: x, width: plotWidth)
+        } content: { plot in
+            MetricLineScale(
+                points: points,
+                timeframe: timeframe,
+                style: style,
+                plot: plot,
+                bounds: bounds
+            )
+
+            ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
+                if let value = point.value {
+                    let isSelected = point.id == selectedPoint?.id
+                    Circle()
+                        .fill(isSelected ? HealthTheme.card : Color.green)
+                        .frame(width: isSelected ? 13 : 8, height: isSelected ? 13 : 8)
+                        .overlay(
+                            Circle().stroke(Color.green, lineWidth: isSelected ? 3 : 0)
+                        )
+                        .position(SharedChartGeometry.location(
+                            index: index,
+                            count: points.count,
+                            value: value,
+                            bounds: bounds,
+                            in: plot
+                        ))
+                        .accessibilityLabel(
+                            "\(point.readoutLabel(for: timeframe)), VO2 Max \(value.clean)"
+                        )
+                }
+            }
+
+            if let selectedPoint, let index = points.index(of: selectedPoint) {
+                ChartSelectionRule(
+                    x: SharedChartGeometry.xPosition(index: index, count: points.count, in: plot),
+                    plot: plot
+                )
+            }
         }
     }
 }
 
 private struct VO2EstimateContextPanel: View {
     let detail: VO2MaxMetricDetail
-    let points: [VO2DisplayPoint]
+    let points: [MetricDisplayPoint]
     let timeframe: ScoreTimeframe
 
-    private var estimatePoints: [VO2DisplayPoint] {
-        points.filter { $0.value != nil }
+    private var values: [Double] {
+        points.compactMap(\.value)
     }
 
     var body: some View {
-        VO2Section(title: "Estimate context", systemImage: "waveform.path.ecg.rectangle") {
+        DetailSection(
+            title: "Estimate context",
+            systemImage: "waveform.path.ecg.rectangle",
+            spacing: 12,
+            cornerRadius: 18
+        ) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(contextText)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                VStack(spacing: 10) {
-                    VO2ContextRow(title: "Latest", value: latestText)
-                    VO2ContextRow(title: "Best in range", value: bestText)
-                    VO2ContextRow(title: "Estimates", value: estimateCountText)
-                    VO2ContextRow(title: "Coverage", value: coverageText)
-                    VO2ContextRow(title: "Confidence", value: detail.summary.dataQuality?.displayTitle)
-                }
+                MetricSummaryRows(rows: [
+                    ("Latest", latestText),
+                    ("Best in range", values.max()?.clean),
+                    ("Estimates", "\(values.count)"),
+                    ("Coverage", coverageText),
+                    ("Confidence", detail.summary.dataQuality?.displayTitle)
+                ])
             }
         }
     }
 
     private var contextText: String {
-        if estimatePoints.isEmpty {
+        if values.isEmpty {
             return "VO2 Max is estimated from specific workouts, so missing days are normal. The useful signal is whether estimates appear over time and move directionally."
         }
         switch timeframe {
+        case .day:
+            return "VO2 Max is not usually a daily measurement."
         case .week:
             return "A week view is mainly useful for checking whether a recent eligible workout produced an estimate."
         case .month:
             return "Month-to-month movement is more useful than day-to-day noise because VO2 Max usually changes slowly."
         case .year:
             return "The yearly view is the clearest way to judge whether aerobic fitness is improving, stable, or drifting down."
-        case .day:
-            return "VO2 Max is not usually a daily measurement."
         }
     }
 
     private var latestText: String? {
-        guard let value = detail.current?.value ?? detail.summary.latestValue else { return nil }
-        if let date = detail.current?.date ?? estimatePoints.last?.date {
-            return "\(value.clean) on \(ScoreDateFormatters.shortDateLabel(from: date))"
-        }
-        return value.clean
-    }
-
-    private var bestText: String? {
-        estimatePoints.compactMap(\.value).max().map(\.clean)
-    }
-
-    private var estimateCountText: String {
-        "\(estimatePoints.count)"
+        guard let value = detail.latestEstimate?.clean else { return nil }
+        guard let date = detail.latestEstimateDateText(in: points) else { return value }
+        return "\(value) on \(date)"
     }
 
     private var coverageText: String? {
-        guard let valid = detail.coverage.validDays, let expected = detail.coverage.expectedDays else { return nil }
+        guard let valid = detail.coverage.validDays,
+              let expected = detail.coverage.expectedDays
+        else {
+            return nil
+        }
         return "\(valid) / \(expected) days"
     }
 }
@@ -288,308 +300,35 @@ private struct VO2HowToPanel: View {
     let hasEstimate: Bool
 
     var body: some View {
-        VO2Section(title: hasEstimate ? "Keep Estimates Current" : "How To Get An Estimate", systemImage: "figure.run") {
+        DetailSection(
+            title: hasEstimate ? "Keep Estimates Current" : "How To Get An Estimate",
+            systemImage: "figure.run",
+            spacing: 12,
+            cornerRadius: 18
+        ) {
             VStack(spacing: 10) {
-                VO2GuidanceRow(icon: "figure.walk", title: "Use eligible outdoor cardio", text: "Outdoor walks, runs, or hikes are the workouts most likely to produce estimates.")
-                VO2GuidanceRow(icon: "heart.fill", title: "Wear heart-rate tracking", text: "The estimate needs heart-rate and motion data from the workout.")
-                VO2GuidanceRow(icon: "calendar", title: "Look for trend, not noise", text: "VO2 Max changes slowly, so several estimates over weeks or months matter more than one reading.")
-            }
-        }
-    }
-}
-
-private struct VO2ExplanationPanel: View {
-    var body: some View {
-        VO2Section(title: "What VO2 Max Means", systemImage: "lungs.fill") {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("VO2 Max estimates the maximum oxygen your body can use during hard exercise. Higher values generally reflect stronger cardiorespiratory fitness.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Text("Wearable estimates are best used as a long-term direction, not as a lab-grade measurement or a daily readiness signal.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-private struct VO2EstimateChart: View {
-    let points: [VO2DisplayPoint]
-    let timeframe: ScoreTimeframe
-    @Binding var selectedID: String?
-
-    private var valueBounds: ClosedRange<Double> {
-        let values = points.compactMap(\.value)
-        guard let minValue = values.min(), let maxValue = values.max() else { return 0...1 }
-        let span = max(maxValue - minValue, 6)
-        let padding = span * 0.2
-        return (minValue - padding)...(maxValue + padding)
-    }
-
-    private var selectedPoint: VO2DisplayPoint? {
-        if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
-            return point
-        }
-        return points.last(where: { $0.value != nil })
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            let yAxisWidth: CGFloat = 38
-            let xAxisHeight: CGFloat = 28
-            let plot = CGRect(
-                x: yAxisWidth,
-                y: 8,
-                width: max(proxy.size.width - yAxisWidth, 1),
-                height: max(proxy.size.height - xAxisHeight - 10, 120)
-            )
-            let bounds = valueBounds
-            let selectedPoint = self.selectedPoint
-
-            ZStack(alignment: .topLeading) {
-                VO2ChartScale(points: points, timeframe: timeframe, plot: plot, bounds: bounds)
-
-                ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                    if let value = point.value {
-                        Circle()
-                            .fill(point.id == selectedPoint?.id ? HealthTheme.card : Color.green)
-                            .frame(width: point.id == selectedPoint?.id ? 13 : 8, height: point.id == selectedPoint?.id ? 13 : 8)
-                            .overlay(
-                                Circle().stroke(Color.green, lineWidth: point.id == selectedPoint?.id ? 3 : 0)
-                            )
-                            .position(
-                                x: vo2XPosition(index: index, count: points.count, width: plot.width) + plot.minX,
-                                y: vo2YPosition(value: value, bounds: bounds, height: plot.height) + plot.minY
-                            )
-                            .accessibilityLabel("\(point.readoutLabel(for: timeframe)), VO2 Max \(value.clean)")
-                    }
-                }
-
-                if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
-                    let x = vo2XPosition(index: selectedIndex, count: points.count, width: plot.width) + plot.minX
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.13))
-                        .frame(width: 1, height: plot.height)
-                        .position(x: x, y: plot.midY)
-                }
-            }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        selectedID = nearestPointID(to: value.location.x - plot.minX, width: plot.width)
-                    }
-            )
-        }
-    }
-
-    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
-        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
-            return nil
-        }
-        return points[index].id
-    }
-}
-
-private struct VO2ChartScale: View {
-    let points: [VO2DisplayPoint]
-    let timeframe: ScoreTimeframe
-    let plot: CGRect
-    let bounds: ClosedRange<Double>
-
-    private var yAxisWidth: CGFloat { plot.minX }
-
-    private var tickValues: [Double] {
-        [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
-    }
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(tickValues, id: \.self) { tick in
-                let y = vo2YPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
-                Text(tick.clean)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .frame(width: yAxisWidth - 6, alignment: .trailing)
-                    .position(x: (yAxisWidth - 6) / 2, y: y)
-                Rectangle()
-                    .fill(Color.primary.opacity(0.08))
-                    .frame(width: plot.width, height: 1)
-                    .position(x: plot.midX, y: y)
-            }
-
-            VO2LineShape(points: points, bounds: bounds)
-                .stroke(Color.green.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                .frame(width: plot.width, height: plot.height)
-                .offset(x: plot.minX, y: plot.minY)
-
-            ForEach(xTickItems) { item in
-                Text(item.label)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .frame(width: item.width)
-                    .position(
-                        x: vo2XPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
-                        y: plot.maxY + 18
-                    )
-            }
-        }
-    }
-
-    private var xTickItems: [VO2XTick] {
-        guard !points.isEmpty else { return [] }
-        switch timeframe {
-        case .week:
-            return points.enumerated().map { index, point in
-                VO2XTick(index: index, label: point.axisLabel(for: timeframe), width: 34)
-            }
-        case .month:
-            return SharedChartGeometry.evenlySpacedIndexes(count: points.count, maxCount: 5).map { index in
-                VO2XTick(index: index, label: points[index].axisLabel(for: timeframe), width: 34)
-            }
-        case .year:
-            return points.enumerated().map { index, point in
-                VO2XTick(index: index, label: point.axisLabel(for: timeframe), width: 30)
-            }
-        case .day:
-            return []
-        }
-    }
-}
-
-private struct VO2XTick: Identifiable {
-    let index: Int
-    let label: String
-    let width: CGFloat
-
-    var id: String { "\(index)-\(label)" }
-}
-
-private struct VO2LineShape: Shape {
-    let points: [VO2DisplayPoint]
-    let bounds: ClosedRange<Double>
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        var hasActiveSegment = false
-        for (index, point) in points.enumerated() {
-            guard let value = point.value else {
-                continue
-            }
-            let coordinate = CGPoint(
-                x: vo2XPosition(index: index, count: points.count, width: rect.width),
-                y: vo2YPosition(value: value, bounds: bounds, height: rect.height)
-            )
-            if hasActiveSegment {
-                path.addLine(to: coordinate)
-            } else {
-                path.move(to: coordinate)
-                hasActiveSegment = true
-            }
-        }
-        return path
-    }
-}
-
-private struct VO2DisplayPoint: Identifiable {
-    let id: String
-    let date: String
-    let value: Double?
-    let sampleCount: Int
-
-    func axisLabel(for timeframe: ScoreTimeframe) -> String {
-        switch timeframe {
-        case .week:
-            return ScoreDateFormatters.weekdayLabel(from: date)
-        case .month:
-            guard let parsedDate = ScoreDateFormatters.date(fromDay: date) else { return date }
-            return String(ScoreDateFormatters.calendar.component(.day, from: parsedDate))
-        case .year:
-            return ScoreDateFormatters.monthLabel(from: date)
-        case .day:
-            return ScoreDateFormatters.weekdayLabel(from: date)
-        }
-    }
-
-    func readoutLabel(for timeframe: ScoreTimeframe) -> String {
-        if timeframe == .year || sampleCount > 1 {
-            return ScoreDateFormatters.monthReadoutLabel(from: date)
-        }
-        return ScoreDateFormatters.weeklySelectedDateLabel(from: date)
-    }
-
-    static func points(from rawPoints: [BaselineMetricChartPoint], timeframe: ScoreTimeframe) -> [VO2DisplayPoint] {
-        let today = ScoreDateFormatters.apiDate.string(from: Date())
-        let elapsedPoints = rawPoints.filter { point in
-            guard let date = point.date else { return false }
-            return date <= today
-        }
-
-        guard timeframe == .year else {
-            return elapsedPoints.map {
-                VO2DisplayPoint(
-                    id: $0.id,
-                    date: $0.date ?? "",
-                    value: $0.value,
-                    sampleCount: $0.value == nil ? 0 : 1
+                guidanceRow(
+                    icon: "figure.walk",
+                    title: "Use eligible outdoor cardio",
+                    text: "Outdoor walks, runs, or hikes are the workouts most likely to produce estimates."
+                )
+                guidanceRow(
+                    icon: "heart.fill",
+                    title: "Wear heart-rate tracking",
+                    text: "The estimate needs heart-rate and motion data from the workout."
+                )
+                guidanceRow(
+                    icon: "calendar",
+                    title: "Look for trend, not noise",
+                    text: "VO2 Max changes slowly, so several estimates over weeks or months matter more than one reading."
                 )
             }
         }
-
-        let grouped = Dictionary(grouping: elapsedPoints) { point in
-            String((point.date ?? "").prefix(7))
-        }
-        return grouped.keys.sorted().map { key in
-            let monthPoints = grouped[key] ?? []
-            let values = monthPoints.compactMap(\.value)
-            return VO2DisplayPoint(
-                id: key,
-                date: "\(key)-01",
-                value: average(values),
-                sampleCount: values.count
-            )
-        }
     }
 
-    private static func average(_ values: [Double]) -> Double? {
-        guard !values.isEmpty else { return nil }
-        return values.reduce(0, +) / Double(values.count)
-    }
-}
-
-private struct VO2Section<Content: View>: View {
-    let title: String
-    let systemImage: String
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        DetailSection(title: title, systemImage: systemImage, spacing: 12, cornerRadius: 18) {
-            content
-        }
-    }
-}
-
-private typealias VO2SummaryRow = MetricSummaryRow
-private typealias VO2ContextRow = MetricSummaryRow
-
-private struct VO2GuidanceRow: View {
-    let icon: String
-    let title: String
-    let text: String
-
-    var body: some View {
+    private func guidanceRow(icon: String, title: String, text: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon)
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.green)
-                .frame(width: 28, height: 28)
-                .background(Color.green.opacity(0.13), in: Circle())
+            TintedCircleIcon(systemImage: icon, tint: .green)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
@@ -603,115 +342,81 @@ private struct VO2GuidanceRow: View {
     }
 }
 
-private func vo2XPosition(index: Int, count: Int, width: CGFloat) -> CGFloat {
-    SharedChartGeometry.xPosition(index: index, count: count, width: width)
-}
-
-private func vo2YPosition(value: Double, bounds: ClosedRange<Double>, height: CGFloat) -> CGFloat {
-    let span = max(bounds.upperBound - bounds.lowerBound, 1)
-    let ratio = (value - bounds.lowerBound) / span
-    return height - (CGFloat(ratio) * height)
-}
-
-private func vo2ValueText(_ value: Double?) -> String? {
-    value.map { $0.clean }
-}
-
-private func vo2SignedText(_ value: Double) -> String {
-    if abs(value) < 0.05 {
-        return "0"
+private extension BaselineMetricDetail {
+    var latestEstimate: Double? {
+        current?.value ?? summary.latestValue
     }
-    return value > 0 ? "+\(value.clean)" : value.clean
+
+    func latestEstimateDateText(in points: [MetricDisplayPoint]) -> String? {
+        current?.date.map(ScoreDateFormatters.shortDateLabel)
+            ?? points.latest.map { ScoreDateFormatters.compactDate.string(from: $0.date) }
+    }
 }
 
 enum VO2PreviewData {
     static let anchorDate = ScoreDateFormatters.apiDate.date(from: "2026-06-22") ?? Date()
 
     static func detail(for timeframe: ScoreTimeframe) -> VO2MaxMetricDetail {
+        let range: MetricDetailRange
+        let values: [String: Double]
+        let previousPeriodValue: Double
+        let title: String
         switch timeframe {
-        case .week:
-            return makeDetail(
-                timeframe: .week,
-                rangeStart: "2026-06-22",
-                rangeEnd: "2026-06-28",
-                values: [
-                    "2026-06-22": 48.2
-                ],
-                previousPeriodValue: 48.0,
-                expectedDays: 7
-            )
-        case .month:
-            return makeDetail(
-                timeframe: .month,
-                rangeStart: "2026-06-01",
-                rangeEnd: "2026-06-30",
-                values: [
-                    "2026-06-05": 47.8,
-                    "2026-06-14": 48.0,
-                    "2026-06-22": 48.2
-                ],
-                previousPeriodValue: 47.6,
-                expectedDays: 30
-            )
-        case .year:
-            return makeDetail(
-                timeframe: .year,
-                rangeStart: "2026-01-01",
-                rangeEnd: "2026-12-31",
-                values: [
-                    "2026-01-10": 46.4,
-                    "2026-02-21": 47.1,
-                    "2026-03-14": 47.6,
-                    "2026-04-18": 47.9,
-                    "2026-05-16": 48.0,
-                    "2026-06-22": 48.2
-                ],
-                previousPeriodValue: 45.7,
-                expectedDays: 365
-            )
         case .day:
-            return makeDetail(
-                timeframe: .day,
-                rangeStart: "2026-06-22",
-                rangeEnd: "2026-06-22",
-                values: ["2026-06-22": 48.2],
-                previousPeriodValue: 48.0,
-                expectedDays: 1
-            )
+            range = MetricDetailRange(start: "2026-06-22", end: "2026-06-22")
+            values = ["2026-06-22": 48.2]
+            previousPeriodValue = 48.0
+            title = "VO2 Max"
+        case .week:
+            range = MetricDetailRange(start: "2026-06-22", end: "2026-06-28")
+            values = ["2026-06-22": 48.2]
+            previousPeriodValue = 48.0
+            title = "Weekly VO2 Max"
+        case .month:
+            range = MetricDetailRange(start: "2026-06-01", end: "2026-06-30")
+            values = ["2026-06-05": 47.8, "2026-06-14": 48.0, "2026-06-22": 48.2]
+            previousPeriodValue = 47.6
+            title = "Monthly VO2 Max"
+        case .year:
+            range = MetricDetailRange(start: "2026-01-01", end: "2026-12-31")
+            values = [
+                "2026-01-10": 46.4,
+                "2026-02-21": 47.1,
+                "2026-03-14": 47.6,
+                "2026-04-18": 47.9,
+                "2026-05-16": 48.0,
+                "2026-06-22": 48.2
+            ]
+            previousPeriodValue = 45.7
+            title = "Yearly VO2 Max"
         }
-    }
 
-    private static func makeDetail(
-        timeframe: ScoreTimeframe,
-        rangeStart: String,
-        rangeEnd: String,
-        values: [String: Double],
-        previousPeriodValue: Double,
-        expectedDays: Int
-    ) -> VO2MaxMetricDetail {
-        let points = dateStrings(from: rangeStart, to: rangeEnd).map { date in
-            point(date: date, value: values[date])
-        }
-        let populated = points.filter { $0.value != nil }
-        let latest = populated.last
-        let previous = populated.dropLast().last
-        let currentValue = latest?.value
-        let currentAverage = average(populated.compactMap(\.value))
-        let absoluteChange = currentValue.map { $0 - previousPeriodValue }
+        let points = dateStrings(in: range).map { point(date: $0, value: values[$0]) }
+        let estimates = points
+            .filter { $0.value != nil }
+            .map { MetricPoint(value: $0.value, date: $0.date) }
+        let average = estimates.compactMap(\.value).average
+        let change = estimates.last?.value.map { roundValue($0 - previousPeriodValue) }
+        let missingDays = points.count - estimates.count
 
         return VO2MaxMetricDetail(
             metric: "vo2_max",
             unit: "ml_per_kg_min",
             timeframe: timeframe.rawValue,
-            range: MetricDetailRange(start: rangeStart, end: rangeEnd),
-            current: latest.flatMap { point in point.value.map { MetricPoint(value: $0, date: point.date) } },
-            previous: previous.flatMap { point in point.value.map { MetricPoint(value: $0, date: point.date) } },
-            trend: MetricTrend(direction: trend(for: absoluteChange), absoluteChange: absoluteChange.map { roundValue($0) }, percentChange: nil, windowAverage: currentAverage),
+            range: range,
+            current: estimates.last,
+            previous: estimates.dropLast().last,
+            trend: MetricTrend(
+                direction: "up",
+                absoluteChange: change,
+                percentChange: nil,
+                windowAverage: average
+            ),
             baseline: nil,
             summary: BaselineMetricSummary(
-                title: title(for: timeframe),
-                primaryValue: currentAverage.map { roundValue($0) },
-                latestValue: currentValue,
+                title: title,
+                primaryValue: average.map { roundValue($0) },
+                latestValue: estimates.last?.value,
                 previousPeriodValue: previousPeriodValue,
                 baselineValue: nil,
                 baselineLowerBound: nil,
@@ -719,27 +424,27 @@ enum VO2PreviewData {
                 baselineRelation: "unknown",
                 baselineDelta: nil,
                 confidencePhase: nil,
-                trend: trend(for: absoluteChange),
-                absoluteChange: absoluteChange.map { roundValue($0) },
-                validDays: populated.count,
-                missingDays: max(expectedDays - populated.count, 0),
-                periodDays: expectedDays,
+                trend: "up",
+                absoluteChange: change,
+                validDays: estimates.count,
+                missingDays: missingDays,
+                periodDays: points.count,
                 dataQuality: "strong"
             ),
-            chart: BaselineMetricChart(kind: "daily_metric_baseline", points: points),
+            chart: MetricChart(kind: "daily_metric_baseline", points: points),
             distribution: BaselineMetricDistribution(
                 withinCount: 0,
                 belowCount: 0,
                 aboveCount: 0,
-                missingCount: max(expectedDays - populated.count, 0),
-                unknownCount: populated.count,
+                missingCount: missingDays,
+                unknownCount: estimates.count,
                 longestBelowStreak: 0
             ),
             coverage: MetricCoverage(
-                expectedDays: expectedDays,
-                validDays: populated.count,
-                completeness: roundValue(Double(populated.count) / Double(max(expectedDays, 1)), places: 3),
-                qualityCounts: ["strong": populated.count, "missing": max(expectedDays - populated.count, 0)]
+                expectedDays: points.count,
+                validDays: estimates.count,
+                completeness: roundValue(Double(estimates.count) / Double(points.count), places: 3),
+                qualityCounts: ["strong": estimates.count, "missing": missingDays]
             ),
             series: points,
             dataQuality: "strong",
@@ -760,40 +465,17 @@ enum VO2PreviewData {
         )
     }
 
-    private static func dateStrings(from start: String, to end: String) -> [String] {
-        guard let startDate = ScoreDateFormatters.apiDate.date(from: start),
-              let endDate = ScoreDateFormatters.apiDate.date(from: end)
+    private static func dateStrings(in range: MetricDetailRange) -> [String] {
+        guard let start = ScoreDateFormatters.date(fromDay: range.start),
+              let end = ScoreDateFormatters.date(fromDay: range.end)
         else {
             return []
         }
-        var result: [String] = []
-        var date = startDate
-        while date <= endDate {
-            result.append(ScoreDateFormatters.apiDate.string(from: date))
-            date = ScoreDateFormatters.calendar.date(byAdding: .day, value: 1, to: date) ?? endDate.addingTimeInterval(86_400)
-        }
-        return result
-    }
-
-    private static func average(_ values: [Double]) -> Double? {
-        guard !values.isEmpty else { return nil }
-        return values.reduce(0, +) / Double(values.count)
-    }
-
-    private static func trend(for change: Double?) -> String {
-        guard let change else { return "unknown" }
-        if change > 0.05 { return "up" }
-        if change < -0.05 { return "down" }
-        return "flat"
-    }
-
-    private static func title(for timeframe: ScoreTimeframe) -> String {
-        switch timeframe {
-        case .week: return "Weekly VO2 Max"
-        case .month: return "Monthly VO2 Max"
-        case .year: return "Yearly VO2 Max"
-        case .day: return "VO2 Max"
-        }
+        let calendar = ScoreDateFormatters.calendar
+        let lastOffset = calendar.dateComponents([.day], from: start, to: end).day ?? 0
+        return (0...lastOffset)
+            .compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
+            .map(ScoreDateFormatters.apiDate.string)
     }
 
     private static func roundValue(_ value: Double, places: Int = 1) -> Double {
@@ -804,6 +486,9 @@ enum VO2PreviewData {
 
 #Preview("VO2 Max detail") {
     NavigationStack {
-        VO2MaxDetailView(client: DashboardAPIClient(), previewDetail: VO2PreviewData.detail(for: .year))
+        VO2MaxDetailView(
+            client: DashboardAPIClient(),
+            previewDetail: VO2PreviewData.detail(for: .year)
+        )
     }
 }

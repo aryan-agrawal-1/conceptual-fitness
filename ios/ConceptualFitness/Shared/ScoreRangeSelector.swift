@@ -9,7 +9,22 @@ enum ScoreTimeframe: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     var title: String {
-        rawValue.prefix(1).uppercased() + rawValue.dropFirst()
+        rawValue.sentenceCased
+    }
+
+    var calendarComponent: Calendar.Component {
+        switch self {
+        case .day: return .day
+        case .week: return .weekOfYear
+        case .month: return .month
+        case .year: return .year
+        }
+    }
+}
+
+extension String {
+    var sentenceCased: String {
+        prefix(1).uppercased() + dropFirst()
     }
 }
 
@@ -80,29 +95,13 @@ struct ScoreRangeNavigator: View {
     }
 
     private func shiftedDate(by value: Int) -> Date {
-        switch timeframe {
-        case .day:
-            return calendar.date(byAdding: .day, value: value, to: selectedDate) ?? selectedDate
-        case .week:
-            return calendar.date(byAdding: .weekOfYear, value: value, to: selectedDate) ?? selectedDate
-        case .month:
-            return calendar.date(byAdding: .month, value: value, to: selectedDate) ?? selectedDate
-        case .year:
-            return calendar.date(byAdding: .year, value: value, to: selectedDate) ?? selectedDate
-        }
+        calendar.date(byAdding: timeframe.calendarComponent, value: value, to: selectedDate)
+            ?? selectedDate
     }
 
     private func periodStart(for date: Date) -> Date {
-        switch timeframe {
-        case .day:
-            return calendar.startOfDay(for: date)
-        case .week:
-            return calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? calendar.startOfDay(for: date)
-        case .month:
-            return calendar.dateInterval(of: .month, for: date)?.start ?? calendar.startOfDay(for: date)
-        case .year:
-            return calendar.dateInterval(of: .year, for: date)?.start ?? calendar.startOfDay(for: date)
-        }
+        calendar.dateInterval(of: timeframe.calendarComponent, for: date)?.start
+            ?? calendar.startOfDay(for: date)
     }
 }
 
@@ -165,77 +164,23 @@ enum ScoreDateFormatters {
         return calendar
     }()
 
-    static let apiDate: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
+    static let apiDate = formatter("yyyy-MM-dd")
+    static let weekday = formatter("E")
+    static let compactDate = formatter("d MMM")
+    static let weekdayDate = formatter("E d MMM")
+    static let compactDateWithYear = formatter("d MMM yy")
+    static let monthYear = formatter("MMMM yyyy")
+    static let year = formatter("yyyy")
+    static let month = formatter("MMM")
+    static let dayOfMonth = formatter("d")
 
-    static let weekday: DateFormatter = {
+    private static func formatter(_ dateFormat: String) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "E"
+        formatter.dateFormat = dateFormat
         return formatter
-    }()
-
-    static let compactDate: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "d MMM"
-        return formatter
-    }()
-
-    static let weekdayDate: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "E d MMM"
-        return formatter
-    }()
-
-    static let compactDateWithYear: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "d MMM yy"
-        return formatter
-    }()
-
-    static let monthYear: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "MMMM yyyy"
-        return formatter
-    }()
-
-    static let year: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy"
-        return formatter
-    }()
-
-    static let month: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "MMM"
-        return formatter
-    }()
-
-    static let dayOfMonth: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "d"
-        return formatter
-    }()
+    }
 
     static func date(fromDay value: String) -> Date? {
         FixedFormatDateParser.day(value, in: apiDate.timeZone) ?? apiDate.date(from: value)
@@ -260,29 +205,47 @@ enum ScoreDateFormatters {
         return months.sorted { $0.key < $1.key }.map { (month: $0.key, items: $0.value) }
     }
 
+    static func axisLabel(for date: Date, timeframe: ScoreTimeframe) -> String {
+        switch timeframe {
+        case .day, .week: return weekday.string(from: date)
+        case .month: return dayOfMonth.string(from: date)
+        case .year: return month.string(from: date)
+        }
+    }
+
+    static func readoutLabel(
+        for date: Date,
+        timeframe: ScoreTimeframe,
+        showsWeekday: Bool
+    ) -> String {
+        if timeframe == .year {
+            return monthYear.string(from: date)
+        }
+        return (showsWeekday ? weekdayDate : compactDate).string(from: date)
+    }
+
     static func weekdayLabel(from value: String) -> String {
-        guard let date = date(fromDay: value) else { return value }
-        return weekday.string(from: date)
+        label(from: value, using: weekday)
     }
 
     static func shortDateLabel(from value: String) -> String {
-        guard let date = date(fromDay: value) else { return value }
-        return compactDate.string(from: date)
+        label(from: value, using: compactDate)
     }
 
     static func monthLabel(from value: String) -> String {
-        guard let date = date(fromDay: value) else { return value }
-        return month.string(from: date)
+        label(from: value, using: month)
     }
 
     static func monthReadoutLabel(from value: String) -> String {
-        guard let date = date(fromDay: value) else { return value }
-        return monthYear.string(from: date)
+        label(from: value, using: monthYear)
     }
 
     static func weeklySelectedDateLabel(from value: String) -> String {
-        guard let date = date(fromDay: value) else { return value }
-        return weekdayDate.string(from: date)
+        label(from: value, using: weekdayDate)
+    }
+
+    private static func label(from value: String, using formatter: DateFormatter) -> String {
+        date(fromDay: value).map(formatter.string) ?? value
     }
 
     static func rangeTitle(for timeframe: ScoreTimeframe, date: Date, calendar: Calendar) -> String {
