@@ -243,7 +243,7 @@ final class AuthStore: ObservableObject {
             if status == 401 || status == 403 {
                 clearCredentials()
                 state = .signedOut
-            } else if error is URLError || status == 429 || (status ?? 0) >= 500, let cached = onboardedCachedSession {
+            } else if error is URLError || (status ?? 0) >= 500, let cached = onboardedCachedSession {
                 publishAuthenticated(cached)
             } else {
                 state = .failed("Your session couldn’t be checked. Reconnect and reopen the app to retry. Your saved journal is preserved.")

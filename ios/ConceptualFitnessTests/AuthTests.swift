@@ -254,8 +254,8 @@ final class OptimisticStartTests: XCTestCase {
         XCTAssertEqual(keychain.refreshToken, "refresh-1")
     }
 
-    func testABusyOrBrokenServerKeepsTheSession() async {
-        for status in [429, 500, 503] {
+    func testABrokenServerKeepsTheSession() async {
+        for status in [500, 503] {
             seed()
             AuthStubProtocol.respond(to: "/auth/refresh", status: status, body: "{}")
             let store = makeStore()
