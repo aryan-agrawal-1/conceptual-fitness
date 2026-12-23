@@ -66,10 +66,7 @@ struct JournalEntryEditor: View {
     private var isNote: Bool { item.answer.inputType == "text" }
     private var existing: JournalEntryData? { store.entry(item.id, day: selection.day) }
     private var entryTimezone: String { existing?.response?.timezone ?? store.timezone ?? "UTC" }
-    private var allowed: Bool {
-        guard let category = store.snapshot.catalogue?.categories.first(where: { $0.id == item.categoryId }) else { return false }
-        return !category.requiresOptIn || store.enabled("opt_in:\(category.id)")
-    }
+    private var allowed: Bool { store.allows(item) }
 
     init(store: JournalStore, selection: JournalEditorSelection) {
         self.store = store
@@ -187,14 +184,10 @@ struct JournalEntryEditor: View {
         if showDetails {
             for field in item.details { details[field.id] = fields[field.id]?.answer(for: field) }
         }
-        let response = JournalResponseData(
-            catalogueVersion: store.snapshot.catalogue?.version ?? 1,
-            journalDate: selection.day, timezone: entryTimezone,
-            recordedAt: existing?.response?.recordedAt ?? JournalCoding.timestamp(),
-            observedAt: existing?.response?.observedAt, behaviourId: item.id,
-            answer: mode == "answer" ? fields["answer"]?.answer(for: item.answer) : nil,
-            details: details, missingReason: mode == "answer" ? nil : mode)
-        if store.save(response) { dismiss() }
+        let answer = mode == "answer" ? fields["answer"]?.answer(for: item.answer) : nil
+        let isSaved = store.answer(item, day: selection.day, answer: answer, details: details,
+                                   missingReason: mode == "answer" ? nil : mode)
+        if isSaved { dismiss() }
         else { saveError = store.message }
     }
 }

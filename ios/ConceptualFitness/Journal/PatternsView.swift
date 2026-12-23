@@ -78,20 +78,11 @@ struct PatternsBanner: View {
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 12) {
-                Image(systemName: "sparkles")
-                    .font(.title3)
-                    .foregroundStyle(HealthTheme.color(for: .activity))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(count == 1 ? "1 new pattern" : "\(count) new patterns")
-                        .font(.subheadline.weight(.semibold))
-                    Text("From your latest check of how your inputs line up with sleep and recovery.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
+            InsightRow(symbol: "sparkles") {
+                Text(count == 1 ? "1 new pattern" : "\(count) new patterns")
+                    .font(.subheadline.weight(.semibold))
+                Text("From your latest check of how your inputs line up with sleep and recovery.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -137,7 +128,7 @@ struct PatternsView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
-            .modifier(PatternsScrollEdge(hidden: heroBehindToolbar))
+            .hidesTopScrollEdge(heroBehindToolbar)
         }
         .toolbarBackground(.hidden, for: .navigationBar)
         .refreshable { await store.load() }
@@ -206,8 +197,7 @@ struct PatternsView: View {
         if board.cards.isEmpty && board.neutral.isEmpty {
             Text("No links with \(board.group.noun) yet. The next check is on day \(run.nextCheckpointDay).")
                 .font(.subheadline).foregroundStyle(.secondary)
-                .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                .panelSurface(cornerRadius: 22)
+                .insightCard()
         } else {
             PatternImpactHeader()
             ForEach(board.cards.prefix(shownCards)) { card in
@@ -264,19 +254,10 @@ struct PatternsView: View {
         return NavigationLink {
             PatternsLibraryView(store: store)
         } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "square.grid.2x2")
-                    .font(.title3)
-                    .foregroundStyle(HealthTheme.color(for: .activity))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("All inputs").font(.subheadline.weight(.semibold))
-                    Text(parts.isEmpty ? "Every input and where it stands" : parts.joined(separator: " · "))
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
+            InsightRow(symbol: "square.grid.2x2") {
+                Text("All inputs").font(.subheadline.weight(.semibold))
+                Text(parts.isEmpty ? "Every input and where it stands" : parts.joined(separator: " · "))
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -300,18 +281,6 @@ struct ShowsMoreEachFrame: View {
                     try? await Task.sleep(for: .milliseconds(16))
                 }
             }
-    }
-}
-
-struct PatternsScrollEdge: ViewModifier {
-    let hidden: Bool
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.scrollEdgeEffectHidden(hidden, for: .top)
-        } else {
-            content
-        }
     }
 }
 
@@ -371,8 +340,7 @@ struct PatternImpactCardView: View {
                     Text(card.story.title).font(.headline)
                     if isNew { PatternTag(text: "New", prominent: true) }
                     Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
+                    DisclosureChevron()
                 }
                 if let subtitle = card.subtitle {
                     Text(subtitle).font(.footnote).foregroundStyle(.secondary)
@@ -394,9 +362,7 @@ struct PatternImpactCardView: View {
                 .accessibilityLabel(accessibilityText(row))
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 22)
+        .insightCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel([isNew ? "New" : nil, card.story.title, card.subtitle].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("Shows what this is based on and its limitations")
@@ -429,8 +395,7 @@ struct PatternNeutralRow: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
+            DisclosureChevron()
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(minHeight: 44)
@@ -535,21 +500,25 @@ struct PatternsLibraryView: View {
     }
 
     @ViewBuilder private func sections(_ sections: PatternSections) -> some View {
-        if !sections.findings.isEmpty {
-            JournalSectionTitle(title: "Patterns")
-            ForEach(sections.findings) { link($0) }
+        stories("Patterns", sections.findings)
+        stories("Checked, no clear link", sections.checked)
+        disclosure("Still collecting", sections.waiting, expanded: $waitingExpanded)
+        disclosure("Not logged yet", sections.notLogged, expanded: $notLoggedExpanded)
+    }
+
+    @ViewBuilder private func stories(_ title: String, _ stories: [PatternStory]) -> some View {
+        if !stories.isEmpty {
+            JournalSectionTitle(title: title)
+            ForEach(stories) { link($0) }
         }
-        if !sections.checked.isEmpty {
-            JournalSectionTitle(title: "Checked, no clear link")
-            ForEach(sections.checked) { link($0) }
-        }
-        if !sections.waiting.isEmpty {
-            disclosure(title: "Still collecting", count: sections.waiting.count, expanded: $waitingExpanded)
-            if waitingExpanded { ForEach(sections.waiting) { link($0) } }
-        }
-        if !sections.notLogged.isEmpty {
-            disclosure(title: "Not logged yet", count: sections.notLogged.count, expanded: $notLoggedExpanded)
-            if notLoggedExpanded { ForEach(sections.notLogged) { link($0) } }
+    }
+
+    @ViewBuilder private func disclosure(
+        _ title: String, _ stories: [PatternStory], expanded: Binding<Bool>
+    ) -> some View {
+        if !stories.isEmpty {
+            disclosureButton(title: title, count: stories.count, expanded: expanded)
+            if expanded.wrappedValue { ForEach(stories) { link($0) } }
         }
     }
 
@@ -563,7 +532,7 @@ struct PatternsLibraryView: View {
         .accessibilityIdentifier("patterns.story.\(story.id)")
     }
 
-    private func disclosure(title: String, count: Int, expanded: Binding<Bool>) -> some View {
+    private func disclosureButton(title: String, count: Int, expanded: Binding<Bool>) -> some View {
         Button {
             withAnimation(.snappy) { expanded.wrappedValue.toggle() }
         } label: {
@@ -653,8 +622,7 @@ struct PatternStoryCard: View {
                 if story.unseen { PatternTag(text: "New", prominent: true) }
                 if story.tier == "exploratory" { PatternTag(text: "Exploratory") }
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
+                DisclosureChevron()
             }
             PatternStateBadge(state: story.state, label: story.stateLabel)
             Text(story.headline).font(.subheadline).foregroundStyle(.primary)
@@ -665,9 +633,7 @@ struct PatternStoryCard: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 22)
+        .insightCard(padding: 14)
         .accessibilityElement(children: .combine)
         .accessibilityHint("Shows the days used, the range and the limitations")
     }
@@ -677,7 +643,6 @@ struct PatternStoryView: View {
     let story: PatternStory
     let run: PatternRun?
     var group: PatternGroup?
-    @State private var heroBehindToolbar = true
 
     private var lead: PatternFinding {
         story.findings.filter { $0.state.isFinding && $0.impact != nil }
@@ -712,71 +677,43 @@ struct PatternStoryView: View {
     }
 
     private var reach: Double {
-        let largest = story.findings.compactMap(\.impact).map(\.reach).max() ?? 0
-        return [5.0, 8, 10, 15, 20, 30, 50, 100].first { $0 >= largest } ?? 100
+        PatternBoard.reach(story.findings.compactMap(\.impact))
     }
 
     private var subtitle: String {
         var parts: [String] = []
-        if let caption = lead.impact?.caption { parts.append(caption.capitalizedFirst) }
+        if let caption = lead.impact?.caption { parts.append(caption.capitalizedFirstLetter) }
         if lead.state.isFinding, let state = lead.state.shortLabel { parts.append(state) }
         if story.tier == "exploratory" { parts.append("Exploratory") }
         return parts.joined(separator: " · ")
     }
 
     var body: some View {
-        ZStack {
-            AppBackground()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    header
-                        .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 150 } action: {
-                            heroBehindToolbar = $0
-                        }
-                    if let note = story.safetyNote {
-                        PatternSafetyNote(text: note)
-                    }
-                    ExperimentTestSection(story: story, group: group)
-                    ForEach(groups, id: \.0) { group, findings in
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text(group.title).font(.headline).accessibilityAddTraits(.isHeader)
-                            ForEach(findings, id: \.finding.id) { item in
-                                PatternDetailRow(title: item.title, finding: item.finding, reach: reach, headline: lead.state)
-                            }
-                        }
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .panelSurface(cornerRadius: 22)
-                    }
-                    PatternMethod(story: story, run: run)
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
-            }
-            .modifier(PatternsScrollEdge(hidden: heroBehindToolbar))
-        }
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        SkyDetailScreen(group: group ?? lead.group, animatedValue: story.id) {
             Text(story.title)
                 .font(.system(.largeTitle, design: .rounded, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
-                .fadesNearTop(from: 122, to: 96)
+                .fadesNearTop()
             if !subtitle.isEmpty {
                 Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.8))
-                    .fadesNearTop(from: 122, to: 96)
+                    .fadesNearTop()
             }
+        } content: {
+            if let note = story.safetyNote {
+                PatternSafetyNote(text: note)
+            }
+            ExperimentTestSection(story: story, group: group)
+            ForEach(groups, id: \.0) { group, findings in
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(group.title).font(.headline).accessibilityAddTraits(.isHeader)
+                    ForEach(findings, id: \.finding.id) { item in
+                        PatternDetailRow(title: item.title, finding: item.finding, reach: reach, headline: lead.state)
+                    }
+                }
+                .insightCard()
+            }
+            PatternMethod(story: story, run: run)
         }
-        .foregroundStyle(.white)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 8)
-        .padding(.bottom, PatternsSky.bottomFade - 8)
-        .background { PatternsSky(group: group ?? lead.group).padding(.horizontal, -16) }
     }
 }
 
@@ -792,9 +729,7 @@ struct PatternSafetyNote: View {
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 22)
+        .insightCard()
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Safety note. \(text)")
         .accessibilityIdentifier("patterns.safetyNote")
@@ -889,7 +824,7 @@ struct PatternMethod: View {
             if let compared { item("Days compared", compared) }
             if let window = measured.first?.window { item("Window", PatternDates.range(window)) }
             let adjustments = unique(measured.flatMap(\.adjustments))
-            if !adjustments.isEmpty { item("Accounted for", adjustments.joined(separator: ", ").capitalizedFirst) }
+            if !adjustments.isEmpty { item("Accounted for", adjustments.joined(separator: ", ").capitalizedFirstLetter) }
             if let leftOut { item("Left out", leftOut) }
             let limitations = unique(story.findings.flatMap(\.limitations))
             if !limitations.isEmpty {
@@ -908,9 +843,7 @@ struct PatternMethod: View {
             Divider()
             Text(cadence).font(.caption).foregroundStyle(.secondary)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 22)
+        .insightCard()
     }
 
     private var cadence: String {
@@ -958,8 +891,4 @@ extension PatternEffect {
         return size + " " + (single ? "point" : unit)
     }
     var rangeShortText: String { "\(Self.amount(low)) to \(Self.amount(high)) \(unit)" }
-}
-
-private extension String {
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

@@ -51,7 +51,7 @@ struct JournalView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
-            .modifier(TopScrollEdgeVisibility(hidden: fireBehindScrollEdge))
+            .hidesTopScrollEdge(fireBehindScrollEdge)
         }
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
@@ -206,7 +206,7 @@ struct JournalView: View {
         let sections = store.sections(day: day)
         panel(sections.pinned)
         ForEach(sections.privatePinned) { section in
-            sectionTitle(section.title)
+            JournalSectionTitle(title: section.title)
             panel(section.behaviours)
         }
         if !sections.others.isEmpty {
@@ -229,12 +229,10 @@ struct JournalView: View {
             if expanded { panel(sections.others) }
         }
         if !sections.turnedOff.isEmpty {
-            sectionTitle("Saved but turned off")
+            JournalSectionTitle(title: "Saved but turned off")
             panel(sections.turnedOff)
         }
     }
-
-    private func sectionTitle(_ title: String) -> some View { JournalSectionTitle(title: title) }
 
     private func panel(_ behaviours: [JournalBehaviourData]) -> some View {
         JournalRowPanel(store: store, behaviours: behaviours, day: day) {
@@ -298,18 +296,6 @@ struct JournalPrivacyView: View {
                     set: { store.set("pin:\(input.id)", value: $0) }))
                 .disabled(store.storageBlocked)
             }
-        }
-    }
-}
-
-private struct TopScrollEdgeVisibility: ViewModifier {
-    let hidden: Bool
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.scrollEdgeEffectHidden(hidden, for: .top)
-        } else {
-            content
         }
     }
 }

@@ -51,7 +51,8 @@ struct FitnessAPIClient {
         try await request(path: "/fitness/workouts/\(id)", method: "GET")
     }
 
-    func createCustomExercise(
+    func saveCustomExercise(
+        replacing exercise: FitnessExercise?,
         name: String,
         schema: String,
         equipment: String?,
@@ -59,47 +60,20 @@ struct FitnessAPIClient {
         isUnilateral: Bool
     ) async throws -> FitnessExercise {
         try await request(
-            path: "/fitness/exercises",
-            method: "POST",
+            path: "/fitness/exercises" + (exercise.map { "/\($0.id)" } ?? ""),
+            method: exercise == nil ? "POST" : "PATCH",
             body: CustomExerciseBody(
                 name: name,
-                aliases: [],
-                instructions: [],
+                aliases: exercise?.aliases ?? [],
+                instructions: exercise?.instructions ?? [],
                 equipment: equipment,
-                category: "strength",
-                movementPattern: nil,
+                category: exercise?.category ?? "strength",
+                movementPattern: exercise?.movementPattern,
                 primaryMuscles: primaryMuscles,
-                secondaryMuscles: [],
+                secondaryMuscles: exercise?.secondaryMuscles ?? [],
                 measurementSchema: schema,
                 isUnilateral: isUnilateral,
-                defaultRestSeconds: 90
-            )
-        )
-    }
-
-    func updateCustomExercise(
-        exercise: FitnessExercise,
-        name: String,
-        schema: String,
-        equipment: String?,
-        primaryMuscles: [String],
-        isUnilateral: Bool
-    ) async throws -> FitnessExercise {
-        try await request(
-            path: "/fitness/exercises/\(exercise.id)",
-            method: "PATCH",
-            body: CustomExerciseBody(
-                name: name,
-                aliases: exercise.aliases,
-                instructions: exercise.instructions,
-                equipment: equipment,
-                category: exercise.category ?? "strength",
-                movementPattern: exercise.movementPattern,
-                primaryMuscles: primaryMuscles,
-                secondaryMuscles: exercise.secondaryMuscles,
-                measurementSchema: schema,
-                isUnilateral: isUnilateral,
-                defaultRestSeconds: exercise.defaultRestSeconds ?? 90
+                defaultRestSeconds: exercise?.defaultRestSeconds ?? 90
             )
         )
     }
@@ -112,27 +86,17 @@ struct FitnessAPIClient {
         )
     }
 
-    func createWorkout(_ draft: LocalWorkoutDraft, completed: Bool = false) async throws -> FitnessWorkout {
-        let body = FitnessWorkoutCreateBody(draft: draft, completed: completed)
-        return try await request(path: "/fitness/workouts", method: "POST", body: body)
-    }
-
-    func updateWorkout(_ draft: LocalWorkoutDraft, completed: Bool = false) async throws -> FitnessWorkout {
-        guard let serverID = draft.serverID else {
-            return try await createWorkout(draft, completed: completed)
-        }
-        let body = FitnessWorkoutUpdateBody(draft: draft, completed: completed)
-        return try await request(path: "/fitness/workouts/\(serverID)", method: "PUT", body: body)
+    func saveWorkout(_ draft: LocalWorkoutDraft, completed: Bool = false) async throws -> FitnessWorkout {
+        try await request(
+            path: "/fitness/workouts" + (draft.serverID.map { "/\($0)" } ?? ""),
+            method: draft.serverID == nil ? "POST" : "PUT",
+            body: FitnessWorkoutBody(draft: draft, completed: completed)
+        )
     }
 
     func deleteWorkout(id: String) async throws {
-        guard let url = URL(string: "/fitness/workouts/\(id)", relativeTo: authStore.baseURL)?.absoluteURL else {
-            throw URLError(.badURL)
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
         do {
-            _ = try await authStore.authenticatedData(for: request)
+            _ = try await authStore.authenticatedData(for: urlRequest("/fitness/workouts/\(id)", method: "DELETE"))
         } catch let error as HTTPResponseError where error.statusCode == 404 {
             return
         }
@@ -176,15 +140,8 @@ struct FitnessAPIClient {
     }
 
     func rejectMatch(targetID: String, candidateID: String) async throws {
-        guard let url = URL(
-            string: "/fitness/workouts/\(targetID)/reject-match/\(candidateID)",
-            relativeTo: authStore.baseURL
-        )?.absoluteURL else {
-            throw URLError(.badURL)
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        _ = try await authStore.authenticatedData(for: request)
+        let path = "/fitness/workouts/\(targetID)/reject-match/\(candidateID)"
+        _ = try await authStore.authenticatedData(for: urlRequest(path, method: "POST"))
     }
 
     func saveRoutine(from workoutID: String, name: String, weekdays: [Int]) async throws -> FitnessRoutine {
@@ -233,11 +190,7 @@ struct FitnessAPIClient {
         method: String,
         body: Body?
     ) async throws -> (Response, Data) {
-        guard let url = URL(string: path, relativeTo: authStore.baseURL)?.absoluteURL else {
-            throw URLError(.badURL)
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = method
+        var request = try urlRequest(path, method: method)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
             request.httpBody = try JSONEncoder().encode(body)
@@ -245,6 +198,15 @@ struct FitnessAPIClient {
         }
         let data = try await authStore.authenticatedData(for: request)
         return (try JSONDecoder().decode(Response.self, from: data), data)
+    }
+
+    private func urlRequest(_ path: String, method: String) throws -> URLRequest {
+        guard let url = URL(string: path, relativeTo: authStore.baseURL)?.absoluteURL else {
+            throw URLError(.badURL)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        return request
     }
 }
 
@@ -361,8 +323,9 @@ private struct FitnessRoutineExerciseBody: Encodable {
     }
 }
 
-private struct FitnessWorkoutCreateBody: Encodable {
-    let clientID: String
+private struct FitnessWorkoutBody: Encodable {
+    let clientID: String?
+    let revision: Int?
     let editorID: String?
     let workoutType = "strength"
     let title: String?
@@ -375,44 +338,8 @@ private struct FitnessWorkoutCreateBody: Encodable {
     let exercises: [FitnessWorkoutExerciseBody]
 
     init(draft: LocalWorkoutDraft, completed: Bool) {
-        clientID = draft.clientID
-        editorID = draft.editorID
-        title = draft.title?.nilIfBlank
-        startTime = FitnessDate.string(draft.startTime)
-        endTime = completed ? FitnessDate.string(draft.endTime ?? Date()) : nil
-        timezone = TimeZone.current.identifier
-        status = completed ? "completed" : "active"
-        notes = draft.notes.nilIfBlank
-        sessionRPE = Double(draft.sessionRPE)
-        exercises = draft.exercises.map(FitnessWorkoutExerciseBody.init)
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case title, timezone, status, notes, exercises
-        case clientID = "client_id"
-        case editorID = "editor_id"
-        case workoutType = "workout_type"
-        case startTime = "start_time"
-        case endTime = "end_time"
-        case sessionRPE = "session_rpe"
-    }
-}
-
-private struct FitnessWorkoutUpdateBody: Encodable {
-    let revision: Int
-    let editorID: String?
-    let workoutType = "strength"
-    let title: String?
-    let startTime: String
-    let endTime: String?
-    let timezone: String
-    let status: String
-    let notes: String?
-    let sessionRPE: Double?
-    let exercises: [FitnessWorkoutExerciseBody]
-
-    init(draft: LocalWorkoutDraft, completed: Bool) {
-        revision = draft.revision
+        clientID = draft.serverID == nil ? draft.clientID : nil
+        revision = draft.serverID == nil ? nil : draft.revision
         editorID = draft.editorID
         title = draft.title?.nilIfBlank
         startTime = FitnessDate.string(draft.startTime)
@@ -426,6 +353,7 @@ private struct FitnessWorkoutUpdateBody: Encodable {
 
     enum CodingKeys: String, CodingKey {
         case revision, title, timezone, status, notes, exercises
+        case clientID = "client_id"
         case editorID = "editor_id"
         case workoutType = "workout_type"
         case startTime = "start_time"
@@ -539,7 +467,7 @@ private struct FitnessWorkoutSetBody: Encodable {
     }
 }
 
-private extension String {
+extension String {
     var nilIfBlank: String? {
         let value = trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value

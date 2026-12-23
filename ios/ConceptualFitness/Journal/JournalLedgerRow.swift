@@ -8,10 +8,7 @@ struct JournalLedgerRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var response: JournalResponseData? { store.entry(behaviour.id, day: day)?.response }
-    private var allowed: Bool {
-        guard let category = store.snapshot.catalogue?.categories.first(where: { $0.id == behaviour.categoryId }) else { return false }
-        return !category.requiresOptIn || store.enabled("opt_in:\(category.id)")
-    }
+    private var allowed: Bool { store.allows(behaviour) }
     private var showsDetails: Bool {
         allowed && response?.answer?.value == .boolean(true) && !behaviour.details.isEmpty
     }
@@ -155,13 +152,7 @@ struct JournalYesNo: View {
                 .font(.subheadline.weight(selected ? .bold : .semibold))
                 .foregroundStyle(selected ? HealthTheme.inverseInk : HealthTheme.ink)
                 .frame(maxWidth: .infinity, minHeight: 38)
-                .background {
-                    if selected {
-                        Capsule().fill(HealthTheme.ink)
-                    } else {
-                        Capsule().strokeBorder(HealthTheme.ink.opacity(0.24), lineWidth: 1.5)
-                    }
-                }
+                .choiceBackground(Capsule(), isSelected: selected)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -286,7 +277,7 @@ private struct JournalDetailField: View {
 
     private var ratingField: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(field.label).font(.footnote).foregroundStyle(.primary.opacity(0.65))
+            JournalFieldLabel(text: field.label)
             HStack(spacing: 5) {
                 ForEach(Array(field.ratingLabels.enumerated()), id: \.offset) { index, title in
                     let step = Double(index) + (field.minimum ?? 1)
@@ -318,7 +309,7 @@ private struct JournalDetailField: View {
             set: { update(.init(type: "count", value: .number($0))) }
         ), in: (field.minimum ?? 0)...(field.maximum ?? 1000)) {
             HStack {
-                Text(field.label).font(.footnote).foregroundStyle(.primary.opacity(0.65))
+                JournalFieldLabel(text: field.label)
                 Spacer()
                 Text(number.map { String(Int($0)) } ?? "–")
                     .font(.system(.body, design: .rounded, weight: .bold)).monospacedDigit()
@@ -329,7 +320,7 @@ private struct JournalDetailField: View {
     @ViewBuilder private func sliderField(_ spec: JournalSliderSpec) -> some View {
         if let number, let unit = value?.unit, unit != spec.unit {
             HStack {
-                Text(field.label).font(.footnote).foregroundStyle(.primary.opacity(0.65))
+                JournalFieldLabel(text: field.label)
                 Spacer()
                 Text("\(JournalScalar.number(number).text) \(units.first { $0.id == unit }?.label ?? unit)")
                     .font(.footnote.weight(.semibold))
@@ -339,7 +330,7 @@ private struct JournalDetailField: View {
             let current = dragging ?? number
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text(field.label).font(.footnote).foregroundStyle(.primary.opacity(0.65))
+                    JournalFieldLabel(text: field.label)
                     Spacer()
                     Text(current.map { "\(JournalScalar.number($0).text) \(spec.label)" } ?? "–")
                         .font(.system(.subheadline, design: .rounded, weight: .bold)).monospacedDigit()
@@ -362,6 +353,14 @@ private struct JournalDetailField: View {
     }
 }
 
+private struct JournalFieldLabel: View {
+    let text: String
+
+    var body: some View {
+        Text(text).font(.footnote).foregroundStyle(.primary.opacity(0.65))
+    }
+}
+
 struct JournalTimeField: View {
     let label: String
     @Binding var text: String
@@ -377,7 +376,7 @@ struct JournalTimeField: View {
     var body: some View {
         if text.isEmpty {
             HStack {
-                Text(label).font(.footnote).foregroundStyle(.primary.opacity(0.65))
+                JournalFieldLabel(text: label)
                 Spacer()
                 Button("Add time") { text = "12:00" }
                     .font(.footnote.weight(.semibold))
@@ -388,7 +387,7 @@ struct JournalTimeField: View {
                 get: { Self.formatter.date(from: text) ?? Date(timeIntervalSince1970: 12 * 3600) },
                 set: { text = Self.formatter.string(from: $0) }
             ), displayedComponents: .hourAndMinute) {
-                Text(label).font(.footnote).foregroundStyle(.primary.opacity(0.65))
+                JournalFieldLabel(text: label)
             }
             .environment(\.timeZone, .gmt)
         }

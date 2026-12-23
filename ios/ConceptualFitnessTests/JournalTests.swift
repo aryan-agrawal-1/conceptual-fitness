@@ -60,13 +60,14 @@ private func setting(_ key: String, _ value: Bool = true) -> JournalSettingData 
 }
 
 private func snapshot(entries: [JournalEntryData] = [], settings: [JournalSettingData] = [],
-                      goals: [String] = []) -> JournalSnapshot {
+                      goals: [String] = [], completions: [JournalCompletionData] = []) -> JournalSnapshot {
     var value = JournalSnapshot()
     value.catalogue = testCatalogue
     value.timezone = "Europe/London"
     value.goals = goals
     value.entries = entries
     value.preferences = settings
+    value.completions = completions
     return value
 }
 
@@ -92,8 +93,7 @@ final class JournalDaysTests: XCTestCase {
     private let today = "2026-11-02"
 
     func testDayStatesAreDistinct() {
-        var value = snapshot(entries: answeredDay("2026-10-30") + answeredDay("2026-10-31", count: 2))
-        value.completions = [completion("2026-10-30")]
+        let value = snapshot(entries: answeredDay("2026-10-30") + answeredDay("2026-10-31", count: 2), completions: [completion("2026-10-30")])
         let index = JournalDayIndex(value, today: today)
         XCTAssertEqual(index.status("2026-10-30"), .completed)
         XCTAssertEqual(index.status("2026-10-31"), .incomplete)
@@ -117,14 +117,12 @@ final class JournalDaysTests: XCTestCase {
     }
 
     func testCompletionNeedsFiveEvenWhenAnotherDeviceClearedAnswers() {
-        var value = snapshot(entries: answeredDay(today, count: 4))
-        value.completions = [completion(today)]
+        let value = snapshot(entries: answeredDay(today, count: 4), completions: [completion(today)])
         XCTAssertEqual(JournalDayIndex(value, today: today).status(today), .incomplete)
     }
 
     func testWithdrawnCompletionReadsIncomplete() {
-        var value = snapshot(entries: answeredDay(today))
-        value.completions = [completion(today, completed: false)]
+        let value = snapshot(entries: answeredDay(today), completions: [completion(today, completed: false)])
         XCTAssertEqual(JournalDayIndex(value, today: today).status(today), .incomplete)
     }
 
@@ -272,9 +270,7 @@ final class JournalStreakTests: XCTestCase {
 
     private func summary(_ completions: [JournalCompletionData], entries: [JournalEntryData] = [],
                          today: String = "2026-11-03", onboardedAt: Date? = nil) -> JournalStreakSummary {
-        var value = snapshot(entries: entries)
-        value.completions = completions
-        return JournalStreakSummary(value, today: today, onboardedAt: onboardedAt)
+        JournalStreakSummary(snapshot(entries: entries, completions: completions), today: today, onboardedAt: onboardedAt)
     }
 
     private func answered(_ values: String...) -> [JournalEntryData] { values.flatMap { answeredDay($0) } }
@@ -447,8 +443,7 @@ final class JournalPromptTests: XCTestCase {
     }
 
     func testNoPromptWhenYesterdayIsDoneIncludingSameDayCompletion() {
-        var value = snapshot(entries: answeredDay("2026-11-01"))
-        value.completions = [completion("2026-11-01", first: "2026-11-01T21:00:00.000Z")]
+        let value = snapshot(entries: answeredDay("2026-11-01"), completions: [completion("2026-11-01", first: "2026-11-01T21:00:00.000Z")])
         XCTAssertFalse(JournalCheckIn.shouldPrompt(value, now: morning, lastPromptDay: nil))
         XCTAssertFalse(JournalCheckIn.isDue(value, now: morning))
     }
@@ -472,8 +467,7 @@ final class JournalPromptTests: XCTestCase {
 
     func testReminderOpensYesterdayUntilItIsDone() {
         XCTAssertEqual(JournalCheckIn.reminderTarget(snapshot(), today: "2026-11-02"), "2026-11-01")
-        var value = snapshot(entries: answeredDay("2026-11-01"))
-        value.completions = [completion("2026-11-01")]
+        let value = snapshot(entries: answeredDay("2026-11-01"), completions: [completion("2026-11-01")])
         XCTAssertEqual(JournalCheckIn.reminderTarget(value, today: "2026-11-02"), "2026-11-02")
     }
 }
@@ -493,14 +487,15 @@ final class JournalReminderPlanTests: XCTestCase {
             .map { JournalCoding.day($0, timezone: "Europe/London") }
     }
 
+    private func assertNamesNoInput(_ content: String) {
+        let text = content.lowercased()
+        for label in testCatalogue.behaviours.map(\.label) + testCatalogue.categories.map(\.label) {
+            XCTAssertFalse(text.contains(label.lowercased()))
+        }
+    }
+
     func testContentNeverNamesAnInput() {
-        let text = (JournalReminderPlan.title + JournalReminderPlan.body).lowercased()
-        for item in testCatalogue.behaviours {
-            XCTAssertFalse(text.contains(item.label.lowercased()))
-        }
-        for category in testCatalogue.categories {
-            XCTAssertFalse(text.contains(category.label.lowercased()))
-        }
+        assertNamesNoInput(JournalReminderPlan.title + JournalReminderPlan.body)
     }
 
     func testOffSchedulesNothingAndOnSchedulesAhead() {
@@ -514,20 +509,17 @@ final class JournalReminderPlanTests: XCTestCase {
     }
 
     func testMorningReminderSkipsWhenYesterdayIsDone() {
-        var value = snapshot(entries: answeredDay("2026-11-01"))
-        value.completions = [completion("2026-11-01")]
+        let value = snapshot(entries: answeredDay("2026-11-01"), completions: [completion("2026-11-01")])
         XCTAssertEqual(days(morning, value).first, "2026-11-03")
     }
 
     func testEveningReminderStillFiresForEveningLoggers() {
-        var value = snapshot(entries: answeredDay("2026-11-01"))
-        value.completions = [completion("2026-11-01")]
+        let value = snapshot(entries: answeredDay("2026-11-01"), completions: [completion("2026-11-01")])
         XCTAssertEqual(days(evening, value).first, "2026-11-02")
     }
 
     func testEveningReminderSkipsWhenTodayIsDone() {
-        var value = snapshot(entries: answeredDay("2026-11-02"))
-        value.completions = [completion("2026-11-02")]
+        let value = snapshot(entries: answeredDay("2026-11-02"), completions: [completion("2026-11-02")])
         XCTAssertEqual(days(evening, value).first, "2026-11-03")
     }
 
@@ -536,9 +528,7 @@ final class JournalReminderPlanTests: XCTestCase {
     }
 
     private func completed(_ values: String...) -> JournalSnapshot {
-        var value = snapshot()
-        value.completions = values.map { completion($0, first: "\($0)T12:00:00.000Z") }
-        return value
+        snapshot(completions: values.map { completion($0, first: "\($0)T12:00:00.000Z") })
     }
 
     private func alertDay(_ value: JournalSnapshot, now: String = "2026-11-03 07:00") -> String? {
@@ -577,35 +567,31 @@ final class JournalReminderPlanTests: XCTestCase {
     }
 
     func testStreakAlertNeverNamesAnInput() {
-        let text = (JournalReminderPlan.streakTitle + JournalReminderPlan.streakBody(12)).lowercased()
-        for item in testCatalogue.behaviours {
-            XCTAssertFalse(text.contains(item.label.lowercased()))
-        }
-        for category in testCatalogue.categories {
-            XCTAssertFalse(text.contains(category.label.lowercased()))
-        }
+        assertNamesNoInput(JournalReminderPlan.streakTitle + JournalReminderPlan.streakBody(12))
+    }
+
+    private func requestIdentifiers(_ settings: JournalReminderSettings, streakEnabled: Bool) -> [String] {
+        JournalReminderPlan.requests(settings, streakEnabled: streakEnabled, snapshot: completed("2026-11-01"),
+                                     now: londonDate("2026-11-03 07:00"), calendar: calendar).map(\.identifier)
     }
 
     func testStreakAlertReplacesAnEveningReminderThatSameDay() {
-        let requests = JournalReminderPlan.requests(evening, streakEnabled: true, snapshot: completed("2026-11-01"),
-                                                    now: londonDate("2026-11-03 07:00"), calendar: calendar)
-        XCTAssertTrue(requests.contains { $0.identifier == JournalReminderPlan.streakIdentifier })
-        XCTAssertFalse(requests.contains { $0.identifier == "2026-11-03" })
-        XCTAssertTrue(requests.contains { $0.identifier == "2026-11-04" })
+        let identifiers = requestIdentifiers(evening, streakEnabled: true)
+        XCTAssertTrue(identifiers.contains(JournalReminderPlan.streakIdentifier))
+        XCTAssertFalse(identifiers.contains("2026-11-03"))
+        XCTAssertTrue(identifiers.contains("2026-11-04"))
     }
 
     func testStreakAlertLeavesAMorningReminderThatSameDay() {
-        let requests = JournalReminderPlan.requests(morning, streakEnabled: true, snapshot: completed("2026-11-01"),
-                                                    now: londonDate("2026-11-03 07:00"), calendar: calendar)
-        XCTAssertTrue(requests.contains { $0.identifier == JournalReminderPlan.streakIdentifier })
-        XCTAssertTrue(requests.contains { $0.identifier == "2026-11-03" })
+        let identifiers = requestIdentifiers(morning, streakEnabled: true)
+        XCTAssertTrue(identifiers.contains(JournalReminderPlan.streakIdentifier))
+        XCTAssertTrue(identifiers.contains("2026-11-03"))
     }
 
     func testTurningTheStreakReminderOffDropsOnlyThatRequest() {
-        let requests = JournalReminderPlan.requests(evening, streakEnabled: false, snapshot: completed("2026-11-01"),
-                                                    now: londonDate("2026-11-03 07:00"), calendar: calendar)
-        XCTAssertFalse(requests.contains { $0.identifier == JournalReminderPlan.streakIdentifier })
-        XCTAssertTrue(requests.contains { $0.identifier == "2026-11-03" })
+        let identifiers = requestIdentifiers(evening, streakEnabled: false)
+        XCTAssertFalse(identifiers.contains(JournalReminderPlan.streakIdentifier))
+        XCTAssertTrue(identifiers.contains("2026-11-03"))
     }
 
     func testSettingsDefaultToOffAtNine() {
@@ -1114,6 +1100,8 @@ final class FakeJournalServer {
 
 @MainActor
 final class JournalStoreTests: XCTestCase {
+    private static let savedDay = "2026-11-02"
+    private let day = savedDay
     private var directory: URL!
     private var fileURL: URL { directory.appendingPathComponent("journal.json") }
     private let server = FakeJournalServer()
@@ -1137,21 +1125,25 @@ final class JournalStoreTests: XCTestCase {
         return store
     }
 
+    private func syncedStore() async -> JournalStore {
+        let store = makeStore()
+        await store.synchronize()
+        return store
+    }
+
     private func answer(_ id: String = "worked_late", value: Bool = true) -> JournalResponseData {
-        response(id, day: "2026-11-02", answer: .init(type: "boolean", value: .boolean(value)))
+        response(id, day: day, answer: .init(type: "boolean", value: .boolean(value)))
     }
 
     func testFirstSyncDownloadsCatalogueAndTimezone() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         XCTAssertEqual(store.snapshot.catalogue?.version, 1)
         XCTAssertEqual(store.timezone, "Europe/London")
         XCTAssertNil(store.message)
     }
 
     func testSaveSurvivesRestartWhileOffline() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         server.pullError = URLError(.notConnectedToInternet)
         XCTAssertTrue(store.save(answer()))
         await store.synchronize()
@@ -1159,13 +1151,12 @@ final class JournalStoreTests: XCTestCase {
         XCTAssertNotNil(store.message)
 
         let restarted = makeStore()
-        XCTAssertEqual(restarted.entry("worked_late", day: "2026-11-02")?.response?.answer?.value, .boolean(true))
+        XCTAssertEqual(restarted.workedLate, .boolean(true))
         XCTAssertEqual(restarted.pendingCount, 1)
     }
 
     func testAcknowledgementClearsTheQueue() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         XCTAssertTrue(store.save(answer()))
         await store.synchronize()
         XCTAssertEqual(store.pendingCount, 0)
@@ -1174,17 +1165,16 @@ final class JournalStoreTests: XCTestCase {
     }
 
     func testDeleteKeepsATombstone() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         XCTAssertTrue(store.save(answer()))
-        XCTAssertTrue(store.delete("worked_late", day: "2026-11-02"))
-        XCTAssertNil(store.entry("worked_late", day: "2026-11-02"))
+        XCTAssertTrue(store.delete("worked_late", day: day))
+        XCTAssertNil(store.entry("worked_late", day: day))
         XCTAssertEqual(store.snapshot.entries.filter(\.deleted).count, 1)
     }
 
     private func remoteChange(_ id: String, value: Bool, stamp: String, mutation: String, revision: Int) throws -> [String: Any] {
         let data = try JournalCoding.encoder().encode(JournalEntryWrite(entry(
-            id, day: "2026-11-02", answer: .init(type: "boolean", value: .boolean(value)), stamp: stamp, mutation: mutation)))
+            id, day: day, answer: .init(type: "boolean", value: .boolean(value)), stamp: stamp, mutation: mutation)))
         var change = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         change["kind"] = "entry"
         change["revision"] = revision
@@ -1192,37 +1182,34 @@ final class JournalStoreTests: XCTestCase {
     }
 
     func testNewerRemoteEditWinsAndOlderRemoteEditLoses() async throws {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         XCTAssertTrue(store.save(answer(value: true)))
         server.syncError = URLError(.notConnectedToInternet)
 
         server.pageChanges = [try remoteChange("worked_late", value: false, stamp: "2020-01-01T00:00:00.000Z", mutation: "a", revision: 1)]
         server.pageCursor = 1
         await store.synchronize()
-        XCTAssertEqual(store.entry("worked_late", day: "2026-11-02")?.response?.answer?.value, .boolean(true))
+        XCTAssertEqual(store.workedLate, .boolean(true))
 
         server.pageChanges = [try remoteChange("worked_late", value: false, stamp: "2099-01-01T00:00:00.000Z", mutation: "b", revision: 2)]
         server.pageCursor = 2
         await store.synchronize()
-        XCTAssertEqual(store.entry("worked_late", day: "2026-11-02")?.response?.answer?.value, .boolean(false))
+        XCTAssertEqual(store.workedLate, .boolean(false))
         XCTAssertEqual(store.pendingCount, 0)
     }
 
     func testPrivateChangesStayOnDeviceAndDoNotBlockOthers() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         XCTAssertTrue(store.save(answer("caffeine")))
         XCTAssertTrue(store.save(answer("worked_late")))
         await store.synchronize()
-        XCTAssertEqual(store.entry("worked_late", day: "2026-11-02")?.pending, false)
-        XCTAssertEqual(store.entry("caffeine", day: "2026-11-02")?.pending, true)
+        XCTAssertEqual(store.entry("worked_late", day: day)?.pending, false)
+        XCTAssertEqual(store.entry("caffeine", day: day)?.pending, true)
         XCTAssertNotNil(store.message)
     }
 
     func testClockErrorIsActionableAndKeepsTheEntryQueued() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         XCTAssertTrue(store.save(answer()))
         server.syncError = HTTPResponseError(statusCode: 422, code: "clock_ahead")
         await store.synchronize()
@@ -1251,19 +1238,17 @@ final class JournalStoreTests: XCTestCase {
     }
 
     func testIdleSyncMakesOnePullAndLeavesTheFileAlone() async throws {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         let past = try backdateFile()
         server.requests = []
         await store.synchronize()
-        XCTAssertEqual(server.paths.filter { $0.hasSuffix("/journal/changes") }.count, 1)
+        XCTAssertEqual(pulls, 1)
         XCTAssertEqual(server.paths.count, 1)
         XCTAssertEqual(try modified(), past)
     }
 
     func testProfileChangesAreStillPersisted() async throws {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         let past = try backdateFile()
         server.extraPageFields = ["timezone": "America/New_York"]
         await store.synchronize()
@@ -1272,13 +1257,12 @@ final class JournalStoreTests: XCTestCase {
     }
 
     func testPushPullsAgainToAdvanceTheCursor() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         XCTAssertTrue(store.save(answer()))
         server.requests = []
         await store.synchronize()
-        XCTAssertEqual(server.paths.filter { $0.hasSuffix("/journal/changes") }.count, 2)
-        XCTAssertEqual(server.paths.filter { $0.hasSuffix("/journal/sync") }.count, 1)
+        XCTAssertEqual(pulls, 2)
+        XCTAssertEqual(uploads, 1)
     }
 
     func testNeedsRetryOnlyWhenThereIsSomethingToRetry() async {
@@ -1306,8 +1290,7 @@ final class JournalStoreTests: XCTestCase {
     }
 
     func testNewerCatalogueIsDownloadedOnceAndKeepsAnswers() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         XCTAssertTrue(store.save(answer()))
         server.requests = []
         server.extraPageFields = ["catalogue_version": 2]
@@ -1319,7 +1302,7 @@ final class JournalStoreTests: XCTestCase {
         XCTAssertTrue(store.snapshot.catalogue?.behaviours.contains { $0.id == "hydration" } == true)
         XCTAssertEqual(catalogueRequests.count, 1)
         XCTAssertEqual(catalogueRequests.first?.url?.query, "version=2")
-        XCTAssertNotNil(store.entry("worked_late", day: "2026-11-02"))
+        XCTAssertNotNil(store.entry("worked_late", day: day))
 
         server.requests = []
         await store.synchronize()
@@ -1327,8 +1310,7 @@ final class JournalStoreTests: XCTestCase {
     }
 
     func testMatchingOrMissingCatalogueVersionDoesNotDownload() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         server.requests = []
         server.extraPageFields = ["catalogue_version": 1]
         await store.synchronize()
@@ -1336,8 +1318,7 @@ final class JournalStoreTests: XCTestCase {
     }
 
     func testCatalogueFailureKeepsTheCachedCatalogue() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         server.extraPageFields = ["catalogue_version": 2]
         server.catalogueError = URLError(.notConnectedToInternet)
         await store.synchronize()
@@ -1346,8 +1327,7 @@ final class JournalStoreTests: XCTestCase {
     }
 
     func testTurningACategoryBackOnRemembersTurnedOffInputs() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         store.setCategory("substances", enabled: true)
         let caffeine = testCatalogue.behaviours.first { $0.id == "caffeine" }!
         XCTAssertTrue(store.isPinned(caffeine))
@@ -1363,114 +1343,106 @@ final class JournalStoreTests: XCTestCase {
     }
 
     func testRowAnswersSaveAndClear() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         let item = testCatalogue.behaviours.first { $0.id == "worked_late" }!
-        XCTAssertTrue(store.answer(item, day: "2026-11-02", answer: .init(type: "boolean", value: .boolean(true))))
-        XCTAssertEqual(store.entry("worked_late", day: "2026-11-02")?.response?.answer?.value, .boolean(true))
-        XCTAssertTrue(store.delete("worked_late", day: "2026-11-02"))
-        XCTAssertNil(store.entry("worked_late", day: "2026-11-02"))
+        XCTAssertTrue(store.answer(item, day: day, answer: .init(type: "boolean", value: .boolean(true))))
+        XCTAssertEqual(store.workedLate, .boolean(true))
+        XCTAssertTrue(store.delete("worked_late", day: day))
+        XCTAssertNil(store.entry("worked_late", day: day))
     }
 
+    private var pulls: Int { server.paths.filter { $0.hasSuffix("/journal/changes") }.count }
     private var uploads: Int { server.paths.filter { $0.hasSuffix("/journal/sync") }.count }
 
     func testEditDuringUploadIsKeptAndSent() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         XCTAssertTrue(store.save(answer(value: true)))
         server.requests = []
         server.duringUpload = { XCTAssertTrue(store.save(self.answer(value: false))) }
         await store.synchronize()
-        XCTAssertEqual(store.entry("worked_late", day: "2026-11-02")?.response?.answer?.value, .boolean(false))
+        XCTAssertEqual(store.workedLate, .boolean(false))
         XCTAssertEqual(store.pendingCount, 0)
         XCTAssertEqual(uploads, 2)
     }
 
     func testDeleteDuringUploadIsKeptAndSent() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         XCTAssertTrue(store.save(answer()))
         server.requests = []
-        server.duringUpload = { XCTAssertTrue(store.delete("worked_late", day: "2026-11-02")) }
+        server.duringUpload = { XCTAssertTrue(store.delete("worked_late", day: self.day)) }
         await store.synchronize()
-        XCTAssertNil(store.entry("worked_late", day: "2026-11-02"))
+        XCTAssertNil(store.entry("worked_late", day: day))
         XCTAssertEqual(store.snapshot.entries.filter(\.deleted).count, 1)
         XCTAssertEqual(store.pendingCount, 0)
         XCTAssertEqual(uploads, 2)
     }
 
-    private func answerFive(_ store: JournalStore, day: String = "2026-11-02") {
+    private func answerFive(_ store: JournalStore, day: String = JournalStoreTests.savedDay) {
         for id in ["mood", "stress", "energy", "worked_late", "screen_in_bed"] {
             XCTAssertTrue(store.save(response(id, day: day, answer: .init(type: "boolean", value: .boolean(false)))))
         }
     }
 
     func testCompletingNeedsFiveAnswersAndNoCountsAsAnAnswer() async {
-        let store = makeStore()
-        await store.synchronize()
-        XCTAssertFalse(store.complete(day: "2026-11-02"))
+        let store = await syncedStore()
+        XCTAssertFalse(store.complete(day: day))
         answerFive(store)
-        XCTAssertTrue(store.complete(day: "2026-11-02"))
-        XCTAssertEqual(store.completion(day: "2026-11-02")?.completed, true)
-        XCTAssertEqual(store.completion(day: "2026-11-02")?.timezone, "Europe/London")
+        XCTAssertTrue(store.complete(day: day))
+        XCTAssertEqual(store.completion(day: day)?.completed, true)
+        XCTAssertEqual(store.completion(day: day)?.timezone, "Europe/London")
     }
 
     func testSkippedAnswersDoNotCountTowardCompletion() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         for id in ["mood", "stress", "energy", "worked_late", "screen_in_bed"] {
-            XCTAssertTrue(store.save(response(id, day: "2026-11-02", answer: nil, missing: "skipped")))
+            XCTAssertTrue(store.save(response(id, day: day, answer: nil, missing: "skipped")))
         }
-        XCTAssertFalse(store.complete(day: "2026-11-02"))
+        XCTAssertFalse(store.complete(day: day))
     }
 
     func testDroppingBelowFiveWithdrawsCompletionButKeepsTheFirstTime() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         answerFive(store)
-        XCTAssertTrue(store.complete(day: "2026-11-02"))
-        let first = store.completion(day: "2026-11-02")?.firstCompletedAt
-        XCTAssertTrue(store.delete("mood", day: "2026-11-02"))
-        XCTAssertEqual(store.completion(day: "2026-11-02")?.completed, false)
-        XCTAssertEqual(store.completion(day: "2026-11-02")?.firstCompletedAt, first)
-        XCTAssertTrue(store.save(response("mood", day: "2026-11-02", answer: .init(type: "boolean", value: .boolean(true)))))
-        XCTAssertEqual(store.completion(day: "2026-11-02")?.completed, false)
-        XCTAssertTrue(store.complete(day: "2026-11-02"))
-        XCTAssertEqual(store.completion(day: "2026-11-02")?.completed, true)
-        XCTAssertEqual(store.completion(day: "2026-11-02")?.firstCompletedAt, first)
+        XCTAssertTrue(store.complete(day: day))
+        let first = store.completion(day: day)?.firstCompletedAt
+        XCTAssertTrue(store.delete("mood", day: day))
+        XCTAssertEqual(store.completion(day: day)?.completed, false)
+        XCTAssertEqual(store.completion(day: day)?.firstCompletedAt, first)
+        XCTAssertTrue(store.save(response("mood", day: day, answer: .init(type: "boolean", value: .boolean(true)))))
+        XCTAssertEqual(store.completion(day: day)?.completed, false)
+        XCTAssertTrue(store.complete(day: day))
+        XCTAssertEqual(store.completion(day: day)?.completed, true)
+        XCTAssertEqual(store.completion(day: day)?.firstCompletedAt, first)
     }
 
     func testEditsThatKeepFiveLeaveCompletionAlone() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         answerFive(store)
-        XCTAssertTrue(store.complete(day: "2026-11-02"))
-        let mutation = store.completion(day: "2026-11-02")?.mutationId
-        XCTAssertTrue(store.save(response("mood", day: "2026-11-02", answer: .init(type: "boolean", value: .boolean(true)))))
-        XCTAssertEqual(store.completion(day: "2026-11-02")?.mutationId, mutation)
+        XCTAssertTrue(store.complete(day: day))
+        let mutation = store.completion(day: day)?.mutationId
+        XCTAssertTrue(store.save(response("mood", day: day, answer: .init(type: "boolean", value: .boolean(true)))))
+        XCTAssertEqual(store.completion(day: day)?.mutationId, mutation)
     }
 
     func testCompletionSurvivesRestartAndUploadsOffline() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         answerFive(store)
         server.syncError = URLError(.notConnectedToInternet)
-        XCTAssertTrue(store.complete(day: "2026-11-02"))
+        XCTAssertTrue(store.complete(day: day))
         await store.synchronize()
         XCTAssertTrue(store.needsRetry)
         let restarted = makeStore()
-        XCTAssertEqual(restarted.completion(day: "2026-11-02")?.pending, true)
+        XCTAssertEqual(restarted.completion(day: day)?.pending, true)
         server.syncError = nil
         server.requests = []
         await restarted.synchronize()
         XCTAssertEqual(restarted.pendingCount, 0)
-        XCTAssertEqual(restarted.completion(day: "2026-11-02")?.pending, false)
+        XCTAssertEqual(restarted.completion(day: day)?.pending, false)
         XCTAssertTrue(server.paths.contains { $0.hasSuffix("journal/sync") })
     }
 
     func testStreakCreditSurvivesWithdrawalAndOfflineRestart() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         let day = store.today
         answerFive(store, day: day)
         XCTAssertTrue(store.complete(day: day))
@@ -1482,27 +1454,26 @@ final class JournalStoreTests: XCTestCase {
     }
 
     func testRemoteCompletionsMergeAndKeepTheEarliestFirstCompletion() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         answerFive(store)
-        XCTAssertTrue(store.complete(day: "2026-11-02"))
+        XCTAssertTrue(store.complete(day: day))
         await store.synchronize()
-        let local = store.completion(day: "2026-11-02")
+        let local = store.completion(day: day)
         server.pageChanges = [["kind": "completion", "journal_date": "2026-11-02", "completed": false,
                                "first_completed_at": "2020-01-01T08:00:00Z", "timezone": "Asia/Tokyo",
                                "edited_at": "2020-01-01T08:00:00Z",
                                "mutation_id": "00000000-0000-4000-8000-000000000001", "revision": 9]]
         server.pageCursor = 9
         await store.synchronize()
-        XCTAssertEqual(store.completion(day: "2026-11-02")?.completed, true)
-        XCTAssertEqual(store.completion(day: "2026-11-02")?.mutationId, local?.mutationId)
-        XCTAssertEqual(store.completion(day: "2026-11-02")?.firstCompletedAt, "2020-01-01T08:00:00Z")
-        XCTAssertEqual(store.completion(day: "2026-11-02")?.timezone, "Asia/Tokyo")
+        XCTAssertEqual(store.completion(day: day)?.completed, true)
+        XCTAssertEqual(store.completion(day: day)?.mutationId, local?.mutationId)
+        XCTAssertEqual(store.completion(day: day)?.firstCompletedAt, "2020-01-01T08:00:00Z")
+        XCTAssertEqual(store.completion(day: day)?.timezone, "Asia/Tokyo")
     }
 
     func testFilesSavedBeforeCompletionsStillOpen() throws {
         var old = snapshot()
-        old.entries = [entry("mood", day: "2026-11-02")]
+        old.entries = [entry("mood", day: day)]
         let data = try JournalCoding.encoder().encode(old)
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         object.removeValue(forKey: "completions")
@@ -1527,19 +1498,17 @@ final class JournalStoreTests: XCTestCase {
     }
 
     func testAFailedWriteIsReportedAndKeepsTheLastSavedAnswers() async throws {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         XCTAssertTrue(store.save(answer(value: true)))
         try FileManager.default.removeItem(at: directory)
         try Data().write(to: directory)
         XCTAssertFalse(store.save(answer(value: false)))
         XCTAssertTrue(store.message?.contains("Couldn’t save") == true)
-        XCTAssertEqual(store.entry("worked_late", day: "2026-11-02")?.response?.answer?.value, .boolean(true))
+        XCTAssertEqual(store.workedLate, .boolean(true))
     }
 
     func testDerivedValuesFollowEverySave() async {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         let day = store.today
         XCTAssertEqual(store.dayIndex.answerCount(day), 0)
         XCTAssertEqual(store.streakSummary(onboardedAt: nil).count, 0)
@@ -1558,8 +1527,7 @@ final class JournalStoreTests: XCTestCase {
     }
 
     func testAnswersSavedWhileAPageIsMergedAreKept() async throws {
-        let store = makeStore()
-        await store.synchronize()
+        let store = await syncedStore()
         server.pageChanges = try (0..<400).map {
             try remoteChange("item_\($0)", value: true, stamp: "2026-11-01T00:00:00.000Z", mutation: "m\($0)", revision: $0)
         }
@@ -1572,7 +1540,7 @@ final class JournalStoreTests: XCTestCase {
         await sync.value
         await store.synchronize()
         XCTAssertEqual(store.snapshot.entries.count, 401)
-        XCTAssertEqual(store.entry("worked_late", day: "2026-11-02")?.response?.answer?.value, .boolean(false))
+        XCTAssertEqual(store.workedLate, .boolean(false))
         XCTAssertEqual(makeStore().snapshot.entries.count, 401)
     }
 
@@ -1585,4 +1553,8 @@ final class JournalStoreTests: XCTestCase {
         await store.synchronize()
         XCTAssertEqual(try Data(contentsOf: fileURL), corrupt)
     }
+}
+
+private extension JournalStore {
+    var workedLate: JournalScalar? { entry("worked_late", day: "2026-11-02")?.response?.answer?.value }
 }

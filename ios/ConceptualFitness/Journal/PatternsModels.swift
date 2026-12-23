@@ -210,15 +210,11 @@ struct PatternBoard: Equatable {
         neutral = all.filter(\.isNeutral).sorted { $0.story.title < $1.story.title }
     }
 
-    var rows: [PatternImpactRow] { cards.flatMap(\.findings) }
+    var reach: Double { Self.reach((cards + neutral).flatMap(\.rows).map(\.impact)) }
 
-    var reach: Double {
-        let largest = (cards + neutral).flatMap(\.rows).map(\.impact.reach).max() ?? 0
+    static func reach(_ impacts: [PatternImpact]) -> Double {
+        let largest = impacts.map(\.reach).max() ?? 0
         return [5.0, 8, 10, 15, 20, 30, 50, 100].first { $0 >= largest } ?? 100
-    }
-
-    var strongest: PatternImpactRow? {
-        rows.max { abs($0.impact.percent) < abs($1.impact.percent) }
     }
 
     static func preferredGroup(_ stories: [PatternStory]) -> PatternGroup {
@@ -226,7 +222,7 @@ struct PatternBoard: Equatable {
     }
 }
 
-private extension String {
+extension String {
     var capitalizedFirstLetter: String { prefix(1).uppercased() + dropFirst() }
 }
 
@@ -252,6 +248,11 @@ struct PatternWindow: Decodable, Equatable {
 struct PatternSeenKey: Encodable, Equatable, Hashable {
     let pairId: String
     let stratum: String
+
+    init(_ finding: PatternFinding) {
+        pairId = finding.pairId
+        stratum = finding.stratum
+    }
 }
 
 struct PatternSeenRequest: Encodable {

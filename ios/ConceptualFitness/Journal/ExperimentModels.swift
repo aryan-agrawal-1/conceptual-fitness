@@ -27,7 +27,6 @@ struct Experiment: Decodable, Equatable, Identifiable {
 
     var isActive: Bool { status == "active" }
     var isOffTrack: Bool { status == "off_track" }
-    var hasStarted: Bool { today != nil }
 
     func plan(on day: String) -> ExperimentDay? {
         guard isActive else { return nil }

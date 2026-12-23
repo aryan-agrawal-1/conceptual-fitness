@@ -16,16 +16,12 @@ struct ExperimentTestSection: View {
                     Text("You already have an experiment running. Stop it to test this pattern.")
                         .font(.footnote).foregroundStyle(.secondary)
                 } else {
-                    HStack(spacing: 12) {
-                        Image(systemName: "flask").font(.title3).foregroundStyle(HealthTheme.color(for: .activity))
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Test this yourself").font(.subheadline.weight(.semibold))
-                            Text("4-week experiment on \(finding.outcomeLabel.lowercased())")
-                                .font(.footnote).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
+                    InsightRow(symbol: "flask", trailingGap: 8) {
+                        Text("Test this yourself").font(.subheadline.weight(.semibold))
+                        Text("4-week experiment on \(finding.outcomeLabel.lowercased())")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } trailing: {
                         NavigationLink {
                             ExperimentSetupView(story: story, finding: finding, group: group ?? finding.group)
                         } label: {
@@ -49,16 +45,9 @@ struct ExperimentTestSection: View {
     }
 
     private func runningRow(_ experiment: Experiment) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "flask").font(.title3).foregroundStyle(HealthTheme.color(for: .activity))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Experiment running").font(.subheadline.weight(.semibold))
-                Text(experiment.statusText).font(.footnote).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
+        InsightRow(symbol: "flask") {
+            Text("Experiment running").font(.subheadline.weight(.semibold))
+            Text(experiment.statusText).font(.footnote).foregroundStyle(.secondary)
         }
         .frame(minHeight: 44)
         .contentShape(Rectangle())
@@ -95,21 +84,14 @@ struct ExperimentSummaryCard: View {
     }
 
     private func card(_ experiment: Experiment) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "flask").font(.title3).foregroundStyle(HealthTheme.color(for: .activity))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(experiment.isActive ? "Your experiment" : experiment.isOffTrack ? "Experiment ended"
-                     : "Experiment result")
-                    .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                Text(experiment.title).font(.subheadline.weight(.semibold))
-                Text(experiment.isOffTrack ? "Off track · you can restart it"
-                     : experiment.today?.plan ?? experiment.statusText)
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
+        InsightRow(symbol: "flask") {
+            Text(experiment.isActive ? "Your experiment" : experiment.isOffTrack ? "Experiment ended"
+                 : "Experiment result")
+                .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            Text(experiment.title).font(.subheadline.weight(.semibold))
+            Text(experiment.isOffTrack ? "Off track · you can restart it"
+                 : experiment.today?.plan ?? experiment.statusText)
+                .font(.footnote).foregroundStyle(.secondary)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -181,9 +163,7 @@ struct ExperimentDetailView: View {
             Text("Log what you actually did in your check-in. Nothing is filled in for you.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 22)
+        .insightCard()
     }
 
     private var stopControls: some View {
@@ -238,24 +218,14 @@ struct ExperimentWeeksStrip: View {
             HStack(spacing: 6) {
                 ForEach(weeks, id: \.week) { item in
                     let current = experiment.today?.week == item.week
-                    VStack(spacing: 4) {
-                        Text("Week \(item.week)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                        Text(item.change ? "Change" : "Usual").font(.footnote.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 32)
-                            .background(item.change ? HealthTheme.color(for: .activity).opacity(current ? 0.35 : 0.15)
-                                        : Color.secondary.opacity(current ? 0.3 : 0.12),
-                                        in: RoundedRectangle(cornerRadius: 10))
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Week \(item.week), \(item.change ? "change" : "usual") week\(current ? ", this week" : "")")
+                    ExperimentWeekCell(week: item.week, change: item.change, isCurrent: current,
+                                       changeOpacity: current ? 0.35 : 0.15, usualOpacity: current ? 0.3 : 0.12)
                 }
             }
             Text("Days in change weeks you stuck to so far: \(experiment.adherence.followedDays) of \(experiment.adherence.changeDays).")
                 .font(.footnote).foregroundStyle(.secondary)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 22)
+        .insightCard()
     }
 }
 
@@ -292,9 +262,7 @@ struct ExperimentResultView: View {
                 .font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 22)
+        .insightCard()
     }
 }
 
@@ -305,9 +273,7 @@ struct ExperimentCheckInPin: View {
         VStack(alignment: .leading, spacing: 4) {
             JournalSectionTitle(title: "Your experiment")
             ExperimentPlanBanner(plan: plan)
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .panelSurface(cornerRadius: 22)
+                .insightCard(padding: 14)
         }
     }
 }
@@ -325,11 +291,7 @@ struct ExperimentOffTrackCard: View {
             Text(offTrack.restartText).font(.footnote).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button { Task { await store.restart() } } label: {
-                HStack {
-                    if store.action == .working { ProgressView().tint(.white) }
-                    Text("Restart from tomorrow").font(.body.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity, minHeight: 44)
+                WorkingLabel(title: "Restart from tomorrow", isWorking: store.action == .working)
             }
             .buttonStyle(.borderedProminent)
             .tint(HealthTheme.color(for: .activity))
@@ -339,9 +301,7 @@ struct ExperimentOffTrackCard: View {
                 Text(message).font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 22)
+        .insightCard()
         .accessibilityIdentifier("experiment.offTrack")
     }
 }
@@ -370,70 +330,47 @@ struct ExperimentSetupView: View {
     @State private var loadFailed = false
     @State private var step = Step.usual
     @State private var choice: String?
-    @State private var heroBehindToolbar = true
 
     private var chosen: ExperimentOption? { setup?.options.first { $0.id == choice } }
 
     var body: some View {
-        ZStack {
-            AppBackground()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    header
-                        .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 150 } action: {
-                            heroBehindToolbar = $0
-                        }
-                    if let setup {
-                        content(setup)
-                        controls(setup)
-                    } else if loadFailed {
-                        failure
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity, minHeight: 120)
-                            .accessibilityLabel("Loading your usual week")
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
-                .animation(.snappy, value: step)
+        SkyDetailScreen(group: group, animatedValue: step) {
+            header
+        } content: {
+            if let setup {
+                content(setup)
+                controls(setup)
+            } else if loadFailed {
+                failure
+            } else {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                    .accessibilityLabel("Loading your usual week")
             }
-            .modifier(PatternsScrollEdge(hidden: heroBehindToolbar))
         }
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
         .task { if setup == nil { await load() } }
         .onAppear { store.clearError() }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Step \(step.rawValue + 1) of \(Step.allCases.count) · \(story.title)")
-                .font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.75))
-                .fadesNearTop(from: 122, to: 96)
-            Text(step.title)
-                .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                .accessibilityAddTraits(.isHeader)
-                .fadesNearTop(from: 122, to: 96)
-            Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.85))
-                .fixedSize(horizontal: false, vertical: true)
-                .fadesNearTop(from: 122, to: 96)
-            HStack(spacing: 6) {
-                ForEach(Step.allCases, id: \.self) { item in
-                    Capsule().fill(.white.opacity(item.rawValue <= step.rawValue ? 0.9 : 0.3))
-                        .frame(height: 4)
-                }
+    @ViewBuilder private var header: some View {
+        Text("Step \(step.rawValue + 1) of \(Step.allCases.count) · \(story.title)")
+            .font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.75))
+            .fadesNearTop()
+        Text(step.title)
+            .font(.system(.largeTitle, design: .rounded, weight: .bold))
+            .accessibilityAddTraits(.isHeader)
+            .fadesNearTop()
+        Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.85))
+            .fixedSize(horizontal: false, vertical: true)
+            .fadesNearTop()
+        HStack(spacing: 6) {
+            ForEach(Step.allCases, id: \.self) { item in
+                Capsule().fill(.white.opacity(item.rawValue <= step.rawValue ? 0.9 : 0.3))
+                    .frame(height: 4)
             }
-            .padding(.top, 8)
-            .accessibilityHidden(true)
-            .fadesNearTop(from: 122, to: 96)
         }
-        .foregroundStyle(.white)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 8)
-        .padding(.bottom, PatternsSky.bottomFade - 8)
-        .background { PatternsSky(group: group).padding(.horizontal, -16) }
+        .accessibilityHidden(true)
+        .fadesNearTop()
     }
 
     private var subtitle: String {
@@ -470,9 +407,7 @@ struct ExperimentSetupView: View {
                 .font(.footnote).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 22)
+        .insightCard()
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("experiment.usual")
     }
@@ -521,9 +456,7 @@ struct ExperimentSetupView: View {
                 ExperimentStepRow(icon: "chart.bar", title: "Your result",
                                   text: "Ready \(JournalDay.longTitle(setup.resultDate)), comparing \(setup.outcomeLabel.lowercased()) in change and usual weeks.")
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .panelSurface(cornerRadius: 22)
+            .insightCard()
             if let note = setup.safetyNote { PatternSafetyNote(text: note) }
         }
     }
@@ -542,11 +475,8 @@ struct ExperimentSetupView: View {
                     .buttonStyle(.bordered)
                 }
                 Button { Task { await advance(setup) } } label: {
-                    HStack {
-                        if store.action == .working { ProgressView().tint(.white) }
-                        Text(step == .plan ? "Start experiment" : "Next").font(.body.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    WorkingLabel(title: step == .plan ? "Start experiment" : "Next",
+                                 isWorking: store.action == .working)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(HealthTheme.color(for: .activity))
@@ -562,9 +492,7 @@ struct ExperimentSetupView: View {
             Text("Couldn’t load your usual week.").font(.subheadline).foregroundStyle(.secondary)
             Button("Retry") { Task { await load() } }.frame(minHeight: 44)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 22)
+        .insightCard()
     }
 
     private func load() async {
@@ -613,26 +541,35 @@ struct ExperimentStepRow: View {
     }
 }
 
+private struct ExperimentWeekCell: View {
+    let week: Int
+    let change: Bool
+    var isCurrent = false
+    let changeOpacity: Double
+    let usualOpacity: Double
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Text("Week \(week)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            Text(change ? "Change" : "Usual").font(.footnote.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .background(change ? HealthTheme.color(for: .activity).opacity(changeOpacity)
+                            : Color.secondary.opacity(usualOpacity), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Week \(week), \(change ? "change" : "usual") week\(isCurrent ? ", this week" : "")")
+    }
+}
+
 struct ExperimentWeeksPreview: View {
     let weeks: Int
 
     var body: some View {
         HStack(spacing: 6) {
             ForEach(1...max(weeks, 1), id: \.self) { week in
-                let change = week % 2 == 1
-                VStack(spacing: 4) {
-                    Text("Week \(week)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                    Text(change ? "Change" : "Usual").font(.footnote.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 32)
-                        .background(change ? HealthTheme.color(for: .activity).opacity(0.18) : Color.secondary.opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: 10))
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Week \(week), \(change ? "change" : "usual") week")
+                ExperimentWeekCell(week: week, change: week % 2 == 1, changeOpacity: 0.18, usualOpacity: 0.12)
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 22)
+        .insightCard()
     }
 }

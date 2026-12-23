@@ -38,8 +38,7 @@ final class JournalStore: ObservableObject {
         self.authStore = authStore
         self.perform = perform ?? { try await authStore.authenticatedData(for: $0) }
         dataEpoch = authStore.localDataEpoch
-        self.fileURL = fileURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Journal", isDirectory: true).appendingPathComponent("\(userID).json")
+        self.fileURL = fileURL ?? Self.defaultFileURL(userID: userID)
         restore()
     }
 
@@ -57,12 +56,17 @@ final class JournalStore: ObservableObject {
             return !sensitive.contains(item.categoryId) || enabled("opt_in:\(item.categoryId)")
         }
     }
-    var needsRetry: Bool {
-        lastSyncFailed || snapshot.catalogue == nil || !syncableEntries.isEmpty
-            || snapshot.preferences.contains(where: \.pending)
+    private var hasSyncableChanges: Bool {
+        !syncableEntries.isEmpty || snapshot.preferences.contains(where: \.pending)
             || snapshot.completions.contains(where: \.pending)
     }
+    var needsRetry: Bool { lastSyncFailed || snapshot.catalogue == nil || hasSyncableChanges }
     var today: String { JournalCoding.day(Date(), timezone: timezone ?? "UTC") }
+    func allows(_ behaviour: JournalBehaviourData) -> Bool {
+        guard let category = snapshot.catalogue?.categories.first(where: { $0.id == behaviour.categoryId })
+        else { return false }
+        return !category.requiresOptIn || enabled("opt_in:\(category.id)")
+    }
     func enabled(_ key: String) -> Bool { snapshot.preferences.first { $0.key == key }?.value == true }
     func entry(_ behaviour: String, day: String) -> JournalEntryData? {
         if let answers = derived.answers[day] { return answers[behaviour] }
@@ -96,25 +100,24 @@ final class JournalStore: ObservableObject {
     }
 
     func save(_ response: JournalResponseData) -> Bool {
-        var next = snapshot
-        let entry = JournalEntryData(journalDate: response.journalDate, behaviourId: response.behaviourId,
-                                     editedAt: nextStamp(), mutationId: UUID().uuidString.lowercased(),
-                                     deleted: false, response: response, pending: true)
-        next.replaceEntry(with: entry)
-        withdrawCompletionIfNeeded(response.journalDate, in: &next)
-        guard persist(next) else { return false }
-        scheduleSync()
-        return true
+        replaceEntry(response.behaviourId, day: response.journalDate, with: response)
     }
 
     @discardableResult
     func delete(_ behaviour: String, day: String) -> Bool {
+        replaceEntry(behaviour, day: day, with: nil)
+    }
+
+    private func replaceEntry(_ behaviour: String, day: String, with response: JournalResponseData?) -> Bool {
         var next = snapshot
-        let entry = JournalEntryData(journalDate: day, behaviourId: behaviour, editedAt: nextStamp(),
-                                     mutationId: UUID().uuidString.lowercased(), deleted: true,
-                                     response: nil, pending: true)
-        next.replaceEntry(with: entry)
+        next.replaceEntry(with: JournalEntryData(
+            journalDate: day, behaviourId: behaviour, editedAt: nextStamp(),
+            mutationId: UUID().uuidString.lowercased(), deleted: response == nil, response: response, pending: true))
         withdrawCompletionIfNeeded(day, in: &next)
+        return commit(next)
+    }
+
+    private func commit(_ next: JournalSnapshot) -> Bool {
         guard persist(next) else { return false }
         scheduleSync()
         return true
@@ -125,15 +128,13 @@ final class JournalStore: ObservableObject {
         guard JournalDailyList.reachedTarget(JournalDailyList.loggedCount(snapshot, day: day)) else { return false }
         var next = snapshot
         let stamp = nextStamp()
-        let existing = snapshot.completions.first { $0.journalDate == day }
+        let existing = completion(day: day)
         next.completions.removeAll { $0.journalDate == day }
         next.completions.append(JournalCompletionData(
             journalDate: day, completed: true, firstCompletedAt: existing?.firstCompletedAt ?? stamp,
             timezone: existing?.timezone ?? timezone ?? "UTC", editedAt: stamp,
             mutationId: UUID().uuidString.lowercased(), pending: true))
-        guard persist(next) else { return false }
-        scheduleSync()
-        return true
+        return commit(next)
     }
 
     func completion(day: String) -> JournalCompletionData? {
@@ -154,7 +155,7 @@ final class JournalStore: ObservableObject {
         next.preferences.removeAll { $0.key == key }
         next.preferences.append(JournalSettingData(key: key, value: value, editedAt: nextStamp(),
                                                    mutationId: UUID().uuidString.lowercased(), pending: true))
-        if persist(next) { scheduleSync() }
+        _ = commit(next)
     }
 
     func isPinned(_ behaviour: JournalBehaviourData) -> Bool {
@@ -206,14 +207,11 @@ final class JournalStore: ObservableObject {
                 let pendingCompletions = Array(snapshot.completions.filter(\.pending).prefix(100))
                 if !pendingEntries.isEmpty || !pendingSettings.isEmpty || !pendingCompletions.isEmpty {
                     let receipt: JournalReceipt = try await send(JournalPush(
-                        entries: pendingEntries.map(JournalEntryWrite.init),
-                        preferences: pendingSettings.map(JournalSettingWrite.init),
-                        completions: pendingCompletions.map(JournalCompletionWrite.init)))
+                        entries: pendingEntries, preferences: pendingSettings, completions: pendingCompletions))
                     guard await persist(applying: { $0.merge(receipt.acknowledgements) }) else { return }
                     try await pullChanges()
                 }
-            } while syncAgain || !syncableEntries.isEmpty || snapshot.preferences.contains(where: \.pending)
-                || snapshot.completions.contains(where: \.pending)
+            } while syncAgain || hasSyncableChanges
             lastSyncFailed = false
             let status = pendingCount > 0 ? "Private changes are saved on this device. Enable their categories to sync them, or delete the responses." : nil
             if message != status { message = status }
@@ -272,13 +270,17 @@ final class JournalStore: ObservableObject {
     }
 
     static func pendingExport(userID: String) throws -> JournalPush {
-        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Journal", isDirectory: true).appendingPathComponent("\(userID).json")
+        let url = defaultFileURL(userID: userID)
         guard FileManager.default.fileExists(atPath: url.path) else { return JournalPush(entries: [], preferences: []) }
         let snapshot = try JournalFile.decode(Data(contentsOf: url))
-        return JournalPush(entries: snapshot.entries.filter(\.pending).map(JournalEntryWrite.init),
-                           preferences: snapshot.preferences.filter(\.pending).map(JournalSettingWrite.init),
-                           completions: snapshot.completions.filter(\.pending).map(JournalCompletionWrite.init))
+        return JournalPush(entries: snapshot.entries.filter(\.pending),
+                           preferences: snapshot.preferences.filter(\.pending),
+                           completions: snapshot.completions.filter(\.pending))
+    }
+
+    private static func defaultFileURL(userID: String) -> URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Journal", isDirectory: true).appendingPathComponent("\(userID).json")
     }
 
     private func nextStamp() -> String {

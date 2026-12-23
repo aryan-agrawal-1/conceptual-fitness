@@ -31,33 +31,28 @@ struct PatternsHero: View {
                 Text("\(PatternDates.updated(run.completedAt)) · confidence reviewed on day \(run.nextCheckpointDay)")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.white.opacity(0.75))
-                    .fadesNearTop(from: 122, to: 96)
+                    .fadesNearTop()
             }
             Text(board == nil ? "Patterns" : group.title)
                 .font(.system(.largeTitle, design: .rounded, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
-                .fadesNearTop(from: 122, to: 96)
+                .fadesNearTop()
             if let message {
                 Text(message)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.88))
                     .fixedSize(horizontal: false, vertical: true)
-                    .fadesNearTop(from: 122, to: 96)
+                    .fadesNearTop()
             }
             if board != nil {
                 PatternGroupPicker(selection: $group, unseen: unseenGroups)
                     .padding(.top, 10)
-                    .fadesNearTop(from: 122, to: 96)
+                    .fadesNearTop()
             }
         }
-        .foregroundStyle(.white)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 10)
-        .padding(.bottom, PatternsSky.bottomFade - 16)
-        .background { PatternsSky(group: group).padding(.horizontal, -16) }
+        .skyHeader(group, top: 10, fadeOverlap: 16)
         .accessibilityIdentifier("patterns.hero")
     }
-
 }
 
 struct PatternsSky: View {
@@ -82,11 +77,7 @@ struct PatternsSky: View {
             }
             .frame(height: total)
             .mask {
-                LinearGradient(stops: [
-                    .init(color: .black, location: 0),
-                    .init(color: .black, location: 1 - Self.bottomFade / total),
-                    .init(color: .clear, location: 1)
-                ], startPoint: .top, endPoint: .bottom)
+                LinearGradient.bottomFade(Self.bottomFade / total)
             }
             .offset(y: -Self.overscroll)
             .animation(.easeInOut(duration: 0.45), value: group)
@@ -180,38 +171,26 @@ struct PatternsSkyArt: View {
         return value - value.rounded(.down)
     }
 
-    private func dot(_ center: CGPoint, _ radius: CGFloat) -> Path {
-        Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-    }
-
-    private func glow(_ center: CGPoint, radius: CGFloat, color: Color, strength: Double,
-                      in context: inout GraphicsContext) {
-        context.fill(dot(center, radius), with: .radialGradient(
-            Gradient(colors: [color.opacity(strength), color.opacity(0)]),
-            center: center, startRadius: 0, endRadius: radius))
-    }
-
     private func drawNight(time: Double, in context: inout GraphicsContext, size: CGSize) {
         for star in Self.stars {
             let center = CGPoint(x: star.x * size.width, y: star.y * size.height)
             let twinkle = 0.5 + 0.5 * sin(time * star.speed + star.phase)
-            context.fill(dot(center, star.radius), with: .color(.white.opacity(0.2 + twinkle * star.brightness)))
+            context.fill(Path(center: center, radius: star.radius), with: .color(.white.opacity(0.2 + twinkle * star.brightness)))
         }
         let moon = anchor(size)
-        glow(moon, radius: 90, color: Color(red: 0.75, green: 0.8, blue: 1), strength: 0.28, in: &context)
+        let moonlight = Color(red: 0.75, green: 0.8, blue: 1)
+        context.fillGlow([moonlight.opacity(0.28), moonlight.opacity(0)], center: moon, radius: 90)
         context.drawLayer { layer in
-            layer.fill(dot(moon, 20), with: .color(Color(red: 0.98, green: 0.97, blue: 0.9)))
+            layer.fill(Path(center: moon, radius: 20), with: .color(Color(red: 0.98, green: 0.97, blue: 0.9)))
             layer.blendMode = .destinationOut
-            layer.fill(dot(CGPoint(x: moon.x + 9, y: moon.y - 7), 18), with: .color(.black))
+            layer.fill(Path(center: CGPoint(x: moon.x + 9, y: moon.y - 7), radius: 18), with: .color(.black))
         }
     }
 
     private func drawSea(time: Double, in context: inout GraphicsContext, size: CGSize) {
         let foam = Color(red: 0.62, green: 0.96, blue: 0.88)
-        let glow = CGPoint(x: size.width * 0.5, y: size.height - 110)
-        context.fill(dot(glow, size.width * 0.7), with: .radialGradient(
-            Gradient(colors: [foam.opacity(0.16), foam.opacity(0)]),
-            center: glow, startRadius: 0, endRadius: size.width * 0.7))
+        context.fillGlow([foam.opacity(0.16), foam.opacity(0)],
+                         center: CGPoint(x: size.width * 0.5, y: size.height - 110), radius: size.width * 0.7)
         let layers: [(base: CGFloat, height: CGFloat, length: Double, speed: Double, opacity: Double)] = [
             (132, 6, 240, 0.25, 0.10), (104, 8, 200, -0.33, 0.14), (78, 9, 170, 0.42, 0.18), (52, 10, 140, -0.5, 0.24)
         ]
@@ -231,7 +210,7 @@ struct PatternsSkyArt: View {
         for glint in Self.glints {
             let shimmer = 0.5 + 0.5 * sin(time * glint.speed + glint.phase)
             let center = CGPoint(x: glint.x * size.width, y: size.height - glint.rise)
-            context.fill(dot(center, 1.2), with: .color(.white.opacity(0.35 * shimmer)))
+            context.fill(Path(center: center, radius: 1.2), with: .color(.white.opacity(0.35 * shimmer)))
         }
     }
 
@@ -240,7 +219,7 @@ struct PatternsSkyArt: View {
         let shading = context.resolve(.color(gold.opacity(0.35)))
         for mote in Self.motes {
             let drift = (time * mote.speed + mote.start * size.height).truncatingRemainder(dividingBy: size.height)
-            context.fill(dot(CGPoint(x: mote.x * size.width, y: size.height - drift), mote.radius), with: shading)
+            context.fill(Path(center: CGPoint(x: mote.x * size.width, y: size.height - drift), radius: mote.radius), with: shading)
         }
     }
 }

@@ -106,7 +106,19 @@ extension JournalResponseData {
     }
 }
 
-struct JournalEntryData: Codable, Identifiable {
+protocol JournalEdit {
+    var editedAt: String { get }
+    var mutationId: String { get }
+}
+
+extension JournalEdit {
+    func supersedes(_ local: Self) -> Bool {
+        local.mutationId == mutationId
+            || JournalCoding.newer(editedAt, mutationId, than: local.editedAt, local.mutationId)
+    }
+}
+
+struct JournalEntryData: JournalEdit, Codable, Identifiable {
     var journalDate: String
     var behaviourId: String
     var editedAt: String
@@ -118,7 +130,7 @@ struct JournalEntryData: Codable, Identifiable {
     var id: String { "\(journalDate)/\(behaviourId)" }
 }
 
-struct JournalSettingData: Codable, Identifiable {
+struct JournalSettingData: JournalEdit, Codable, Identifiable {
     var key: String
     var value: Bool
     var editedAt: String
@@ -128,7 +140,7 @@ struct JournalSettingData: Codable, Identifiable {
     var id: String { key }
 }
 
-struct JournalCompletionData: Codable, Identifiable {
+struct JournalCompletionData: JournalEdit, Codable, Identifiable {
     var journalDate: String
     var completed: Bool
     var firstCompletedAt: String
@@ -182,7 +194,13 @@ struct JournalCompletionWrite: Encodable {
 struct JournalPush: Encodable {
     let entries: [JournalEntryWrite]
     let preferences: [JournalSettingWrite]
-    var completions: [JournalCompletionWrite] = []
+    let completions: [JournalCompletionWrite]
+
+    init(entries: [JournalEntryData], preferences: [JournalSettingData], completions: [JournalCompletionData] = []) {
+        self.entries = entries.map(JournalEntryWrite.init)
+        self.preferences = preferences.map(JournalSettingWrite.init)
+        self.completions = completions.map(JournalCompletionWrite.init)
+    }
 }
 
 struct JournalChange: Decodable {
@@ -263,11 +281,7 @@ extension JournalSnapshot {
             if let remote = change.entry {
                 let key = EntryKey(journalDate: remote.journalDate, behaviourId: remote.behaviourId)
                 if let index = positions[key] {
-                    let local = entries[index]
-                    if local.mutationId == remote.mutationId || JournalCoding.newer(
-                        remote.editedAt, remote.mutationId, than: local.editedAt, local.mutationId) {
-                        entries[index] = remote
-                    }
+                    if remote.supersedes(entries[index]) { entries[index] = remote }
                 } else {
                     positions[key] = entries.count
                     entries.append(remote)
@@ -275,18 +289,13 @@ extension JournalSnapshot {
             }
             if let remote = change.setting {
                 if let index = preferences.firstIndex(where: { $0.key == remote.key }) {
-                    let local = preferences[index]
-                    if local.mutationId == remote.mutationId || JournalCoding.newer(
-                        remote.editedAt, remote.mutationId, than: local.editedAt, local.mutationId) {
-                        preferences[index] = remote
-                    }
+                    if remote.supersedes(preferences[index]) { preferences[index] = remote }
                 } else { preferences.append(remote) }
             }
             if let remote = change.completion {
                 if let index = completions.firstIndex(where: { $0.id == remote.id }) {
                     let local = completions[index]
-                    var winner = local.mutationId == remote.mutationId || JournalCoding.newer(
-                        remote.editedAt, remote.mutationId, than: local.editedAt, local.mutationId) ? remote : local
+                    var winner = remote.supersedes(local) ? remote : local
                     let earliest = JournalCoding.instant(remote.firstCompletedAt) < JournalCoding.instant(local.firstCompletedAt)
                         ? remote : local
                     winner.firstCompletedAt = earliest.firstCompletedAt
@@ -299,8 +308,8 @@ extension JournalSnapshot {
 }
 
 enum JournalCoding {
-    private static let fractionalSeconds = internetFormatter([.withInternetDateTime, .withFractionalSeconds])
-    private static let wholeSeconds = internetFormatter([.withInternetDateTime])
+    static let fractionalSeconds = internetFormatter([.withInternetDateTime, .withFractionalSeconds])
+    static let wholeSeconds = internetFormatter([.withInternetDateTime])
     private static let zones = OSAllocatedUnfairLock(initialState: [String: TimeZone]())
     private static let quickRange = 0.0..<4_102_444_800.0
 

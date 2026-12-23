@@ -69,7 +69,7 @@ struct WorkoutEditorView: View {
             .tint(HealthTheme.ink)
             .safeAreaInset(edge: .bottom) {
                 ZStack {
-                    if store.draft?.isEditingExistingWorkout != true, let restEnd {
+                    if !isEditingExisting, let restEnd {
                         RestTimerBar(
                             end: restEnd,
                             onAdjust: adjustRest,
@@ -95,7 +95,7 @@ struct WorkoutEditorView: View {
             }
         }
         .confirmationDialog(
-            discardConfirmationTitle,
+            isEditingExisting ? "Discard your changes?" : "Discard this workout?",
             isPresented: $showDiscardConfirmation,
             titleVisibility: .visible
         ) {
@@ -118,9 +118,8 @@ struct WorkoutEditorView: View {
     private var editorHeading: some View {
         if let draft = store.draft {
             VStack(spacing: 0) {
-                Text(draft.title ?? "Strength Workout")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(HealthTheme.secondaryInk)
+                Text(draft.displayTitle)
+                    .secondaryInk(.footnote.weight(.semibold))
                     .lineLimit(1)
                 if draft.isEditingExistingWorkout {
                     Text("Editing").font(.system(.headline, design: .rounded, weight: .bold))
@@ -139,26 +138,25 @@ struct WorkoutEditorView: View {
         }
     }
 
-    private var discardActionTitle: String {
-        store.draft?.isEditingExistingWorkout == true ? "Discard changes" : "Discard workout"
+    private var isEditingExisting: Bool {
+        store.draft?.isEditingExistingWorkout == true
     }
 
-    private var discardConfirmationTitle: String {
-        store.draft?.isEditingExistingWorkout == true ? "Discard your changes?" : "Discard this workout?"
+    private var discardActionTitle: String {
+        isEditingExisting ? "Discard changes" : "Discard workout"
     }
 
     private var discardConfirmationMessage: String {
-        if store.draft?.isEditingExistingWorkout == true {
-            return "Your unsaved edits will be removed. The original workout will remain in your history."
-        }
-        return "This workout and its local draft will be removed."
+        isEditingExisting
+            ? "Your unsaved edits will be removed. The original workout will remain in your history."
+            : "This workout and its local draft will be removed."
     }
 
     private func workoutStatus(_ draft: LocalWorkoutDraft) -> some View {
         let total = draft.exercises.reduce(0) { $0 + $1.sets.count }
-        let exercises = "\(draft.exercises.count) exercise\(draft.exercises.count == 1 ? "" : "s")"
+        let exercises = FitnessNumber.counted(draft.exercises.count, "exercise")
         return HStack {
-            Text("\(exercises) · \(completedSets(draft)) of \(total) sets")
+            Text("\(exercises) · \(draft.completedSetCount) of \(total) sets")
             Spacer()
             if draft.isEditingExistingWorkout {
                 Text("Changes stay local")
@@ -170,8 +168,7 @@ struct WorkoutEditorView: View {
                 }
             }
         }
-        .font(.footnote.weight(.medium))
-        .foregroundStyle(HealthTheme.secondaryInk)
+        .secondaryInk(.footnote.weight(.medium))
         .padding(.horizontal, 4)
         .padding(.top, 6)
     }
@@ -190,7 +187,7 @@ struct WorkoutEditorView: View {
     }
 
     private func finishButton(_ draft: LocalWorkoutDraft) -> some View {
-        let isDisabled = draft.exercises.isEmpty || completedSets(draft) == 0
+        let isDisabled = draft.exercises.isEmpty || draft.completedSetCount == 0
         return Button {
             showReview = true
         } label: {
@@ -199,10 +196,6 @@ struct WorkoutEditorView: View {
         .buttonStyle(.pressScale)
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.4 : 1)
-    }
-
-    private func completedSets(_ draft: LocalWorkoutDraft) -> Int {
-        draft.exercises.reduce(0) { $0 + $1.sets.filter(\.isCompleted).count }
     }
 
     private func elapsed(from start: Date, to end: Date) -> String {
@@ -255,8 +248,7 @@ private struct ExerciseLogCard: View, Equatable {
                     Text(exercise.name)
                         .font(.body.weight(.semibold))
                     Text(subtitle)
-                        .font(.footnote)
-                        .foregroundStyle(HealthTheme.secondaryInk)
+                        .secondaryInk(.footnote)
                 }
                 Spacer()
                 Menu {
@@ -269,11 +261,7 @@ private struct ExerciseLogCard: View, Equatable {
                         store.removeExercise(exercise.id)
                     }
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(HealthTheme.secondaryInk)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    FitnessMenuIcon(width: 44)
                 }
                 .accessibilityLabel("Exercise options")
             }
@@ -286,22 +274,15 @@ private struct ExerciseLogCard: View, Equatable {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 4)
 
-            let bindings = ObservedObject(wrappedValue: store).projectedValue
             ForEach(Array(exercise.sets.enumerated()), id: \.element.id) { index, set in
                 SetInputRow(
+                    store: store,
+                    exerciseID: exercise.id,
                     number: index + 1,
                     set: set,
                     schema: exercise.measurementSchema,
                     perImplement: exercise.recordsPerImplement,
                     previous: previousText(index),
-                    inputs: SetInputs(
-                        setType: bindings[exercise.id, set.id, \.setType],
-                        reps: bindings[exercise.id, set.id, \.reps],
-                        load: bindings[exercise.id, set.id, \.load],
-                        duration: bindings[exercise.id, set.id, \.durationSeconds],
-                        distance: bindings[exercise.id, set.id, \.distanceMeters],
-                        isCompleted: bindings[completed: exercise.id, set.id]
-                    ),
                     canDelete: exercise.sets.count > 1,
                     onCompleted: onCompletedSet,
                     onDelete: { store.removeSet(set.id, from: exercise.id) }
@@ -311,9 +292,7 @@ private struct ExerciseLogCard: View, Equatable {
                 .padding(.bottom, 4)
             }
 
-            Rectangle()
-                .fill(HealthTheme.hairline)
-                .frame(height: 1)
+            FitnessDivider()
                 .padding(.top, 4)
             HStack {
                 Button("Add set") {
@@ -327,16 +306,12 @@ private struct ExerciseLogCard: View, Equatable {
                     Menu {
                         ForEach([45, 60, 75, 90, 120, 150, 180, 240], id: \.self) { seconds in
                             Button(restLabel(seconds)) {
-                                store.updateDraft { draft in
-                                    guard let index = draft.exercises.firstIndex(where: { $0.id == exercise.id }) else { return }
-                                    draft.exercises[index].restSeconds = seconds
-                                }
+                                store.updateExercise(exercise.id) { $0.restSeconds = seconds }
                             }
                         }
                     } label: {
-                        Text("Rest \(restClock(exercise.restSeconds))")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(HealthTheme.secondaryInk)
+                        Text("Rest \(FitnessNumber.clock(exercise.restSeconds))")
+                            .secondaryInk(.subheadline.weight(.medium))
                             .frame(minHeight: 44)
                     }
                     .accessibilityLabel("Rest time, \(restLabel(exercise.restSeconds))")
@@ -354,26 +329,24 @@ private struct ExerciseLogCard: View, Equatable {
         HStack(spacing: SetRowLayout.spacing) {
             Text("Set").frame(width: SetRowLayout.badge)
             Text("Prev").frame(maxWidth: .infinity)
-            switch exercise.measurementSchema {
-            case "duration":
-                Text("Seconds").frame(width: SetRowLayout.field)
-            case "duration_load":
-                Text("Seconds").frame(width: SetRowLayout.field)
-                Text(units.massSymbol).frame(width: SetRowLayout.field)
-            case "carry", "cardio":
-                Text(units.shortDistanceSymbol).frame(width: SetRowLayout.field)
-                Text("Seconds").frame(width: SetRowLayout.field)
-            default:
-                Text(loadHeader).frame(width: SetRowLayout.field)
-                Text(exercise.recordsPerSide ? "Reps/side" : "Reps").frame(width: SetRowLayout.field)
+            ForEach(columnTitles, id: \.self) { title in
+                Text(title).frame(width: SetRowLayout.field)
             }
             Color.clear.frame(width: SetRowLayout.tick, height: 1)
         }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(HealthTheme.secondaryInk)
+        .secondaryInk(.caption.weight(.semibold))
         .lineLimit(1)
         .minimumScaleFactor(0.8)
         .padding(.horizontal, 4)
+    }
+
+    private var columnTitles: [String] {
+        switch exercise.measurementSchema {
+        case "duration": ["Seconds"]
+        case "duration_load": ["Seconds", units.massSymbol]
+        case "carry", "cardio": [units.shortDistanceSymbol, "Seconds"]
+        default: [loadHeader, exercise.recordsPerSide ? "Reps/side" : "Reps"]
+        }
     }
 
     private var subtitle: String {
@@ -390,8 +363,7 @@ private struct ExerciseLogCard: View, Equatable {
         case "bodyweight_reps": return "\(reps) · optional added load"
         case "duration": return "Timed hold"
         case "duration_load": return "Time · load"
-        case "carry": return "Distance · time"
-        case "cardio": return "Distance · time"
+        case "carry", "cardio": return "Distance · time"
         default:
             return exercise.recordsPerImplement ? "\(reps) · \(units.massSymbol) per dumbbell" : "\(reps) · total load"
         }
@@ -425,30 +397,18 @@ private struct ExerciseLogCard: View, Equatable {
     private func restLabel(_ seconds: Int) -> String {
         seconds >= 60 && seconds % 60 == 0 ? "\(seconds / 60) min rest" : "\(seconds)s rest"
     }
-
-    private func restClock(_ seconds: Int) -> String {
-        String(format: "%d:%02d", seconds / 60, seconds % 60)
-    }
-}
-
-private struct SetInputs {
-    let setType: Binding<String>
-    let reps: Binding<String>
-    let load: Binding<String>
-    let duration: Binding<String>
-    let distance: Binding<String>
-    let isCompleted: Binding<Bool>
 }
 
 private struct SetInputRow: View, Equatable {
     @Environment(\.profileUnits) private var units
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let store: FitnessStore
+    let exerciseID: UUID
     let number: Int
     let set: LocalWorkoutSet
     let schema: String
     let perImplement: Bool
     let previous: String
-    let inputs: SetInputs
     let canDelete: Bool
     let onCompleted: () -> Void
     let onDelete: () -> Void
@@ -465,9 +425,9 @@ private struct SetInputRow: View, Equatable {
     var body: some View {
         HStack(spacing: SetRowLayout.spacing) {
             Menu {
-                Button("Working") { inputs.setType.wrappedValue = "working" }
-                Button("Warm-up") { inputs.setType.wrappedValue = "warmup" }
-                Button("Drop") { inputs.setType.wrappedValue = "drop" }
+                Button("Working") { store[exerciseID, set.id, \.setType] = "working" }
+                Button("Warm-up") { store[exerciseID, set.id, \.setType] = "warmup" }
+                Button("Drop") { store[exerciseID, set.id, \.setType] = "drop" }
             } label: {
                 Text(setBadge)
                     .font(.system(.subheadline, design: .rounded, weight: .bold))
@@ -488,22 +448,20 @@ private struct SetInputRow: View, Equatable {
 
             switch schema {
             case "duration", "duration_load":
-                SetNumberField(title: "Seconds", text: inputs.duration, isCompleted: set.isCompleted)
-                if schema == "duration_load" {
-                    WorkoutMeasurementField(title: units.massSymbol, canonical: inputs.load, units: units, isDistance: false, setNumber: number, isCompleted: set.isCompleted)
-                }
+                numberField("Seconds", \.durationSeconds)
+                if schema == "duration_load" { loadField(units.massSymbol) }
             case "carry", "cardio":
-                WorkoutMeasurementField(title: units.shortDistanceSymbol, canonical: inputs.distance, units: units, isDistance: true, setNumber: number, isCompleted: set.isCompleted)
-                SetNumberField(title: "Seconds", text: inputs.duration, isCompleted: set.isCompleted)
+                measurementField(units.shortDistanceSymbol, \.distanceMeters, isDistance: true)
+                numberField("Seconds", \.durationSeconds)
             default:
-                WorkoutMeasurementField(title: perImplement ? "\(units.massSymbol) each" : units.massSymbol, canonical: inputs.load, units: units, isDistance: false, setNumber: number, isCompleted: set.isCompleted)
-                SetNumberField(title: "Reps", text: inputs.reps, isCompleted: set.isCompleted)
+                loadField(perImplement ? "\(units.massSymbol) each" : units.massSymbol)
+                numberField("Reps", \.reps)
             }
 
             Button {
                 withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.2)) {
                     let completes = !set.isCompleted
-                    inputs.isCompleted.wrappedValue = completes
+                    store[completed: exerciseID, set.id] = completes
                     if completes { onCompleted() }
                 }
             } label: {
@@ -541,6 +499,31 @@ private struct SetInputRow: View, Equatable {
                 Button("Delete set", role: .destructive, action: onDelete)
             }
         }
+    }
+
+    private func loadField(_ title: String) -> some View {
+        measurementField(title, \.load, isDistance: false)
+    }
+
+    private func numberField(_ title: String, _ field: WritableKeyPath<LocalWorkoutSet, String>) -> some View {
+        SetNumberField(title: title, text: binding(field), isCompleted: set.isCompleted)
+    }
+
+    private func measurementField(
+        _ title: String, _ field: WritableKeyPath<LocalWorkoutSet, String>, isDistance: Bool
+    ) -> some View {
+        WorkoutMeasurementField(
+            title: title,
+            canonical: binding(field),
+            units: units,
+            isDistance: isDistance,
+            setNumber: number,
+            isCompleted: set.isCompleted
+        )
+    }
+
+    private func binding(_ field: WritableKeyPath<LocalWorkoutSet, String>) -> Binding<String> {
+        ObservedObject(wrappedValue: store).projectedValue[exerciseID, set.id, field]
     }
 
     private var setBadge: String {
@@ -661,7 +644,7 @@ private struct RestTimerBar: View {
                     Color.clear.frame(width: 60, height: 1)
                     HStack(spacing: 12) {
                         adjustButton("−15", seconds: -15)
-                        Text(timerText(remaining))
+                        Text(FitnessNumber.clock(remaining))
                             .font(.system(size: 32, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .frame(minWidth: 74)
@@ -702,10 +685,6 @@ private struct RestTimerBar: View {
         }
         .buttonStyle(.pressScale)
         .accessibilityLabel(seconds < 0 ? "15 seconds less" : "15 seconds more")
-    }
-
-    private func timerText(_ seconds: Int) -> String {
-        String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }
 
@@ -828,31 +807,31 @@ private struct FinishWorkoutSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         summaryCard
-                        sectionTitle("Optional")
+                        FitnessSectionTitle(title: "Optional", top: 8)
                         VStack(spacing: 0) {
                             effortRow
-                            divider
-                            TextField("Workout notes", text: notesBinding, axis: .vertical)
+                            FitnessDivider()
+                            TextField("Workout notes", text: notes, axis: .vertical)
                                 .lineLimit(2...7)
                                 .padding(.vertical, 14)
                         }
                         .padding(.horizontal, 16)
                         .panelSurface(cornerRadius: 22)
 
-                        sectionTitle("Routine")
+                        FitnessSectionTitle(title: "Routine", top: 8)
                         VStack(spacing: 0) {
                             if let routine = store.sourceRoutine {
                                 Toggle("Update \(routine.name)", isOn: $updateSavedRoutine)
                                     .frame(minHeight: 54)
-                                divider
+                                FitnessDivider()
                             }
                             Toggle("Save as a new routine", isOn: $saveAsRoutine.animation(.smooth(duration: 0.25)))
                                 .frame(minHeight: 54)
                             if saveAsRoutine {
-                                divider
+                                FitnessDivider()
                                 TextField("Routine name", text: $routineName)
                                     .frame(minHeight: 54)
-                                divider
+                                FitnessDivider()
                                 weekdayPicker
                                     .padding(.vertical, 12)
                             }
@@ -861,8 +840,7 @@ private struct FinishWorkoutSheet: View {
                         .padding(.horizontal, 16)
                         .panelSurface(cornerRadius: 22)
                         Text("Routines keep this exercise order and your latest sets.")
-                            .font(.footnote)
-                            .foregroundStyle(HealthTheme.secondaryInk)
+                            .secondaryInk(.footnote)
                             .padding(.horizontal, 4)
 
                         if let errorMessage {
@@ -909,33 +887,19 @@ private struct FinishWorkoutSheet: View {
         store.isSyncing || (saveAsRoutine && routineName.trimmingCharacters(in: .whitespaces).isEmpty)
     }
 
-    private var divider: some View {
-        Rectangle().fill(HealthTheme.hairline).frame(height: 1)
-    }
-
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(HealthTheme.secondaryInk)
-            .padding(.horizontal, 4)
-            .padding(.top, 8)
-            .accessibilityAddTraits(.isHeader)
-    }
-
     private var summaryCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(store.draft?.title ?? "Strength Workout")
+                Text(store.draft?.displayTitle ?? FitnessWorkout.defaultTitle)
                     .font(.system(.title2, design: .rounded, weight: .bold))
                 if let start = store.draft?.startTime {
                     Text(start.formatted(.dateTime.weekday(.wide).day().month(.wide).hour().minute()))
-                        .font(.subheadline)
-                        .foregroundStyle(HealthTheme.secondaryInk)
+                        .secondaryInk(.subheadline)
                 }
             }
             HStack(spacing: 8) {
                 summaryStat(duration, label: "Duration")
-                summaryStat("\(completedSets)", label: "Sets")
+                summaryStat("\(store.draft?.completedSetCount ?? 0)", label: "Sets")
                 summaryStat("\(store.draft?.exercises.count ?? 0)", label: "Exercises")
             }
         }
@@ -952,8 +916,7 @@ private struct FinishWorkoutSheet: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Text(label)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(HealthTheme.secondaryInk)
+                .secondaryInk(.footnote.weight(.semibold))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -969,7 +932,7 @@ private struct FinishWorkoutSheet: View {
             Spacer()
             effortStep("minus", label: "Lower effort") {
                 guard let effort else { return }
-                rpeBinding.wrappedValue = effort > 0 ? "\(effort - 1)" : ""
+                setEffort(effort > 0 ? "\(effort - 1)" : "")
             }
             Group {
                 if let effort {
@@ -982,7 +945,7 @@ private struct FinishWorkoutSheet: View {
             .monospacedDigit()
             .frame(minWidth: 66)
             effortStep("plus", label: "Raise effort") {
-                rpeBinding.wrappedValue = "\(min((effort ?? 4) + 1, 10))"
+                setEffort("\(min((effort ?? 4) + 1, 10))")
             }
         }
         .frame(minHeight: 54)
@@ -1004,25 +967,18 @@ private struct FinishWorkoutSheet: View {
     private var weekdayPicker: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Scheduled days")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(HealthTheme.secondaryInk)
+                .secondaryInk(.footnote.weight(.semibold))
             HStack {
                 ForEach(1...7, id: \.self) { day in
                     let selected = weekdays.contains(day)
                     Button {
                         if selected { weekdays.remove(day) } else { weekdays.insert(day) }
                     } label: {
-                        Text(dayLetter(day))
+                        Text(dayName(day).prefix(1))
                             .font(.subheadline.weight(selected ? .bold : .semibold))
                             .foregroundStyle(selected ? HealthTheme.inverseInk : HealthTheme.ink)
                             .frame(width: 40, height: 40)
-                            .background {
-                                if selected {
-                                    Circle().fill(HealthTheme.ink)
-                                } else {
-                                    Circle().strokeBorder(HealthTheme.ink.opacity(0.24), lineWidth: 1.5)
-                                }
-                            }
+                            .choiceBackground(Circle(), isSelected: selected)
                     }
                     .buttonStyle(.plain)
                     .frame(maxWidth: .infinity)
@@ -1033,22 +989,15 @@ private struct FinishWorkoutSheet: View {
         }
     }
 
-    private var rpeBinding: Binding<String> {
-        Binding(
-            get: { store.draft?.sessionRPE ?? "" },
-            set: { value in store.updateDraft { $0.sessionRPE = value } }
-        )
+    private func setEffort(_ value: String) {
+        store.updateDraft { $0.sessionRPE = value }
     }
 
-    private var notesBinding: Binding<String> {
+    private var notes: Binding<String> {
         Binding(
             get: { store.draft?.notes ?? "" },
             set: { value in store.updateDraft { $0.notes = value } }
         )
-    }
-
-    private var completedSets: Int {
-        store.draft?.exercises.reduce(0) { $0 + $1.sets.filter(\.isCompleted).count } ?? 0
     }
 
     private var duration: String {
@@ -1080,10 +1029,6 @@ private struct FinishWorkoutSheet: View {
         } catch {
             errorMessage = "Saved offline. Keep this screen open and try again when the backend is available."
         }
-    }
-
-    private func dayLetter(_ day: Int) -> String {
-        String(dayName(day).prefix(1))
     }
 
     private func dayName(_ day: Int) -> String {

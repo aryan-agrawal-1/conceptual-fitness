@@ -107,6 +107,7 @@ final class JournalReminders: ObservableObject {
     private var latest: JournalSnapshot?
     private var stopped = false
     private var settingsKey: String { "journalReminder.\(userID)" }
+    private var identifierPrefix: String { "\(JournalReminderPlan.identifierPrefix)\(userID)." }
     private var offeredKey: String { "journalReminderOffered.\(userID)" }
     private var streakOffKey: String { "journalReminderStreakOff.\(userID)" }
 
@@ -132,23 +133,23 @@ final class JournalReminders: ObservableObject {
             update { $0.enabled = false }
             return
         }
-        let allowed = (try? await UNUserNotificationCenter.current()
-            .requestAuthorization(options: [.alert, .sound])) ?? false
-        permissionDenied = !allowed
-        notificationsAllowed = allowed
+        let allowed = await requestPermission()
         update { $0.enabled = allowed }
     }
 
     func setStreakEnabled(_ enabled: Bool) async {
-        if enabled {
-            let allowed = (try? await UNUserNotificationCenter.current()
-                .requestAuthorization(options: [.alert, .sound])) ?? false
-            permissionDenied = !allowed
-            notificationsAllowed = allowed
-        }
+        if enabled { _ = await requestPermission() }
         streakEnabled = enabled
         UserDefaults.standard.set(!enabled, forKey: streakOffKey)
         schedule()
+    }
+
+    private func requestPermission() async -> Bool {
+        let allowed = (try? await UNUserNotificationCenter.current()
+            .requestAuthorization(options: [.alert, .sound])) ?? false
+        permissionDenied = !allowed
+        notificationsAllowed = allowed
+        return allowed
     }
 
     func setTime(_ date: Date) {
@@ -173,7 +174,7 @@ final class JournalReminders: ObservableObject {
     func stop() {
         stopped = true
         scheduling?.cancel()
-        let prefix = "\(JournalReminderPlan.identifierPrefix)\(userID)."
+        let prefix = identifierPrefix
         Task {
             let center = UNUserNotificationCenter.current()
             let pending = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) }
@@ -200,7 +201,7 @@ final class JournalReminders: ObservableObject {
         guard !stopped, let latest else { return }
         let settings = settings
         let streakEnabled = streakEnabled
-        let prefix = "\(JournalReminderPlan.identifierPrefix)\(userID)."
+        let prefix = identifierPrefix
         scheduling?.cancel()
         scheduling = Task { [logger] in
             let center = UNUserNotificationCenter.current()
