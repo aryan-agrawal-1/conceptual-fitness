@@ -83,6 +83,7 @@ class WorkoutExerciseWrite(BaseModel):
 
 class WorkoutCreate(BaseModel):
     client_id: str = Field(..., min_length=8, max_length=36)
+    editor_id: str | None = Field(default=None, min_length=8, max_length=36)
     workout_type: str = Field(default="strength", min_length=1, max_length=120)
     title: str | None = Field(default=None, max_length=160)
     start_time: datetime
@@ -104,6 +105,7 @@ class WorkoutCreate(BaseModel):
 
 class WorkoutUpdate(BaseModel):
     revision: int = Field(..., ge=1)
+    editor_id: str | None = Field(default=None, min_length=8, max_length=36)
     workout_type: str = Field(default="strength", min_length=1, max_length=120)
     title: str | None = Field(default=None, max_length=160)
     start_time: datetime
@@ -716,6 +718,8 @@ def create_workout(
         select(Workout).where(Workout.user_id == user.id, Workout.client_id == payload.client_id)
     )
     if existing is not None:
+        if _is_repeated_create(existing, payload):
+            _save_workout_update(session, existing, payload, user.id)
         return _workout_payload(session, existing)
     if payload.status == "active" and _active_workout(session, user.id) is not None:
         raise HTTPException(status_code=409, detail="An active workout already exists")
@@ -760,18 +764,12 @@ def update_workout(
     user: CurrentUser,
 ) -> dict[str, Any]:
     workout = _user_workout(session, user.id, workout_id)
-    if workout.revision != payload.revision:
+    if workout.revision != payload.revision and not _is_repeated_update(workout, payload):
         raise HTTPException(
             status_code=409,
             detail={"message": "Workout changed on another device", "current_revision": workout.revision},
         )
-    changed_days = {workout.civil_date} if workout.civil_date else set()
-    _apply_workout_document(session, workout, payload, user.id)
-    workout.revision += 1
-    _replace_workout_exercises(session, workout, payload.exercises, user.id)
-    rebuild_after_health_edit(session, user_id=user.id, days=changed_days | {workout.civil_date})
-    session.commit()
-    session.refresh(workout)
+    _save_workout_update(session, workout, payload, user.id)
     return _workout_payload(session, workout)
 
 
@@ -897,6 +895,7 @@ def merge_workouts(
     other.deleted_at = utcnow()
     other.status = "merged"
     target.revision += 1
+    target.last_editor_id = None
     session.add_all([target, other])
     rebuild_after_health_edit(session, user_id=user.id, days={day for day in (target.civil_date, other.civil_date) if day})
     session.commit()
@@ -932,6 +931,37 @@ def reject_workout_match(
         session.commit()
 
 
+def _is_repeated_create(workout: Workout, payload: WorkoutCreate) -> bool:
+    return (
+        payload.editor_id is not None
+        and workout.deleted_at is None
+        and workout.last_editor_id in (None, payload.editor_id)
+    )
+
+
+def _is_repeated_update(workout: Workout, payload: WorkoutUpdate) -> bool:
+    return (
+        payload.editor_id is not None
+        and workout.last_editor_id == payload.editor_id
+        and workout.revision > payload.revision
+    )
+
+
+def _save_workout_update(
+    session: DbSession,
+    workout: Workout,
+    payload: WorkoutCreate | WorkoutUpdate,
+    user_id: str,
+) -> None:
+    changed_days = {workout.civil_date} if workout.civil_date else set()
+    _apply_workout_document(session, workout, payload, user_id)
+    workout.revision += 1
+    _replace_workout_exercises(session, workout, payload.exercises, user_id)
+    rebuild_after_health_edit(session, user_id=user_id, days=changed_days | {workout.civil_date})
+    session.commit()
+    session.refresh(workout)
+
+
 def _apply_workout_document(
     session: DbSession,
     workout: Workout,
@@ -949,6 +979,7 @@ def _apply_workout_document(
     workout.status = payload.status
     workout.notes = _clean_optional(payload.notes)
     workout.session_rpe = payload.session_rpe
+    workout.last_editor_id = payload.editor_id
     workout.is_user_edited = True
     workout.awaiting_wearable = workout.origin in {"manual", "mixed"} and not _has_source(
         session, workout.id

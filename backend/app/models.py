@@ -554,6 +554,7 @@ class Workout(Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     session_rpe: Mapped[float | None] = mapped_column(Float, nullable=True)
     revision: Mapped[int] = mapped_column(Integer, default=1)
+    last_editor_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     is_user_edited: Mapped[bool] = mapped_column(Boolean, default=False)
     awaiting_wearable: Mapped[bool] = mapped_column(Boolean, default=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
