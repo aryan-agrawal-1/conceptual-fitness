@@ -9,12 +9,8 @@ extension String {
 }
 
 enum DashboardFormatters {
-    static let workoutTime: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
-        return formatter
-    }()
+    static let workoutTime = formatter(date: .none, time: .short)
+    static let shortDate = formatter(date: .medium, time: .none)
 
     static let lastSyncedTime: DateFormatter = {
         let formatter = DateFormatter()
@@ -22,47 +18,49 @@ enum DashboardFormatters {
         return formatter
     }()
 
-    static let shortDate: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter
-    }()
+    static func hoursAndMinutes(seconds: Int, minimumMinutes: Int = 0) -> String {
+        hoursAndMinutes(max(minimumMinutes, Int((Double(seconds) / 60).rounded())))
+    }
+
+    static func hoursAndMinutes(_ minutes: Int) -> String {
+        minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
+    }
 
     static func parseBackendDateTime(_ value: String?) -> Date? {
         guard let value else { return nil }
-        if let date = FixedFormatDateParser.timestamp(value) {
-            return date
-        }
-        if let date = ISO8601DateFormatter.backend.date(from: value) {
-            return date
-        }
-        if let date = ISO8601DateFormatter.fractionalBackend.date(from: value) {
-            return date
-        }
-        if let date = backendLocalDateTime.date(from: value) {
-            return date
-        }
-        return backendLocalFractionalDateTime.date(from: value)
+        return FixedFormatDateParser.timestamp(value)
+            ?? internetDateTime.date(from: value)
+            ?? fractionalInternetDateTime.date(from: value)
+            ?? localDateTime.date(from: value)
+            ?? fractionalLocalDateTime.date(from: value)
     }
 
-    private static let backendLocalDateTime: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-        return formatter
-    }()
+    private static let internetDateTime = internetFormatter([.withInternetDateTime])
+    private static let fractionalInternetDateTime = internetFormatter([.withInternetDateTime, .withFractionalSeconds])
+    private static let localDateTime = localFormatter("yyyy-MM-dd'T'HH:mm:ss")
+    private static let fractionalLocalDateTime = localFormatter("yyyy-MM-dd'T'HH:mm:ss.SSSSSS")
 
-    private static let backendLocalFractionalDateTime: DateFormatter = {
+    private static func formatter(date: DateFormatter.Style, time: DateFormatter.Style) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.dateStyle = date
+        formatter.timeStyle = time
+        return formatter
+    }
+
+    private static func internetFormatter(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = options
+        return formatter
+    }
+
+    private static func localFormatter(_ format: String) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSSSS"
+        formatter.dateFormat = format
         return formatter
-    }()
+    }
 }
 
 enum FixedFormatDateParser {
@@ -174,18 +172,4 @@ enum FixedFormatDateParser {
         let value = Int(character) - 48
         return (0...9).contains(value) ? value : nil
     }
-}
-
-extension ISO8601DateFormatter {
-    static let backend: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
-
-    static let fractionalBackend: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
 }

@@ -1,5 +1,7 @@
 import SwiftUI
 
+let heartRateZoneNames = ["zone_1", "zone_2", "zone_3", "zone_4"]
+
 func heartRateZoneColor(_ zone: String) -> Color {
     switch zone {
     case "zone_1": return HealthTheme.color(for: .stable)
@@ -40,7 +42,7 @@ struct HeartRateZoneBand: Identifiable {
 
     static func equalBands(in bounds: ClosedRange<Double>) -> [HeartRateZoneBand] {
         let span = max(1, bounds.upperBound - bounds.lowerBound)
-        return ["zone_1", "zone_2", "zone_3", "zone_4"].enumerated().map { index, zone in
+        return heartRateZoneNames.enumerated().map { index, zone in
             HeartRateZoneBand(
                 zone: zone,
                 lowerBound: bounds.lowerBound + span * Double(index) / 4,
@@ -180,5 +182,173 @@ struct HeartRatePlotMarker: View {
             .overlay { Circle().stroke(.white, lineWidth: 2) }
             .frame(width: 12, height: 12)
             .position(location)
+    }
+}
+
+struct HeartRateZoneBreakdown: View {
+    let zones: [WorkoutHeartRateZone]
+    let emptyMessage: String
+    let title: (WorkoutHeartRateZone) -> String
+    let threshold: (WorkoutHeartRateZone) -> String?
+    let duration: (Int) -> String
+
+    private var activeZones: [WorkoutHeartRateZone] {
+        zones.filter { $0.seconds > 0 }
+    }
+
+    private var totalSeconds: Int {
+        zones.reduce(0) { $0 + $1.seconds }
+    }
+
+    var body: some View {
+        if activeZones.isEmpty {
+            Text(emptyMessage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 90, alignment: .center)
+        } else {
+            stackedBar
+                .frame(height: 16)
+
+            VStack(spacing: 10) {
+                ForEach(zones) { zone in
+                    row(for: zone)
+                }
+            }
+        }
+    }
+
+    private func share(of zone: WorkoutHeartRateZone) -> Double {
+        Double(zone.seconds) / Double(max(1, totalSeconds))
+    }
+
+    private var stackedBar: some View {
+        GeometryReader { proxy in
+            HStack(spacing: 3) {
+                ForEach(activeZones) { zone in
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(heartRateZoneColor(zone.zone).gradient)
+                        .frame(width: max(4, proxy.size.width * CGFloat(zone.seconds) / CGFloat(max(1, totalSeconds))))
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    private func row(for zone: WorkoutHeartRateZone) -> some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(heartRateZoneColor(zone.zone))
+                .frame(width: 10, height: 10)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title(zone))
+                    .font(.subheadline.weight(.bold))
+                if let thresholdText = threshold(zone) {
+                    Text(thresholdText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+            }
+
+            Spacer()
+
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(duration(zone.seconds))
+                    .font(.subheadline.weight(.bold))
+                    .monospacedDigit()
+                Text("\(Int((share(of: zone) * 100).rounded()))%")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
+    }
+}
+
+struct HeartRatePlotInspector<Value: View>: View {
+    let plot: HeartRatePlot
+    let lineWidth: CGFloat
+    let topPadding: CGFloat
+    let bandOpacity: Double
+    var separatesBands = false
+    var restingPoint: HeartRatePlotPoint?
+    @ViewBuilder let value: (HeartRatePlotPoint) -> Value
+
+    @State private var selectedProgress: Double?
+
+    var body: some View {
+        let selectedPoint = selectedProgress.flatMap(plot.nearestPoint) ?? restingPoint
+        VStack(alignment: .leading, spacing: 12) {
+            readout(for: selectedPoint)
+
+            GeometryReader { proxy in
+                let frame = HeartRatePlotFrame(size: proxy.size, topPadding: topPadding)
+
+                ZStack(alignment: .topLeading) {
+                    ZStack(alignment: .topLeading) {
+                        ForEach(plot.bands) { band in
+                            bandView(band, frame: frame)
+                        }
+                    }
+                    HeartRatePlotLine(plot: plot, frame: frame, lineWidth: lineWidth)
+                    if let selectedPoint {
+                        HeartRatePlotMarker(point: selectedPoint, plot: plot, frame: frame)
+                    }
+                    HeartRatePlotAxis(plot: plot, frame: frame)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { drag in
+                            selectedProgress = min(1, max(0, drag.location.x / frame.plotWidth))
+                        }
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func readout(for selectedPoint: HeartRatePlotPoint?) -> some View {
+        if let selectedPoint {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                value(selectedPoint)
+                Text(selectedPoint.timeLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            Text("Drag across the chart to inspect heart rate.")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func bandView(_ band: HeartRateZoneBand, frame: HeartRatePlotFrame) -> some View {
+        let top = frame.y(for: band.upperBound, in: plot.bounds)
+        let bottom = frame.y(for: band.lowerBound, in: plot.bounds)
+        let height = max(1, bottom - top)
+        Rectangle()
+            .fill(heartRateZoneColor(band.zone).opacity(bandOpacity))
+            .frame(width: frame.plotWidth, height: height)
+            .position(x: frame.plotWidth / 2, y: top + height / 2)
+
+        if separatesBands {
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: top))
+                path.addLine(to: CGPoint(x: frame.plotWidth, y: top))
+            }
+            .stroke(HealthTheme.card, lineWidth: 1)
+        }
+
+        Text(heartRateZoneShortLabel(band.zone))
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(heartRateZoneColor(band.zone))
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .position(x: frame.plotWidth + frame.labelGutter / 2, y: top + height / 2)
     }
 }

@@ -1,18 +1,5 @@
 import Foundation
 
-enum WeatherScene: String, CaseIterable {
-    case clearDay
-    case clearNight
-    case cloudyDay
-    case cloudyNight
-    case rain
-    case snow
-    case fog
-    case sunrise
-    case sunset
-    case thunderstorm
-}
-
 struct WeatherData: Equatable {
     var weatherCode: String
     var cloudCover: Double
@@ -24,16 +11,8 @@ struct WeatherData: Equatable {
     var locationName: String?
     var windSpeed: Double?
 
-    var scene: WeatherScene {
-        let code = weatherCode.lowercased()
-        if minutes(from: sunrise).map({ abs($0) < 75 }) == true { return .sunrise }
-        if minutes(from: sunset).map({ abs($0) < 75 }) == true { return .sunset }
-        if code.contains("thunder") || code.contains("storm") || code.contains("hurricane") { return .thunderstorm }
-        if code.contains("snow") || code.contains("sleet") || code.contains("flurr") || code.contains("wintry") { return .snow }
-        if code.contains("rain") || code.contains("drizzle") || code.contains("shower") || precipitationIntensity > 0.08 { return .rain }
-        if code.contains("fog") || code.contains("haze") || code.contains("smok") || code.contains("dust") { return .fog }
-        if cloudCover > 0.58 || code.contains("cloud") { return isDay ? .cloudyDay : .cloudyNight }
-        return isDay ? .clearDay : .clearNight
+    var isNearSunriseOrSunset: Bool {
+        [sunrise, sunset].compactMap(\.self).contains { abs(date.timeIntervalSince($0) / 60) < 75 }
     }
 
     var daylightBlend: Double {
@@ -63,11 +42,6 @@ struct WeatherData: Equatable {
             locationName: "Local weather",
             windSpeed: 2.8
         )
-    }
-
-    private func minutes(from event: Date?) -> Double? {
-        guard let event else { return nil }
-        return date.timeIntervalSince(event) / 60
     }
 }
 

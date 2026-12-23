@@ -31,6 +31,7 @@ struct DailyBriefCard: View {
     var isStale = false
 
     var body: some View {
+        let status = self.status
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .center) {
                 Text(data.dateContext == .yesterday ? "Yesterday's scores" : "Daily status")
@@ -39,12 +40,12 @@ struct DailyBriefCard: View {
 
                 Spacer()
 
-                Text(statusPillTitle)
+                Text(status.title)
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(statusPillColor)
+                    .foregroundStyle(status.color)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(statusPillColor.opacity(0.12), in: Capsule())
+                    .background(status.color.opacity(0.12), in: Capsule())
             }
 
             HStack(alignment: .top, spacing: 12) {
@@ -61,49 +62,27 @@ struct DailyBriefCard: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-
-            #if DEBUG
-            if let aiDebugStatus = data.aiDebugStatus?.nonEmptyDashboardText {
-                Text(aiDebugStatus)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.red.opacity(0.82))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            #endif
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .scenePanelSurface(cornerRadius: 26)
     }
 
-    private var statusPillTitle: String {
-        let readiness = data.snapshot.scores.readiness?.value
-        let sleep = data.snapshot.scores.sleep?.value
-
-        if isSyncing { return "Syncing" }
-        if isStale { return "Out of date" }
-        if data.snapshot.scores.readiness?.reasons?.contains(where: { $0.code == "readiness_calibrating" }) == true {
-            return "Calibrating"
+    private var status: (title: String, color: Color) {
+        let scores = data.snapshot.scores
+        let pending = HealthTheme.ink.opacity(0.72)
+        if isSyncing { return ("Syncing", pending) }
+        if isStale { return ("Out of date", pending) }
+        if scores.readiness?.reasons?.contains(where: { $0.code == "readiness_calibrating" }) == true {
+            return ("Calibrating", pending)
         }
-        if readiness == nil && sleep == nil { return "No data yet" }
-        if readiness == nil || sleep == nil { return "Partial data" }
-        if (readiness ?? 0) >= 85 && (sleep ?? 0) >= 85 { return "Excellent" }
-        if (readiness ?? 0) >= 70 && (sleep ?? 0) >= 70 { return "Good" }
-        if (readiness ?? 100) < 55 || (sleep ?? 100) < 55 { return "Low" }
-        return "Steady"
-    }
-
-    private var statusPillColor: Color {
-        switch statusPillTitle {
-        case "Excellent", "Good":
-            return HealthTheme.color(for: .positive)
-        case "Low":
-            return HealthTheme.color(for: .caution)
-        case "Syncing", "No data yet", "Out of date", "Calibrating", "Partial data":
-            return HealthTheme.ink.opacity(0.72)
-        default:
-            return HealthTheme.color(for: .stable)
-        }
+        let values = [scores.readiness?.value, scores.sleep?.value].compactMap(\.self)
+        guard let lowest = values.min() else { return ("No data yet", pending) }
+        if values.count == 1 { return ("Partial data", pending) }
+        if lowest >= 85 { return ("Excellent", HealthTheme.color(for: .positive)) }
+        if lowest >= 70 { return ("Good", HealthTheme.color(for: .positive)) }
+        if lowest < 55 { return ("Low", HealthTheme.color(for: .caution)) }
+        return ("Steady", HealthTheme.color(for: .stable))
     }
 }
 
@@ -153,52 +132,51 @@ struct ScoreRingItem {
     }
 
     static func readiness(from snapshot: DashboardSnapshot) -> ScoreRingItem {
-        let value = snapshot.scores.readiness?.value
-        return ScoreRingItem(
-            title: "Readiness",
-            valueText: value.map { "\(Int($0.rounded()))" } ?? "--",
-            progress: (value ?? 0) / 100,
-            color: HealthTheme.color(for: .readiness),
-            routeMetric: "readiness"
-        )
+        score(snapshot.scores.readiness, title: "Readiness", domain: .readiness, routeMetric: "readiness")
     }
 
     static func sleep(from snapshot: DashboardSnapshot) -> ScoreRingItem {
-        let value = snapshot.scores.sleep?.value
-        return ScoreRingItem(
-            title: "Sleep",
-            valueText: value.map { "\(Int($0.rounded()))" } ?? "--",
-            progress: (value ?? 0) / 100,
-            color: HealthTheme.color(for: .sleep),
-            routeMetric: "sleep"
+        score(snapshot.scores.sleep, title: "Sleep", domain: .sleep, routeMetric: "sleep")
+    }
+
+    private static func score(
+        _ score: DailyScore?,
+        title: String,
+        domain: HealthMetricDomain,
+        routeMetric: String
+    ) -> ScoreRingItem {
+        ScoreRingItem(
+            title: title,
+            valueText: score?.value.map { "\(Int($0.rounded()))" } ?? "--",
+            progress: (score?.value ?? 0) / 100,
+            color: HealthTheme.color(for: domain),
+            routeMetric: routeMetric
         )
     }
 }
 
 struct ScoreRingView: View {
     let item: ScoreRingItem
-    var size: CGFloat = 88
+    let size: CGFloat
 
     var body: some View {
         NavigationLink(value: AppRoute.metric(item.routeMetric)) {
-            VStack(spacing: 9) {
-                CircularProgressMetric(
-                    progress: item.progress,
-                    tint: item.color,
-                    lineWidth: 9,
-                    accessibilityLabel: "\(item.title), \(item.valueText)"
-                ) {
-                    VStack(spacing: 0) {
-                        Text(item.valueText)
-                            .font(.system(size: 20, weight: .bold, design: .rounded))
-                            .minimumScaleFactor(0.65)
-                        Text(item.title)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
+            CircularProgressMetric(
+                progress: item.progress,
+                tint: item.color,
+                lineWidth: 9,
+                accessibilityLabel: "\(item.title), \(item.valueText)"
+            ) {
+                VStack(spacing: 0) {
+                    Text(item.valueText)
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .minimumScaleFactor(0.65)
+                    Text(item.title)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
                 }
-                .frame(width: size, height: size)
             }
+            .frame(width: size, height: size)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
@@ -215,28 +193,27 @@ struct RecentWorkoutsSection: View {
                 .font(.system(.title3, design: .rounded, weight: .bold))
 
             if workouts.isEmpty {
-                EmptyDashboardCard(title: "No recent workouts", message: "Workouts from the last 30 days will appear here after sync.")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No recent workouts")
+                        .font(.headline)
+                    Text("Workouts from the last 30 days will appear here after sync.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .paddedPanel(16)
             } else {
                 ForEach(workouts.prefix(3)) { workout in
                     NavigationLink(value: AppRoute.workout(workout.id)) {
-                        WorkoutCard(workout: workout)
+                        WorkoutSummaryRow(workout: workout, presentation: .card)
+                            .padding(14)
+                            .frame(maxWidth: .infinity)
+                            .panelSurface(cornerRadius: 20)
                     }
                     .buttonStyle(.pressScale)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-struct WorkoutCard: View {
-    let workout: WorkoutSummary
-
-    var body: some View {
-        WorkoutSummaryRow(workout: workout, presentation: .card)
-        .padding(14)
-        .frame(maxWidth: .infinity)
-        .panelSurface(cornerRadius: 20)
     }
 }
 
@@ -248,19 +225,17 @@ enum WorkoutSummaryRowPresentation {
 struct WorkoutSummaryRow: View {
     @Environment(\.profileUnits) private var units
     let workout: WorkoutSummary
-    var presentation: WorkoutSummaryRowPresentation = .compact
+    let presentation: WorkoutSummaryRowPresentation
 
-    private var workoutPresentation: WorkoutPresentation {
-        workout.presentation
-    }
+    private var isCard: Bool { presentation == .card }
 
     var body: some View {
-        HStack(spacing: presentation == .card ? 14 : 12) {
-            iconView
+        HStack(spacing: isCard ? 14 : 12) {
+            icon
 
-            VStack(alignment: .leading, spacing: presentation == .card ? 5 : 4) {
+            VStack(alignment: .leading, spacing: isCard ? 5 : 4) {
                 Text(workout.summaryDisplayName)
-                    .font(titleFont)
+                    .font(isCard ? .headline : .subheadline.weight(.bold))
                     .lineLimit(1)
                 Text(workout.summarySubtitle(units: units))
                     .font(.caption)
@@ -271,73 +246,51 @@ struct WorkoutSummaryRow: View {
 
             Spacer(minLength: 10)
 
-            metricView
+            if let strain = workout.strainLoadPoints?.clean {
+                metric(strain, caption: "strain")
+                    .accessibilityLabel("\(strain) strain")
+            } else {
+                metric(workout.summaryDurationText, caption: "duration")
+            }
         }
         .contentShape(Rectangle())
     }
 
-    private var iconSize: CGFloat {
-        presentation == .card ? 48 : 30
-    }
-
-    private var iconFont: Font {
-        presentation == .card ? .system(size: 24, weight: .semibold) : .headline
-    }
-
     @ViewBuilder
-    private var iconView: some View {
-        if presentation == .card {
+    private var icon: some View {
+        let style = workout.presentation
+        let symbol = Image(systemName: style.symbolName).foregroundStyle(style.activityAccent)
+        if isCard {
             ZStack(alignment: .bottomTrailing) {
-                Image(systemName: workoutPresentation.symbolName)
-                    .font(iconFont)
-                    .foregroundStyle(workoutPresentation.activityAccent)
-                    .frame(width: iconSize, height: iconSize)
-                    .background(workoutPresentation.activityAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                symbol
+                    .font(.system(size: 24, weight: .semibold))
+                    .frame(width: 48, height: 48)
+                    .background(style.activityAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                 Circle()
-                    .fill(workoutPresentation.strainAccent)
+                    .fill(style.strainAccent)
                     .frame(width: 9, height: 9)
                     .overlay(Circle().stroke(.white.opacity(0.72), lineWidth: 1))
                     .offset(x: -5, y: -5)
             }
         } else {
-            Image(systemName: workoutPresentation.symbolName)
-                .font(iconFont)
-                .foregroundStyle(workoutPresentation.activityAccent)
-                .frame(width: iconSize, height: iconSize)
-                .background(workoutPresentation.activityAccent.opacity(0.13), in: Circle())
+            symbol
+                .font(.headline)
+                .frame(width: 30, height: 30)
+                .background(style.activityAccent.opacity(0.13), in: Circle())
         }
     }
 
-    private var titleFont: Font {
-        presentation == .card ? .headline : .subheadline.weight(.bold)
-    }
-
-    @ViewBuilder
-    private var metricView: some View {
-        if let strainLoadPoints = workout.strainLoadPoints {
-            VStack(alignment: .trailing, spacing: 0) {
-                Text(strainLoadPoints.clean)
-                    .font(.title3.weight(.bold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-                Text("strain")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityLabel("\(strainLoadPoints.clean) strain")
-        } else {
-            VStack(alignment: .trailing, spacing: 0) {
-                Text(workout.summaryDurationText)
-                    .font(.title3.weight(.bold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-                Text("duration")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
-            }
+    private func metric(_ value: String, caption: String) -> some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            Text(value)
+                .font(.title3.weight(.bold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+            Text(caption)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -345,10 +298,7 @@ struct WorkoutSummaryRow: View {
 struct HealthMetricsSection: View {
     let items: [MetricCardItem]
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 2)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -398,7 +348,7 @@ struct MetricCard: View {
             .lineLimit(1)
             .minimumScaleFactor(0.64)
 
-            WeekMetricChart(points: item.weekPoints, drawsBars: item.chartKind == .bars || item.chartKind == .sleepStages, tint: item.tint)
+            WeekMetricChart(points: item.weekPoints, drawsBars: item.drawsBars, tint: item.tint)
                 .padding(.top, 2)
                 .padding(.bottom, 6)
 
@@ -418,24 +368,6 @@ struct MetricCard: View {
     }
 }
 
-struct EmptyDashboardCard: View {
-    let title: String
-    let message: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.headline)
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 20)
-    }
-}
-
 struct MetricCardItem: Identifiable {
     let id = UUID()
     let metricKey: String
@@ -446,133 +378,107 @@ struct MetricCardItem: Identifiable {
     let systemImage: String
     let tint: Color
     let statusColor: Color
-    let chartKind: MiniMetricChartKind
+    let drawsBars: Bool
     let weekPoints: [MiniMetricChartPoint]
 
     static func items(from data: DashboardData, units: ProfileUnits = .metric) -> [MetricCardItem] {
         let metrics = data.snapshot.metrics
-        var items: [MetricCardItem] = [
-            item("heart_rate_variability", value(for: "heart_rate_variability", in: data, fallback: metrics?.heartRateVariability), quality(for: "heart_rate_variability", in: data, fallback: metrics?.dataQuality), data: data, units: units),
-            item("resting_heart_rate", value(for: "resting_heart_rate", in: data, fallback: metrics?.restingHeartRate), quality(for: "resting_heart_rate", in: data, fallback: metrics?.dataQuality), data: data, units: units),
-            item("heart_rate", value(for: "heart_rate", in: data, fallback: nil), quality(for: "heart_rate", in: data, fallback: metrics?.dataQuality), data: data, units: units),
-            item("skin_temperature_variation", value(for: "skin_temperature_variation", in: data, fallback: nil), quality(for: "skin_temperature_variation", in: data, fallback: metrics?.dataQuality), data: data, units: units),
-            item("oxygen_saturation", value(for: "oxygen_saturation", in: data, fallback: metrics?.oxygenSaturation), quality(for: "oxygen_saturation", in: data, fallback: metrics?.dataQuality), data: data, units: units),
-            item("respiratory_rate", value(for: "respiratory_rate", in: data, fallback: metrics?.respiratoryRate), quality(for: "respiratory_rate", in: data, fallback: metrics?.dataQuality), data: data, units: units),
-            item("vo2_max", data.vo2Max?.current?.value ?? value(for: "vo2_max", in: data, fallback: nil), data.vo2Max?.dataQuality ?? quality(for: "vo2_max", in: data, fallback: nil), data: data, units: units)
+        let fallbackValues: [(key: String, value: Double?)] = [
+            ("heart_rate_variability", metrics?.heartRateVariability),
+            ("resting_heart_rate", metrics?.restingHeartRate),
+            ("heart_rate", nil),
+            ("skin_temperature_variation", nil),
+            ("oxygen_saturation", metrics?.oxygenSaturation),
+            ("respiratory_rate", metrics?.respiratoryRate),
+            ("vo2_max", nil),
+            ("sleep", metrics?.sleepMinutes.map(Double.init)),
+            ("steps", metrics?.steps.map(Double.init)),
+            ("total_calories", metrics?.totalCalories),
+            ("distance", metrics?.distanceMeters)
         ]
-
-        items += [
-            item("sleep", value(for: "sleep", in: data, fallback: metrics?.sleepMinutes.map(Double.init)), quality(for: "sleep", in: data, fallback: metrics?.dataQuality), data: data, units: units),
-            item("steps", value(for: "steps", in: data, fallback: metrics?.steps.map(Double.init)), quality(for: "steps", in: data, fallback: metrics?.dataQuality), data: data, units: units),
-            item("total_calories", value(for: "total_calories", in: data, fallback: metrics?.totalCalories), quality(for: "total_calories", in: data, fallback: metrics?.dataQuality), data: data, units: units),
-            item("distance", distanceKilometers(from: data, fallbackMeters: metrics?.distanceMeters), quality(for: "distance", in: data, fallback: metrics?.dataQuality), data: data, units: units)
-        ]
-
-        return items
-    }
-
-    private static func value(for key: String, in data: DashboardData, fallback: Double?) -> Double? {
-        data.metricSummaries[key]?.current?.value ?? fallback
-    }
-
-    private static func quality(for key: String, in data: DashboardData, fallback: String?) -> String? {
-        data.metricSummaries[key]?.dataQuality ?? fallback
-    }
-
-    private static func distanceKilometers(from data: DashboardData, fallbackMeters: Double?) -> Double? {
-        let meters = value(for: "distance", in: data, fallback: fallbackMeters)
-        return meters.map { $0 / 1000 }
+        return fallbackValues.map { key, fallbackValue in
+            let summary = data.metricSummaries[key]
+            let value = summary?.current?.value ?? fallbackValue
+            if key == "vo2_max" {
+                return item(
+                    key,
+                    value: data.vo2Max?.current?.value ?? value,
+                    quality: data.vo2Max?.dataQuality ?? summary?.dataQuality,
+                    summary: summary,
+                    units: units
+                )
+            }
+            return item(key, value: value, quality: summary?.dataQuality ?? metrics?.dataQuality, summary: summary, units: units)
+        }
     }
 
     private static func item(
         _ key: String,
-        _ value: Double?,
-        _ quality: String?,
-        data: DashboardData,
-        units: ProfileUnits
-    ) -> MetricCardItem {
-        let presentation = HealthMetricPresentation.presentation(for: key)
-        let unit = presentation.unit
-        var valueText = "--"
-        var unitText = ""
-        if let value {
-            if key == "steps" {
-                valueText = "\(Int(value.rounded()))"
-            } else if key == "sleep" {
-                let minutes = Int(value.rounded())
-                valueText = minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
-            } else if key == "distance" {
-                let parts = units.distanceText(value * 1000).split(separator: " ", maxSplits: 1)
-                valueText = parts.first.map(String.init) ?? "--"
-                unitText = parts.count > 1 ? String(parts[1]) : ""
-            } else if key == "skin_temperature_variation" {
-                valueText = units.temperatureVariationText(value) ?? "--"
-                unitText = units.temperatureSymbol
-            } else {
-                valueText = value.clean
-                unitText = unit
-            }
-        }
-
-        return MetricCardItem(
-            metricKey: key,
-            title: presentation.title,
-            valueText: valueText,
-            unitText: unitText,
-            status: statusText(key: key, value: value, quality: quality, summary: data.metricSummaries[key], presentation: presentation),
-            systemImage: presentation.systemImage,
-            tint: presentation.tint,
-            statusColor: statusColor(value: value, summary: data.metricSummaries[key], presentation: presentation),
-            chartKind: presentation.chartKind,
-            weekPoints: data.metricSummaries[key]?.weekPoints ?? []
-        )
-    }
-
-    private static func statusText(
-        key: String,
         value: Double?,
         quality: String?,
         summary: MetricDashboardSummary?,
-        presentation: HealthMetricPresentation
-    ) -> String {
-        guard value != nil else { return "No data yet" }
-        if let comparison = summary?.baseline?.comparison {
-            switch comparison {
-            case "normal":
-                return "Within baseline"
-            case "below":
-                return presentation.higherIsBetter == false ? "Below baseline" : "Lower than baseline"
-            case "above":
-                return presentation.higherIsBetter == false ? "Elevated vs baseline" : "Above baseline"
-            default:
-                break
-            }
-        }
-        if let direction = summary?.trend?.direction, direction != "unknown" {
-            return direction == "flat" ? "Stable trend" : "\(direction.displayTitle) trend"
-        }
-        return quality?.displayTitle ?? "Synced"
+        units: ProfileUnits
+    ) -> MetricCardItem {
+        let presentation = HealthMetricPresentation.presentation(for: key)
+        let text = value.map { displayText(key: key, value: $0, unit: presentation.unit, units: units) }
+        let status = Self.status(value: value, quality: quality, summary: summary, higherIsBetter: presentation.higherIsBetter)
+        return MetricCardItem(
+            metricKey: key,
+            title: presentation.title,
+            valueText: text?.value ?? "--",
+            unitText: text?.unit ?? "",
+            status: status.title,
+            systemImage: presentation.systemImage,
+            tint: presentation.tint,
+            statusColor: HealthTheme.color(for: status.tone),
+            drawsBars: presentation.chartKind == .bars || presentation.chartKind == .sleepStages,
+            weekPoints: summary?.weekPoints ?? []
+        )
     }
 
-    private static func statusColor(
-        value: Double?,
-        summary: MetricDashboardSummary?,
-        presentation: HealthMetricPresentation
-    ) -> Color {
-        guard value != nil else { return HealthTheme.color(for: .missing) }
-        if let comparison = summary?.baseline?.comparison {
-            switch comparison {
-            case "normal":
-                return HealthTheme.color(for: .stable)
-            case "below":
-                return presentation.higherIsBetter == false ? HealthTheme.color(for: .positive) : HealthTheme.color(for: .caution)
-            case "above":
-                return presentation.higherIsBetter == false ? HealthTheme.color(for: .caution) : HealthTheme.color(for: .positive)
-            default:
-                break
-            }
+    private static func displayText(
+        key: String,
+        value: Double,
+        unit: String,
+        units: ProfileUnits
+    ) -> (value: String, unit: String) {
+        switch key {
+        case "steps":
+            return ("\(Int(value.rounded()))", "")
+        case "sleep":
+            return (DashboardFormatters.hoursAndMinutes(Int(value.rounded())), "")
+        case "distance":
+            let kilometers = value / 1000
+            let parts = units.distanceText(kilometers * 1000).split(separator: " ", maxSplits: 1).map(String.init)
+            return (parts.first ?? "--", parts.count > 1 ? parts[1] : "")
+        case "skin_temperature_variation":
+            return (units.temperatureVariationText(value) ?? "--", units.temperatureSymbol)
+        default:
+            return (value.clean, unit)
         }
-        return HealthTheme.color(for: .stable)
+    }
+
+    private static func status(
+        value: Double?,
+        quality: String?,
+        summary: MetricDashboardSummary?,
+        higherIsBetter: Bool?
+    ) -> (title: String, tone: HealthStatusTone) {
+        guard value != nil else { return ("No data yet", .missing) }
+        switch summary?.baseline?.comparison {
+        case "normal":
+            return ("Within baseline", .stable)
+        case "below":
+            return higherIsBetter == false ? ("Below baseline", .positive) : ("Lower than baseline", .caution)
+        case "above":
+            return higherIsBetter == false ? ("Elevated vs baseline", .caution) : ("Above baseline", .positive)
+        default:
+            break
+        }
+        if let direction = summary?.trend?.direction, direction != "unknown" {
+            return (direction == "flat" ? "Stable trend" : "\(direction.displayTitle) trend", .stable)
+        }
+        return (quality?.displayTitle ?? "Synced", .stable)
     }
 }
 
@@ -596,12 +502,7 @@ extension WorkoutSummary {
     }
 
     var summaryDurationText: String {
-        guard let durationSeconds else { return "--" }
-        let minutes = max(1, Int((Double(durationSeconds) / 60).rounded()))
-        if minutes >= 60 {
-            return "\(minutes / 60)h \(minutes % 60)m"
-        }
-        return "\(minutes)m"
+        durationSeconds.map { DashboardFormatters.hoursAndMinutes(seconds: $0, minimumMinutes: 1) } ?? "--"
     }
 
     var summaryDisplayName: String {
@@ -622,12 +523,6 @@ extension Double {
 
 #Preview("Daily brief") {
     DailyBriefCard(data: .sample)
-        .padding()
-        .background(WeatherBackgroundView(weather: .fallback))
-}
-
-#Preview("Daily brief - no AI") {
-    DailyBriefCard(data: .previewWithoutInsights())
         .padding()
         .background(WeatherBackgroundView(weather: .fallback))
 }

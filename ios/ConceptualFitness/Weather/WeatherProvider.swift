@@ -4,18 +4,10 @@ import WeatherKit
 
 struct WeatherProvider {
     func weather(for location: CLLocation?, locationName: String?) async -> WeatherData {
-        guard let location else {
-            var fallback = WeatherData.fallback
-            fallback.locationName = locationName ?? "Weather preview"
-            fallback.date = Date()
-            return fallback
-        }
+        guard let location else { return fallback(named: locationName ?? "Weather preview") }
 
         #if targetEnvironment(simulator)
-        var simulatorFallback = WeatherData.fallback
-        simulatorFallback.locationName = locationName ?? "Simulator weather preview"
-        simulatorFallback.date = Date()
-        return simulatorFallback
+        return fallback(named: locationName ?? "Simulator weather preview")
         #else
         do {
             let weather = try await WeatherService.shared.weather(for: location)
@@ -35,11 +27,15 @@ struct WeatherProvider {
                 windSpeed: current.wind.speed.converted(to: .metersPerSecond).value
             )
         } catch {
-            var fallback = WeatherData.fallback
-            fallback.locationName = locationName ?? "Weather fallback"
-            fallback.date = Date()
-            return fallback
+            return fallback(named: locationName ?? "Weather fallback")
         }
         #endif
+    }
+
+    private func fallback(named name: String) -> WeatherData {
+        var weather = WeatherData.fallback
+        weather.locationName = name
+        weather.date = Date()
+        return weather
     }
 }
