@@ -64,7 +64,6 @@ struct ActivityMetricData {
 struct ActivityMetricScreen<Summary: View>: View {
     let client: DashboardAPIClient
     let resource: DetailResource
-    let load: (Date, ScoreTimeframe) async throws -> ActivityMetricDetail
     let presentation: ActivityMetricPresentation
     @ViewBuilder let summary: (ActivityMetricDetail, ActivityMetricData, ScoreTimeframe) -> Summary
 
@@ -75,14 +74,15 @@ struct ActivityMetricScreen<Summary: View>: View {
             timeframeAccessibilityLabel: "\(spokenTitle) timeframe",
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .day,
-            backendBaseURL: client.baseURL,
-            cached: { client.cachedDetail(resource, date: $0, timeframe: $1) },
-            load: load,
-            prepare: { ActivityMetricData(
-                detail: $0,
-                timeframe: $1,
-                monthlyValue: presentation.monthlyValue
-            ) }
+            client: client,
+            resource: resource,
+            prepare: { (detail: ActivityMetricDetail, timeframe) in
+                ActivityMetricData(
+                    detail: detail,
+                    timeframe: timeframe,
+                    monthlyValue: presentation.monthlyValue
+                )
+            }
         ) { detail, data, timeframe in
             VStack(alignment: .leading, spacing: 18) {
                 summary(detail, data, timeframe)

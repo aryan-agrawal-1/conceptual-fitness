@@ -31,58 +31,6 @@ struct DashboardAPIClient {
         return try await request("/sync/current/historical-backfill/retry\(query)", method: "POST")
     }
 
-    func loadStrainDetail(date: Date = Date(), timeframe: StrainTimeframe) async throws -> StrainDetail {
-        try await loadDetail(.strain, date: date, timeframe: timeframe)
-    }
-
-    func loadReadinessDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> ReadinessDetail {
-        try await loadDetail(.readiness, date: date, timeframe: timeframe)
-    }
-
-    func loadSleepDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> SleepDetail {
-        try await loadDetail(.sleep, date: date, timeframe: timeframe)
-    }
-
-    func loadHRVDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> HRVDetail {
-        try await loadDetail(.heartRateVariability, date: date, timeframe: timeframe)
-    }
-
-    func loadRestingHeartRateDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> RestingHeartRateDetail {
-        try await loadDetail(.restingHeartRate, date: date, timeframe: timeframe)
-    }
-
-    func loadSkinTemperatureVariationDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> SkinTemperatureVariationDetail {
-        try await loadDetail(.skinTemperatureVariation, date: date, timeframe: timeframe)
-    }
-
-    func loadOxygenSaturationDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> OxygenSaturationDetail {
-        try await loadDetail(.oxygenSaturation, date: date, timeframe: timeframe)
-    }
-
-    func loadRespiratoryRateDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> RespiratoryRateDetail {
-        try await loadDetail(.respiratoryRate, date: date, timeframe: timeframe)
-    }
-
-    func loadVO2MaxDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> VO2MaxMetricDetail {
-        try await loadDetail(.vo2Max, date: date, timeframe: timeframe)
-    }
-
-    func loadHeartRateDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> HeartRateDetail {
-        try await loadDetail(.heartRate, date: date, timeframe: timeframe)
-    }
-
-    func loadStepsDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> StepsDetail {
-        try await loadDetail(.steps, date: date, timeframe: timeframe)
-    }
-
-    func loadCaloriesBurnedDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> CaloriesBurnedDetail {
-        try await loadDetail(.totalCalories, date: date, timeframe: timeframe)
-    }
-
-    func loadDistanceDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> DistanceDetail {
-        try await loadDetail(.distance, date: date, timeframe: timeframe)
-    }
-
     func loadDetail<Detail: Decodable>(_ resource: DetailResource, date: Date, timeframe: ScoreTimeframe) async throws -> Detail {
         try await fetch(Self.detailPath(resource, date: date, timeframe: timeframe))
     }
@@ -254,6 +202,10 @@ struct CurrentSyncStatus: Decodable {
     }
 }
 
+struct DashboardSyncStatus: Decodable {
+    let status: String
+}
+
 struct HistoricalBackfillStatus: Decodable, Equatable {
     let status: String
     let completedSources: Int
@@ -279,7 +231,6 @@ struct HistoricalBackfillStatus: Decodable, Equatable {
         case storedThrough = "stored_through"
         case checkpointAt = "checkpoint_at"
         case sources
-
     }
 }
 

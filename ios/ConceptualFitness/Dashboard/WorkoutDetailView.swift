@@ -753,13 +753,7 @@ private extension WorkoutDetail {
             WorkoutHeartRateZone(
                 zone: zone,
                 seconds: seconds,
-                minutes: Double(seconds) / 60,
-                source: "provider_workout_summary",
-                sourceZones: [],
-                thresholds: nil,
-                maxHeartRate: nil,
-                maxHeartRateSource: nil,
-                restingHeartRate: nil
+                thresholds: nil
             )
         },
         zoneSource: "provider_workout_summary",
@@ -768,14 +762,10 @@ private extension WorkoutDetail {
         heartRateSamples: [96, 122, 138, 151, 162, 178, 161, 148, 132].enumerated().map { index, value in
             WorkoutHeartRateSample(
                 observedAt: String(format: "2026-06-19T08:%02d:00Z", index * 5),
-                value: value,
-                unit: "bpm",
-                sourcePlatform: "Google Health",
-                sourceDevice: "Pixel Watch"
+                value: value
             )
         },
         sessionStructureStatus: "unavailable",
-        strengthSession: nil,
-        provenance: nil
+        strengthSession: nil
     )
 }

@@ -51,10 +51,6 @@ struct PatternsResponse: Decodable, Equatable {
 
 struct PatternRun: Decodable, Equatable {
     let id: String
-    let windowStart: String
-    let windowEnd: String
-    let trackingDay: Int
-    let checkpointDay: Int?
     let nextCheckpointDay: Int
     let completedAt: String?
     let current: Bool

@@ -10,10 +10,9 @@ struct SleepDetailView: View {
             timeframeAccessibilityLabel: "Sleep timeframe",
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .day,
-            backendBaseURL: client.baseURL,
-            cached: { client.cachedDetail(.sleep, date: $0, timeframe: $1) },
-            load: client.loadSleepDetail
-        ) { detail, timeframe in
+            client: client,
+            resource: .sleep
+        ) { (detail: SleepDetail, timeframe) in
             VStack(alignment: .leading, spacing: 18) {
                 SleepSummaryPanel(detail: detail)
                 SleepChartPanel(detail: detail, timeframe: timeframe)

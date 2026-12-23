@@ -10,7 +10,6 @@ struct StepsDetailView: View {
         ActivityMetricScreen(
             client: client,
             resource: .steps,
-            load: client.loadStepsDetail,
             presentation: presentation
         ) { detail, data, timeframe in
             let isDay = timeframe == .day

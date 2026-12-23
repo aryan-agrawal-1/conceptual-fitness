@@ -6,7 +6,6 @@ struct DashboardBundle: Decodable {
     let recentWorkouts: [WorkoutSummary]
     let vo2Max: VO2MaxDetail?
     let connections: DashboardConnections?
-    let syncStatus: [DashboardSyncStatus]
 
     enum CodingKeys: String, CodingKey {
         case snapshot
@@ -14,7 +13,6 @@ struct DashboardBundle: Decodable {
         case recentWorkouts = "recent_workouts"
         case vo2Max = "vo2_max"
         case connections
-        case syncStatus = "sync_status"
     }
 }
 
@@ -27,22 +25,10 @@ struct DashboardConnections: Decodable {
 }
 
 struct DashboardHealthConnection: Decodable {
-    let accountID: String?
-    let status: String?
     let lastSyncAt: String?
 
     enum CodingKeys: String, CodingKey {
-        case accountID = "account_id"
-        case status
         case lastSyncAt = "last_sync_at"
-    }
-}
-
-struct DashboardSyncStatus: Decodable {
-    let status: String
-
-    enum CodingKeys: String, CodingKey {
-        case status
     }
 }
 
@@ -55,7 +41,6 @@ struct MetricDashboardSummary: Decodable {
     let baseline: MetricBaseline?
     let dataQuality: String?
     let higherIsBetter: Bool?
-    let previewPoints: [MiniMetricChartPoint]
     let weekPoints: [MiniMetricChartPoint]
 
     enum CodingKeys: String, CodingKey {
@@ -67,7 +52,6 @@ struct MetricDashboardSummary: Decodable {
         case baseline
         case dataQuality = "data_quality"
         case higherIsBetter = "higher_is_better"
-        case previewPoints = "preview_points"
         case weekPoints = "week_points"
     }
 
@@ -80,7 +64,6 @@ struct MetricDashboardSummary: Decodable {
         baseline: MetricBaseline? = nil,
         dataQuality: String? = nil,
         higherIsBetter: Bool? = nil,
-        previewPoints: [MiniMetricChartPoint] = [],
         weekPoints: [MiniMetricChartPoint] = []
     ) {
         self.metric = metric
@@ -91,7 +74,6 @@ struct MetricDashboardSummary: Decodable {
         self.baseline = baseline
         self.dataQuality = dataQuality
         self.higherIsBetter = higherIsBetter
-        self.previewPoints = previewPoints
         self.weekPoints = weekPoints
     }
 
@@ -105,7 +87,6 @@ struct MetricDashboardSummary: Decodable {
         baseline = try container.decodeIfPresent(MetricBaseline.self, forKey: .baseline)
         dataQuality = try container.decodeIfPresent(String.self, forKey: .dataQuality)
         higherIsBetter = try container.decodeIfPresent(Bool.self, forKey: .higherIsBetter)
-        previewPoints = try container.decodeIfPresent([MiniMetricChartPoint].self, forKey: .previewPoints) ?? []
         weekPoints = try container.decodeIfPresent([MiniMetricChartPoint].self, forKey: .weekPoints) ?? []
     }
 }
@@ -278,7 +259,6 @@ struct WorkoutSummary: Decodable, Identifiable {
     let id: String
     let workoutType: String?
     let startTime: String?
-    let endTime: String?
     let date: String?
     let durationSeconds: Int?
     let distanceMeters: Double?
@@ -293,7 +273,6 @@ struct WorkoutSummary: Decodable, Identifiable {
         case title
         case workoutType = "workout_type"
         case startTime = "start_time"
-        case endTime = "end_time"
         case date
         case durationSeconds = "duration_seconds"
         case distanceMeters = "distance_meters"
@@ -342,7 +321,6 @@ struct WorkoutDetail: Decodable, Identifiable {
     let heartRateSamples: [WorkoutHeartRateSample]
     let sessionStructureStatus: String?
     let strengthSession: FitnessWorkout?
-    let provenance: WorkoutProvenance?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -361,37 +339,15 @@ struct WorkoutDetail: Decodable, Identifiable {
         case heartRateSamples = "heart_rate_samples"
         case sessionStructureStatus = "session_structure_status"
         case strengthSession = "strength_session"
-        case provenance
     }
-}
-
-struct WorkoutProvenance: Decodable {
 }
 
 struct WorkoutHeartRateZone: Decodable, Identifiable {
     let zone: String
     let seconds: Int
-    let minutes: Double
-    let source: String?
-    let sourceZones: [String]
     let thresholds: [String: WorkoutZoneThreshold]?
-    let maxHeartRate: Double?
-    let maxHeartRateSource: String?
-    let restingHeartRate: Double?
 
     var id: String { zone }
-
-    enum CodingKeys: String, CodingKey {
-        case zone
-        case seconds
-        case minutes
-        case source
-        case sourceZones = "source_zones"
-        case thresholds
-        case maxHeartRate = "max_heart_rate"
-        case maxHeartRateSource = "max_heart_rate_source"
-        case restingHeartRate = "resting_heart_rate"
-    }
 }
 
 struct WorkoutZoneThreshold: Decodable {
@@ -407,18 +363,12 @@ struct WorkoutZoneThreshold: Decodable {
 struct WorkoutHeartRateSample: Decodable, Identifiable {
     let observedAt: String?
     let value: Double?
-    let unit: String?
-    let sourcePlatform: String?
-    let sourceDevice: String?
 
     var id: String { "\(observedAt ?? "sample")-\(value?.clean ?? "--")" }
 
     enum CodingKeys: String, CodingKey {
         case observedAt = "observed_at"
         case value
-        case unit
-        case sourcePlatform = "source_platform"
-        case sourceDevice = "source_device"
     }
 }
 
@@ -437,95 +387,28 @@ struct MetricPoint: Decodable {
     let date: String?
 }
 
-struct MetricDetailRange: Decodable {
-    let start: String
-    let end: String
-}
-
 struct MetricTrend: Decodable {
     let direction: String?
-    let absoluteChange: Double?
-    let percentChange: Double?
-    let windowAverage: Double?
-
-    enum CodingKeys: String, CodingKey {
-        case direction
-        case absoluteChange = "absolute_change"
-        case percentChange = "percent_change"
-        case windowAverage = "window_average"
-    }
 }
 
 struct MetricBaseline: Decodable {
     let comparison: String?
-
-    enum CodingKeys: String, CodingKey {
-        case comparison
-    }
 }
 
 struct BaselineMetricDetail: Decodable {
-    let metric: String
-    let unit: String
-    let timeframe: String?
-    let range: MetricDetailRange
     let current: MetricPoint?
-    let previous: MetricPoint?
     let trend: MetricTrend
-    let baseline: MetricBaseline?
     let summary: BaselineMetricSummary
     let chart: MetricChart<BaselineMetricChartPoint>
     let distribution: BaselineMetricDistribution
     let coverage: MetricCoverage
-    let series: [BaselineMetricChartPoint]
-    let dataQuality: String?
-    let higherIsBetter: Bool?
-
-    enum CodingKeys: String, CodingKey {
-        case metric
-        case unit
-        case timeframe
-        case range
-        case current
-        case previous
-        case trend
-        case baseline
-        case summary
-        case chart
-        case distribution
-        case coverage
-        case series
-        case dataQuality = "data_quality"
-        case higherIsBetter = "higher_is_better"
-    }
 }
 
-typealias HRVDetail = BaselineMetricDetail
-typealias RestingHeartRateDetail = BaselineMetricDetail
-typealias SkinTemperatureVariationDetail = BaselineMetricDetail
-typealias OxygenSaturationDetail = BaselineMetricDetail
-typealias RespiratoryRateDetail = BaselineMetricDetail
-typealias VO2MaxMetricDetail = BaselineMetricDetail
-
 struct ActivityMetricDetail: Decodable {
-    let timeframe: String?
-    let trend: MetricTrend
     let summary: BaselineMetricSummary
     let chart: MetricChart<BaselineMetricChartPoint>
     let intraday: MetricIntraday<StepsIntradayPoint>
-
-    enum CodingKeys: String, CodingKey {
-        case timeframe
-        case trend
-        case summary
-        case chart
-        case intraday
-    }
 }
-
-typealias StepsDetail = ActivityMetricDetail
-typealias CaloriesBurnedDetail = ActivityMetricDetail
-typealias DistanceDetail = ActivityMetricDetail
 
 struct MetricIntraday<Point: Decodable>: Decodable {
     let available: Bool
@@ -552,23 +435,11 @@ struct StepsIntradayPoint: Decodable, Identifiable {
 }
 
 struct HeartRateDetail: Decodable {
-    let timeframe: String?
-    let trend: MetricTrend
     let summary: BaselineMetricSummary
     let series: [HeartRateChartPoint]
     let intraday: MetricIntraday<HeartRateIntradayPoint>
     let drivers: HeartRateDrivers
     let zones: HeartRateZonesSummary
-
-    enum CodingKeys: String, CodingKey {
-        case timeframe
-        case trend
-        case summary
-        case series
-        case intraday
-        case drivers
-        case zones
-    }
 }
 
 struct HeartRateChartPoint: Decodable, Identifiable {
@@ -626,38 +497,28 @@ struct HeartRateZonesSummary: Decodable {
 }
 
 struct BaselineMetricSummary: Decodable {
-    let title: String?
     let primaryValue: Double?
     let latestValue: Double?
-    let previousPeriodValue: Double?
-    let baselineValue: Double?
     let baselineLowerBound: Double?
     let baselineUpperBound: Double?
     let baselineRelation: String?
-    let baselineDelta: Double?
     let confidencePhase: String?
     let trend: String?
     let absoluteChange: Double?
     let validDays: Int?
-    let missingDays: Int?
     let periodDays: Int?
     let dataQuality: String?
 
     enum CodingKeys: String, CodingKey {
-        case title
         case primaryValue = "primary_value"
         case latestValue = "latest_value"
-        case previousPeriodValue = "previous_period_value"
-        case baselineValue = "baseline_value"
         case baselineLowerBound = "baseline_lower_bound"
         case baselineUpperBound = "baseline_upper_bound"
         case baselineRelation = "baseline_relation"
-        case baselineDelta = "baseline_delta"
         case confidencePhase = "confidence_phase"
         case trend
         case absoluteChange = "absolute_change"
         case validDays = "valid_days"
-        case missingDays = "missing_days"
         case periodDays = "period_days"
         case dataQuality = "data_quality"
     }
@@ -671,8 +532,6 @@ struct MetricChart<Point: Decodable>: Decodable {
 struct BaselineMetricChartPoint: Decodable, Identifiable {
     let date: String?
     let value: Double?
-    let unit: String?
-    let dataQuality: String?
     let baselineValue: Double?
     let baselineLowerBound: Double?
     let baselineUpperBound: Double?
@@ -683,8 +542,6 @@ struct BaselineMetricChartPoint: Decodable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case date
         case value
-        case unit
-        case dataQuality = "data_quality"
         case baselineValue = "baseline_value"
         case baselineLowerBound = "baseline_lower_bound"
         case baselineUpperBound = "baseline_upper_bound"
@@ -697,30 +554,22 @@ struct BaselineMetricDistribution: Decodable {
     let belowCount: Int?
     let aboveCount: Int?
     let missingCount: Int?
-    let unknownCount: Int?
-    let longestBelowStreak: Int?
 
     enum CodingKeys: String, CodingKey {
         case withinCount = "within_count"
         case belowCount = "below_count"
         case aboveCount = "above_count"
         case missingCount = "missing_count"
-        case unknownCount = "unknown_count"
-        case longestBelowStreak = "longest_below_streak"
     }
 }
 
 struct MetricCoverage: Decodable {
     let expectedDays: Int?
     let validDays: Int?
-    let completeness: Double?
-    let qualityCounts: [String: Int]?
 
     enum CodingKeys: String, CodingKey {
         case expectedDays = "expected_days"
         case validDays = "valid_days"
-        case completeness
-        case qualityCounts = "quality_counts"
     }
 }
 
@@ -796,7 +645,6 @@ struct StrainChartPoint: Decodable, Identifiable {
     let monthStartDate: String?
     let loadPoints: Double?
     let loadBand: String?
-    let components: [String: Double]?
     let averageWeeklyLoad: Double?
     let totalLoadPoints: Double?
 
@@ -806,7 +654,6 @@ struct StrainChartPoint: Decodable, Identifiable {
         case monthStartDate = "month_start_date"
         case loadPoints = "load_points"
         case loadBand = "load_band"
-        case components
         case averageWeeklyLoad = "average_weekly_load"
         case totalLoadPoints = "total_load_points"
     }
@@ -818,10 +665,6 @@ struct StrainChartPoint: Decodable, Identifiable {
 
 struct StrainComponents: Decodable {
     let items: [StrainComponentItem]
-
-    enum CodingKeys: String, CodingKey {
-        case items
-    }
 }
 
 struct StrainComponentItem: Decodable, Identifiable {
@@ -841,14 +684,12 @@ struct StrainComponentItem: Decodable, Identifiable {
 }
 
 struct StrainTrainingContext: Decodable {
-    let timeframe: String?
     let totalLoadPoints: Double?
     let averageDailyLoad: Double?
     let latestTargetLoadPoints: Double?
     let latestLoadBand: String?
 
     enum CodingKeys: String, CodingKey {
-        case timeframe
         case totalLoadPoints = "total_load_points"
         case averageDailyLoad = "average_daily_load"
         case latestTargetLoadPoints = "latest_target_load_points"
@@ -856,29 +697,13 @@ struct StrainTrainingContext: Decodable {
     }
 }
 
-struct StrainGuidance: Decodable {
-    let message: String?
-}
-
-struct StrainDataQuality: Decodable {
-}
-
 struct ReadinessDetail: Decodable {
     let timeframe: String
     let summary: ReadinessSummary
     let chart: MetricChart<ReadinessChartPoint>
-    let components: ReadinessComponents
+    let components: ScoreComponents
     let context: ReadinessContext
     let reasons: [ScoreReason]
-
-    enum CodingKeys: String, CodingKey {
-        case timeframe
-        case summary
-        case chart
-        case components
-        case context
-        case reasons
-    }
 }
 
 struct ReadinessSummary: Decodable {
@@ -907,9 +732,6 @@ struct ReadinessChartPoint: Decodable, Identifiable {
     let readinessBand: String?
     let key: String?
     let label: String?
-    let weight: Double?
-    let message: String?
-    let detail: [String: JSONValue]?
 
     enum CodingKeys: String, CodingKey {
         case date
@@ -919,9 +741,6 @@ struct ReadinessChartPoint: Decodable, Identifiable {
         case readinessBand = "readiness_band"
         case key
         case label
-        case weight
-        case message
-        case detail
     }
 
     var id: String {
@@ -943,17 +762,10 @@ struct ScoreComponentItem: Decodable, Identifiable {
     let key: String
     let label: String
     let score: Double
-    let weight: Double?
     let message: String?
-    let detail: [String: JSONValue]?
 
     var id: String { key }
 }
-
-typealias ReadinessComponents = ScoreComponents
-typealias ReadinessComponentItem = ScoreComponentItem
-typealias SleepComponents = ScoreComponents
-typealias SleepComponentItem = ScoreComponentItem
 
 struct ReadinessContext: Decodable {
     let sleepDebtMinutes: Double?
@@ -979,25 +791,13 @@ struct ReadinessContext: Decodable {
     }
 }
 
-struct ReadinessDataQuality: Decodable {
-}
-
 struct SleepDetail: Decodable {
     let timeframe: String
     let summary: SleepSummary
     let chart: SleepChart
-    let components: SleepComponents
+    let components: ScoreComponents
     let context: SleepContext
     let reasons: [ScoreReason]
-
-    enum CodingKeys: String, CodingKey {
-        case timeframe
-        case summary
-        case chart
-        case components
-        case context
-        case reasons
-    }
 }
 
 struct SleepSummary: Decodable {
@@ -1117,24 +917,14 @@ struct SleepContext: Decodable {
     }
 }
 
-struct SleepSessionSummary: Decodable, Identifiable {
-    let id: String
-
-    enum CodingKeys: String, CodingKey {
-        case id
-    }
-}
-
 struct DashboardData {
     let snapshot: DashboardSnapshot
     let metricSummaries: [String: MetricDashboardSummary]
     let workouts: [WorkoutSummary]
     let vo2Max: VO2MaxDetail?
     let connections: DashboardConnections?
-    let syncStatus: [DashboardSyncStatus]
     let dateContext: DashboardDateContext
     var dailyBrief: String?
-    let aiDebugStatus: String?
 
     static let sample = preview()
 
@@ -1151,12 +941,10 @@ struct DashboardData {
             workouts: WorkoutSummary.samples,
             vo2Max: VO2MaxDetail(current: MetricPoint(value: 48.2, date: "2026-06-22"), dataQuality: "strong"),
             connections: DashboardConnections(healthConnections: [
-                DashboardHealthConnection(accountID: "preview", status: "connected", lastSyncAt: "2026-06-22T18:42:00Z")
+                DashboardHealthConnection(lastSyncAt: "2026-06-22T18:42:00Z")
             ]),
-            syncStatus: [],
             dateContext: dateContext,
-            dailyBrief: dailyBrief,
-            aiDebugStatus: nil
+            dailyBrief: dailyBrief
         )
     }
 
@@ -1218,7 +1006,6 @@ extension WorkoutSummary {
             id: "run-1",
             workoutType: "Run",
             startTime: "2026-06-22T06:42:00Z",
-            endTime: "2026-06-22T07:22:00Z",
             date: "2026-06-22",
             durationSeconds: 2400,
             distanceMeters: 7200,
@@ -1231,7 +1018,6 @@ extension WorkoutSummary {
             id: "ride-1",
             workoutType: "Cycling",
             startTime: "2026-06-20T17:15:00Z",
-            endTime: "2026-06-20T18:08:00Z",
             date: "2026-06-20",
             durationSeconds: 3180,
             distanceMeters: 18300,

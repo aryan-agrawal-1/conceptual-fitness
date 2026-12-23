@@ -8,12 +8,11 @@ struct StrainDetailView: View {
             title: "Strain",
             metricName: "Strain",
             timeframeAccessibilityLabel: "Strain timeframe",
-            timeframes: StrainTimeframe.allCases,
+            timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .week,
-            backendBaseURL: client.baseURL,
-            cached: { client.cachedDetail(.strain, date: $0, timeframe: $1) },
-            load: client.loadStrainDetail
-        ) { detail, timeframe in
+            client: client,
+            resource: .strain
+        ) { (detail: StrainDetail, timeframe) in
             VStack(alignment: .leading, spacing: 18) {
                 StrainSummaryPanel(detail: detail)
                 StrainChartPanel(detail: detail)
@@ -627,7 +626,7 @@ private struct StrainTrainingContextPanel: View {
 
 private struct StrainContributorsPanel: View {
     let workouts: [WorkoutSummary]
-    let timeframe: StrainTimeframe
+    let timeframe: ScoreTimeframe
     let client: DashboardAPIClient
     @State private var selectedGroup: WorkoutContributorGroup?
 

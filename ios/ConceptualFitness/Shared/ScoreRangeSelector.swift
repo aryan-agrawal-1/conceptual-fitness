@@ -28,8 +28,6 @@ extension String {
     }
 }
 
-typealias StrainTimeframe = ScoreTimeframe
-
 struct ScoreCalendarSelection: Identifiable {
     let id = UUID()
     let timeframe: ScoreTimeframe

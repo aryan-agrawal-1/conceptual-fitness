@@ -10,7 +10,6 @@ struct DistanceDetailView: View {
         ActivityMetricScreen(
             client: client,
             resource: .distance,
-            load: client.loadDistanceDetail,
             presentation: presentation
         ) { detail, data, timeframe in
             DistanceSummaryPanel(detail: detail, data: data, timeframe: timeframe)
@@ -100,7 +99,7 @@ struct DistanceDetailView: View {
 
 private struct DistanceSummaryPanel: View {
     @Environment(\.profileUnits) private var units
-    let detail: DistanceDetail
+    let detail: ActivityMetricDetail
     let data: ActivityMetricData
     let timeframe: ScoreTimeframe
 

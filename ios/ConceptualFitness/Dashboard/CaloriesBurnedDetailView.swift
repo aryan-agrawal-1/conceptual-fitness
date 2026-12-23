@@ -10,7 +10,6 @@ struct CaloriesBurnedDetailView: View {
         ActivityMetricScreen(
             client: client,
             resource: .totalCalories,
-            load: client.loadCaloriesBurnedDetail,
             presentation: presentation
         ) { detail, data, timeframe in
             let isDay = timeframe == .day

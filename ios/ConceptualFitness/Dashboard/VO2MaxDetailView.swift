@@ -6,7 +6,7 @@ struct VO2MaxDetailView: View {
     private let initialSelectedDate: Date
     private let usesPreviewData: Bool
 
-    init(client: DashboardAPIClient, previewDetail: VO2MaxMetricDetail? = nil) {
+    init(client: DashboardAPIClient, previewDetail: BaselineMetricDetail? = nil) {
         self.client = client
         self.usesPreviewData = previewDetail != nil
         self.initialSelectedDate = previewDetail == nil ? Date() : VO2PreviewData.anchorDate
@@ -20,20 +20,10 @@ struct VO2MaxDetailView: View {
             timeframes: [.week, .month, .year],
             initialTimeframe: .year,
             initialSelectedDate: initialSelectedDate,
-            backendBaseURL: client.baseURL,
-            cached: { date, timeframe in
-                if usesPreviewData {
-                    return VO2PreviewData.detail(for: timeframe)
-                }
-                return client.cachedDetail(.vo2Max, date: date, timeframe: timeframe)
-            },
-            load: { date, timeframe in
-                if usesPreviewData {
-                    return VO2PreviewData.detail(for: timeframe)
-                }
-                return try await client.loadVO2MaxDetail(date: date, timeframe: timeframe)
-            },
-            prepare: { detail, timeframe in
+            client: client,
+            resource: .vo2Max,
+            previewDetail: usesPreviewData ? VO2PreviewData.detail : nil,
+            prepare: { (detail: BaselineMetricDetail, timeframe) in
                 MetricDisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
             }
         ) { detail, displayPoints, timeframe in
@@ -58,7 +48,7 @@ struct VO2MaxDetailView: View {
 }
 
 private struct VO2SummaryPanel: View {
-    let detail: VO2MaxMetricDetail
+    let detail: BaselineMetricDetail
     let points: [MetricDisplayPoint]
     let timeframe: ScoreTimeframe
 
@@ -232,7 +222,7 @@ private struct VO2EstimateChart: View {
 }
 
 private struct VO2EstimateContextPanel: View {
-    let detail: VO2MaxMetricDetail
+    let detail: BaselineMetricDetail
     let points: [MetricDisplayPoint]
     let timeframe: ScoreTimeframe
 
@@ -356,29 +346,25 @@ private extension BaselineMetricDetail {
 enum VO2PreviewData {
     static let anchorDate = ScoreDateFormatters.apiDate.date(from: "2026-06-22") ?? Date()
 
-    static func detail(for timeframe: ScoreTimeframe) -> VO2MaxMetricDetail {
-        let range: MetricDetailRange
+    static func detail(for timeframe: ScoreTimeframe) -> BaselineMetricDetail {
+        let range: (start: String, end: String)
         let values: [String: Double]
         let previousPeriodValue: Double
-        let title: String
         switch timeframe {
         case .day:
-            range = MetricDetailRange(start: "2026-06-22", end: "2026-06-22")
+            range = (start: "2026-06-22", end: "2026-06-22")
             values = ["2026-06-22": 48.2]
             previousPeriodValue = 48.0
-            title = "VO2 Max"
         case .week:
-            range = MetricDetailRange(start: "2026-06-22", end: "2026-06-28")
+            range = (start: "2026-06-22", end: "2026-06-28")
             values = ["2026-06-22": 48.2]
             previousPeriodValue = 48.0
-            title = "Weekly VO2 Max"
         case .month:
-            range = MetricDetailRange(start: "2026-06-01", end: "2026-06-30")
+            range = (start: "2026-06-01", end: "2026-06-30")
             values = ["2026-06-05": 47.8, "2026-06-14": 48.0, "2026-06-22": 48.2]
             previousPeriodValue = 47.6
-            title = "Monthly VO2 Max"
         case .year:
-            range = MetricDetailRange(start: "2026-01-01", end: "2026-12-31")
+            range = (start: "2026-01-01", end: "2026-12-31")
             values = [
                 "2026-01-10": 46.4,
                 "2026-02-21": 47.1,
@@ -388,46 +374,26 @@ enum VO2PreviewData {
                 "2026-06-22": 48.2
             ]
             previousPeriodValue = 45.7
-            title = "Yearly VO2 Max"
         }
 
         let points = dateStrings(in: range).map { point(date: $0, value: values[$0]) }
         let estimates = points
             .filter { $0.value != nil }
             .map { MetricPoint(value: $0.value, date: $0.date) }
-        let average = estimates.compactMap(\.value).average
-        let change = estimates.last?.value.map { roundValue($0 - previousPeriodValue) }
-        let missingDays = points.count - estimates.count
 
-        return VO2MaxMetricDetail(
-            metric: "vo2_max",
-            unit: "ml_per_kg_min",
-            timeframe: timeframe.rawValue,
-            range: range,
+        return BaselineMetricDetail(
             current: estimates.last,
-            previous: estimates.dropLast().last,
-            trend: MetricTrend(
-                direction: "up",
-                absoluteChange: change,
-                percentChange: nil,
-                windowAverage: average
-            ),
-            baseline: nil,
+            trend: MetricTrend(direction: "up"),
             summary: BaselineMetricSummary(
-                title: title,
-                primaryValue: average.map { roundValue($0) },
+                primaryValue: estimates.compactMap(\.value).average.map { roundValue($0) },
                 latestValue: estimates.last?.value,
-                previousPeriodValue: previousPeriodValue,
-                baselineValue: nil,
                 baselineLowerBound: nil,
                 baselineUpperBound: nil,
                 baselineRelation: "unknown",
-                baselineDelta: nil,
                 confidencePhase: nil,
                 trend: "up",
-                absoluteChange: change,
+                absoluteChange: estimates.last?.value.map { roundValue($0 - previousPeriodValue) },
                 validDays: estimates.count,
-                missingDays: missingDays,
                 periodDays: points.count,
                 dataQuality: "strong"
             ),
@@ -436,19 +402,9 @@ enum VO2PreviewData {
                 withinCount: 0,
                 belowCount: 0,
                 aboveCount: 0,
-                missingCount: missingDays,
-                unknownCount: estimates.count,
-                longestBelowStreak: 0
+                missingCount: points.count - estimates.count
             ),
-            coverage: MetricCoverage(
-                expectedDays: points.count,
-                validDays: estimates.count,
-                completeness: roundValue(Double(estimates.count) / Double(points.count), places: 3),
-                qualityCounts: ["strong": estimates.count, "missing": missingDays]
-            ),
-            series: points,
-            dataQuality: "strong",
-            higherIsBetter: true
+            coverage: MetricCoverage(expectedDays: points.count, validDays: estimates.count)
         )
     }
 
@@ -456,8 +412,6 @@ enum VO2PreviewData {
         BaselineMetricChartPoint(
             date: date,
             value: value,
-            unit: "ml_per_kg_min",
-            dataQuality: value == nil ? "missing" : "strong",
             baselineValue: nil,
             baselineLowerBound: nil,
             baselineUpperBound: nil,
@@ -465,7 +419,7 @@ enum VO2PreviewData {
         )
     }
 
-    private static func dateStrings(in range: MetricDetailRange) -> [String] {
+    private static func dateStrings(in range: (start: String, end: String)) -> [String] {
         guard let start = ScoreDateFormatters.date(fromDay: range.start),
               let end = ScoreDateFormatters.date(fromDay: range.end)
         else {
@@ -478,9 +432,8 @@ enum VO2PreviewData {
             .map(ScoreDateFormatters.apiDate.string)
     }
 
-    private static func roundValue(_ value: Double, places: Int = 1) -> Double {
-        let multiplier = pow(10, Double(places))
-        return (value * multiplier).rounded() / multiplier
+    private static func roundValue(_ value: Double) -> Double {
+        (value * 10).rounded() / 10
     }
 }
 

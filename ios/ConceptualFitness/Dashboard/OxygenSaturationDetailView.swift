@@ -16,7 +16,6 @@ struct OxygenSaturationDetailView: View {
         BaselineMetricScreen(
             client: client,
             resource: .oxygenSaturation,
-            load: client.loadOxygenSaturationDetail,
             presentation: presentation
         )
     }

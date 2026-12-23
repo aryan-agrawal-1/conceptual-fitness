@@ -7,7 +7,6 @@ struct HRVDetailView: View {
         BaselineMetricScreen(
             client: client,
             resource: .heartRateVariability,
-            load: client.loadHRVDetail,
             presentation: presentation
         )
     }

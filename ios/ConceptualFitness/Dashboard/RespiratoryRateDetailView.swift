@@ -7,7 +7,6 @@ struct RespiratoryRateDetailView: View {
         BaselineMetricScreen(
             client: client,
             resource: .respiratoryRate,
-            load: client.loadRespiratoryRateDetail,
             presentation: presentation
         )
     }

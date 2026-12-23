@@ -10,10 +10,9 @@ struct ReadinessDetailView: View {
             timeframeAccessibilityLabel: "Readiness timeframe",
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .week,
-            backendBaseURL: client.baseURL,
-            cached: { client.cachedDetail(.readiness, date: $0, timeframe: $1) },
-            load: client.loadReadinessDetail
-        ) { detail, timeframe in
+            client: client,
+            resource: .readiness
+        ) { (detail: ReadinessDetail, timeframe) in
             VStack(alignment: .leading, spacing: 18) {
                 ReadinessSummaryPanel(detail: detail)
                 ScoreExplanationPanel(text: "Readiness is a 0-100 snapshot of how prepared your body looks for training today. Higher scores suggest you may tolerate more stress, while lower scores suggest giving recovery more priority.")

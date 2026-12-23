@@ -10,9 +10,8 @@ struct HeartRateDetailView: View {
             timeframeAccessibilityLabel: "Heart rate timeframe",
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .day,
-            backendBaseURL: client.baseURL,
-            cached: { client.cachedDetail(.heartRate, date: $0, timeframe: $1) },
-            load: client.loadHeartRateDetail,
+            client: client,
+            resource: .heartRate,
             prepare: HeartRateChartData.init
         ) { detail, chartData, timeframe in
             VStack(alignment: .leading, spacing: 18) {

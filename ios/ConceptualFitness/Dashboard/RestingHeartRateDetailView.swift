@@ -7,7 +7,6 @@ struct RestingHeartRateDetailView: View {
         BaselineMetricScreen(
             client: client,
             resource: .restingHeartRate,
-            load: client.loadRestingHeartRateDetail,
             presentation: presentation
         )
     }

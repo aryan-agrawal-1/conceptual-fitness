@@ -31,7 +31,6 @@ struct BaselineMetricContext {
 struct BaselineMetricScreen: View {
     let client: DashboardAPIClient
     let resource: DetailResource
-    let load: (Date, ScoreTimeframe) async throws -> BaselineMetricDetail
     var adjustPoint: (MetricDisplayPoint) -> MetricDisplayPoint = { $0 }
     let presentation: BaselineMetricPresentation
 
@@ -42,10 +41,9 @@ struct BaselineMetricScreen: View {
             timeframeAccessibilityLabel: "\(presentation.dataName.sentenceCased) timeframe",
             timeframes: [.week, .month, .year],
             initialTimeframe: .week,
-            backendBaseURL: client.baseURL,
-            cached: { client.cachedDetail(resource, date: $0, timeframe: $1) },
-            load: load,
-            prepare: { detail, timeframe in
+            client: client,
+            resource: resource,
+            prepare: { (detail: BaselineMetricDetail, timeframe) in
                 MetricDisplayPoint.points(
                     from: detail.chart.points,
                     timeframe: timeframe

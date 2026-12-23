@@ -10,7 +10,6 @@ struct SkinTemperatureVariationDetailView: View {
         BaselineMetricScreen(
             client: client,
             resource: .skinTemperatureVariation,
-            load: client.loadSkinTemperatureVariationDetail,
             adjustPoint: { $0.fillingBaseline(value: 0, range: usualRange) },
             presentation: presentation
         )

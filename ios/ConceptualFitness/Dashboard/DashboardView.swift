@@ -444,10 +444,8 @@ private extension DashboardData {
             workouts: display.bundle.recentWorkouts,
             vo2Max: display.bundle.vo2Max,
             connections: display.bundle.connections,
-            syncStatus: display.bundle.syncStatus,
             dateContext: display.dateContext,
-            dailyBrief: dailyBrief,
-            aiDebugStatus: nil
+            dailyBrief: dailyBrief
         )
     }
 }

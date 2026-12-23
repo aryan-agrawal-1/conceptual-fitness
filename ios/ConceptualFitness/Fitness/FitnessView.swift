@@ -465,7 +465,8 @@ private final class FitnessWeekStore: ObservableObject {
     }
 
     func load() async {
-        guard let detail = try? await client.loadStrainDetail(timeframe: .week) else { return }
+        let detail: StrainDetail? = try? await client.loadDetail(.strain, date: Date(), timeframe: .week)
+        guard let detail else { return }
         let loaded = FitnessWeek(detail: detail)
         if loaded != week { week = loaded }
     }
