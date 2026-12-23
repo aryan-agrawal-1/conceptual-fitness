@@ -11,23 +11,24 @@ struct ReadinessDetailView: View {
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .week,
             backendBaseURL: client.baseURL,
-            cached: { date, timeframe in
-                client.cachedDetail(.readiness, date: date, timeframe: timeframe)
-            },
-            load: { date, timeframe in
-                try await client.loadReadinessDetail(date: date, timeframe: timeframe)
-            }
+            cached: { client.cachedDetail(.readiness, date: $0, timeframe: $1) },
+            load: client.loadReadinessDetail
         ) { detail, timeframe in
             VStack(alignment: .leading, spacing: 18) {
                 ReadinessSummaryPanel(detail: detail)
-                ReadinessExplanationPanel()
+                ScoreExplanationPanel(text: "Readiness is a 0-100 snapshot of how prepared your body looks for training today. Higher scores suggest you may tolerate more stress, while lower scores suggest giving recovery more priority.")
                 ReadinessChartPanel(detail: detail, timeframe: timeframe)
                 if timeframe != .day {
-                    ReadinessDriverPanel(components: detail.components)
+                    ScoreDriverPanel(
+                        title: "Average drivers",
+                        items: detail.components.averageItems,
+                        emptyText: "Readiness drivers will appear when recovery data is available.",
+                        style: readinessComponentStyle
+                    )
                 }
                 ReadinessContextPanel(context: detail.context, timeframe: timeframe)
                 if !detail.reasons.isEmpty {
-                    ReadinessReasonsPanel(reasons: detail.reasons)
+                    ScoreReasonsPanel(reasons: detail.reasons, text: readinessReasonText)
                 }
             }
         }
@@ -37,60 +38,57 @@ struct ReadinessDetailView: View {
 private struct ReadinessSummaryPanel: View {
     let detail: ReadinessDetail
 
+    private var isDay: Bool { detail.timeframe == "day" }
+
     var body: some View {
+        let summary = detail.summary
+        let score = summary.primaryValue?.clean
+
         MetricHeroPanel(
             eyebrow: "Recovery lens",
-            headline: heroHeadline,
-            value: detail.summary.primaryValue?.clean,
+            headline: summary.readinessBand?.displayTitle ?? summary.title ?? "Readiness",
+            value: score,
             unit: "",
-            caption: detail.timeframe == "day" ? "today" : "average",
+            caption: isDay ? "today" : "average",
             accent: HealthTheme.readiness,
-            stats: heroStats,
+            stats: isDay ? dayStats : periodStats,
             ring: MetricHeroRing(
-                value: detail.summary.primaryValue?.clean,
+                value: score,
                 unit: "",
-                caption: detail.timeframe == "day" ? "score" : "avg score",
-                progress: scoreProgress,
+                caption: isDay ? "score" : "avg score",
+                progress: scoreProgress(summary.primaryValue),
                 tint: HealthTheme.readiness,
-                accessibilityLabel: "Readiness score \(detail.summary.primaryValue?.clean ?? "no score")"
+                accessibilityLabel: "Readiness score \(score ?? "no score")"
             ),
-            accessibilityLabel: "Readiness \(detail.summary.primaryValue?.clean ?? "no score")"
+            accessibilityLabel: "Readiness \(score ?? "no score")"
         )
     }
 
-    private var heroHeadline: String {
-        detail.summary.readinessBand?.displayTitle ?? detail.summary.title ?? "Readiness"
-    }
-
-    private var scoreProgress: Double {
-        min(max((detail.summary.primaryValue ?? 0) / 100, 0), 1)
-    }
-
-    private var heroStats: [MetricHeroStat] {
-        if detail.timeframe == "day" {
-            return [
-                MetricHeroStat(title: "Sleep debt", value: sleepDebtText(detail.context.sleepDebtValue) ?? "--", tint: .indigo),
-                MetricHeroStat(title: "HRV", value: baselineText(detail.context.hrvBaselineRelation) ?? "--", tint: .teal),
-                MetricHeroStat(title: "RHR", value: baselineText(detail.context.rhrBaselineRelation) ?? "--", tint: .teal)
-            ]
-        }
+    private var dayStats: [MetricHeroStat] {
+        let context = detail.context
         return [
-            MetricHeroStat(title: "Trend", value: detail.summary.trend?.displayTitle ?? "--", tint: trendColor(detail.summary.trend)),
-            MetricHeroStat(title: "High days", value: detail.summary.highDays.map(String.init) ?? "--", tint: .green),
-            MetricHeroStat(title: "Low days", value: detail.summary.lowDays.map(String.init) ?? "--", tint: .red)
+            MetricHeroStat(
+                title: "Sleep debt",
+                value: sleepDebtText(context.sleepDebtValue) ?? "--"
+            ),
+            MetricHeroStat(
+                title: "HRV",
+                value: scoreBaselineText(context.hrvBaselineRelation) ?? "--"
+            ),
+            MetricHeroStat(
+                title: "RHR",
+                value: scoreBaselineText(context.rhrBaselineRelation) ?? "--"
+            )
         ]
     }
-}
 
-private struct ReadinessExplanationPanel: View {
-    var body: some View {
-        Text("Readiness is a 0-100 snapshot of how prepared your body looks for training today. Higher scores suggest you may tolerate more stress, while lower scores suggest giving recovery more priority.")
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(.secondary)
-            .lineSpacing(3)
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .panelSurface(cornerRadius: 16)
+    private var periodStats: [MetricHeroStat] {
+        let summary = detail.summary
+        return [
+            MetricHeroStat(title: "Trend", value: summary.trend?.displayTitle ?? "--"),
+            MetricHeroStat(title: "High days", value: summary.highDays.map(String.init) ?? "--"),
+            MetricHeroStat(title: "Low days", value: summary.lowDays.map(String.init) ?? "--")
+        ]
     }
 }
 
@@ -99,24 +97,18 @@ private struct ReadinessChartPanel: View {
     let timeframe: ScoreTimeframe
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(chartTitle)
-                .font(.headline)
-
+        DetailSection(title: chartTitle, systemImage: nil) {
             if detail.chart.kind == "component_scores" {
-                ComponentScoreChart(items: detail.components.items)
+                ScoreComponentRows(items: detail.components.items, style: readinessComponentStyle)
                     .frame(minHeight: 214)
             } else if detail.chart.kind == "monthly_average_scores" {
-                MonthlyReadinessBars(points: detail.chart.points)
+                ScoreBarChart(bars: detail.chart.points.map(monthlyBar), style: monthlyStyle)
                     .frame(height: 210)
             } else {
                 ReadinessLineChart(points: detail.chart.points, timeframe: timeframe)
                     .frame(height: timeframe == .month ? 250 : 220)
             }
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 20)
     }
 
     private var chartTitle: String {
@@ -126,46 +118,35 @@ private struct ReadinessChartPanel: View {
         default: return timeframe == .month ? "Daily readiness" : "Weekly pattern"
         }
     }
-}
 
-private struct ComponentScoreChart: View {
-    let items: [ReadinessComponentItem]
+    private let monthlyStyle = ScoreBarStyle(
+        outlinesSelection: true,
+        fullBarHeight: { $0 * 0.68 },
+        emptyText: "Tap a month to inspect its average."
+    )
 
-    var body: some View {
-        VStack(spacing: 12) {
-            ForEach(items) { item in
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack {
-                        Label(item.label, systemImage: iconName(for: item.key))
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(componentColor(item.key))
-                        Spacer()
-                        Text(item.score.clean)
-                            .font(.subheadline.weight(.bold))
-                    }
+    private func monthlyBar(for point: ReadinessChartPoint) -> ScoreBar {
+        let label = point.label(for: .year)
+        let score = point.averageScore
+        return ScoreBar(
+            id: point.id,
+            axisLabel: label,
+            value: score,
+            fraction: (score ?? 0) / 100,
+            color: monthlyColor(for: score),
+            opacity: score == nil ? 0.22 : 1,
+            readout: score.map {
+                ScoreReadoutText(value: "\($0.clean) avg", detail: point.readoutLabel(for: .year))
+            },
+            accessibilityLabel: "\(label), average readiness \(score?.clean ?? "no data")"
+        )
+    }
 
-                    GeometryReader { proxy in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(HealthTheme.track)
-                            Capsule()
-                                .fill(componentColor(item.key).gradient)
-                                .frame(width: proxy.size.width * CGFloat(min(max(item.score / 100, 0), 1)))
-                        }
-                    }
-                    .frame(height: 9)
-
-                    if let message = item.message {
-                        Text(message)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-        }
+    private func monthlyColor(for score: Double?) -> Color {
+        guard let score else { return .secondary }
+        if score >= 80 { return .green }
+        if score >= 60 { return .blue }
+        return .red
     }
 }
 
@@ -174,333 +155,198 @@ private struct ReadinessLineChart: View {
     let timeframe: ScoreTimeframe
     @State private var selectedID: String?
 
-    private var plottablePoints: [ReadinessChartPoint] {
-        points.filter { $0.score != nil }
-    }
+    private let bounds = 0.0...100.0
 
     private var selectedPoint: ReadinessChartPoint? {
-        if let selectedID, let point = plottablePoints.first(where: { $0.id == selectedID }) {
-            return point
-        }
-        return plottablePoints.last
+        points.first { $0.id == selectedID } ?? points.last
+    }
+
+    init(points: [ReadinessChartPoint], timeframe: ScoreTimeframe) {
+        self.points = points.filter { $0.score != nil }
+        self.timeframe = timeframe
     }
 
     var body: some View {
+        let selectedPoint = self.selectedPoint
+
         VStack(alignment: .leading, spacing: 14) {
-            selectedReadout
+            ScoreReadout(
+                text: selectedPoint.flatMap { point in
+                    point.score.map {
+                        ScoreReadoutText(
+                            value: $0.clean,
+                            detail: point.readoutLabel(for: timeframe)
+                        )
+                    }
+                },
+                detailScale: 0.75,
+                emptyText: "No readiness scores in this range yet."
+            )
 
             GeometryReader { proxy in
-                let plotPoints = plottablePoints
-                let axisPoints = labelPoints(plotPoints)
-                let selectedPoint = self.selectedPoint
-                let topPadding: CGFloat = 18
-                let bottomPadding: CGFloat = 36
-                let plotHeight = max(1, proxy.size.height - topPadding - bottomPadding)
-                let plotWidth = max(1, proxy.size.width - 40)
+                let plot = CGRect(
+                    x: 0,
+                    y: 18,
+                    width: max(1, proxy.size.width - 40),
+                    height: max(1, proxy.size.height - 54)
+                )
 
                 ZStack(alignment: .topLeading) {
-                    thresholdLine(value: 80, title: "High", proxy: proxy, topPadding: topPadding, plotHeight: plotHeight)
-                    thresholdLine(value: 60, title: "Low", proxy: proxy, topPadding: topPadding, plotHeight: plotHeight)
+                    thresholdLine(value: 80, title: "High", width: proxy.size.width, plot: plot)
+                    thresholdLine(value: 60, title: "Low", width: proxy.size.width, plot: plot)
 
-                    Path { path in
-                        for (index, point) in plotPoints.enumerated() {
-                            let location = location(
-                                for: point,
+                    MetricLineShape(
+                        values: points.map(plottedScore),
+                        bounds: bounds,
+                        connectsGaps: true
+                    )
+                    .path(in: plot)
+                    .stroke(
+                        Color.blue.gradient,
+                        style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round)
+                    )
+
+                    if let index = points.firstIndex(where: { $0.id == selectedPoint?.id }) {
+                        ChartInspectionLine(
+                            x: SharedChartGeometry.xPosition(
                                 index: index,
-                                count: plotPoints.count,
-                                width: plotWidth,
-                                height: plotHeight,
-                                topPadding: topPadding
-                            )
-                            if index == 0 {
-                                path.move(to: location)
-                            } else {
-                                path.addLine(to: location)
-                            }
-                        }
-                    }
-                    .stroke(Color.blue.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-
-                    if let selectedPoint,
-                       let selectedIndex = plotPoints.firstIndex(where: { $0.id == selectedPoint.id }) {
-                        let selectedX = xPosition(for: selectedIndex, count: plotPoints.count, width: plotWidth)
-                        selectionLine(x: selectedX, topPadding: topPadding, plotHeight: plotHeight)
-                    }
-
-                    ForEach(Array(plotPoints.enumerated()), id: \.element.id) { index, point in
-                        let location = location(
-                            for: point,
-                            index: index,
-                            count: plotPoints.count,
-                            width: plotWidth,
-                            height: plotHeight,
-                            topPadding: topPadding
+                                count: points.count,
+                                in: plot
+                            ),
+                            top: plot.minY,
+                            height: plot.height
                         )
-                        let isSelected = point.id == selectedPoint?.id
-                        ChartMark(key: ChartMarkKey(
-                            id: point.id,
-                            isSelected: isSelected,
-                            value: point.score,
-                            band: point.readinessBand,
-                            markCount: plotPoints.count,
-                            geometry: CGRect(origin: location, size: proxy.size)
-                        )) {
-                            Button {
-                                selectedID = point.id
-                            } label: {
-                                Circle()
-                                    .fill(isSelected ? readinessColor(point.readinessBand ?? "") : HealthTheme.card)
-                                    .overlay {
-                                        Circle()
-                                            .stroke(readinessColor(point.readinessBand ?? ""), lineWidth: nodeStrokeWidth(isSelected: isSelected))
-                                    }
-                                    .frame(width: nodeSize(isSelected: isSelected), height: nodeSize(isSelected: isSelected))
-                            }
-                            .buttonStyle(.plain)
-                            .position(location)
-                            .accessibilityLabel("\(point.label(for: timeframe)), readiness \(point.score?.clean ?? "--")")
-                        }
                     }
 
-                    ForEach(Array(axisPoints.enumerated()), id: \.element.id) { index, point in
-                        Text(point.label(for: timeframe))
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
-                            .position(
-                                x: xPosition(for: index, count: axisPoints.count, width: plotWidth),
-                                y: topPadding + plotHeight + 20
-                            )
+                    ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
+                        mark(
+                            for: point,
+                            isSelected: point.id == selectedPoint?.id,
+                            location: SharedChartGeometry.location(
+                                index: index,
+                                count: points.count,
+                                value: plottedScore(of: point),
+                                bounds: bounds,
+                                in: plot
+                            ),
+                            chartSize: proxy.size
+                        )
                     }
+
+                    axisLabels(in: plot)
                 }
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            selectPoint(atX: value.location.x, width: plotWidth, points: plotPoints)
+                            selectPoint(atX: value.location.x, width: plot.width)
                         }
                 )
             }
         }
     }
 
-    @ViewBuilder
-    private var selectedReadout: some View {
-        if let selectedPoint, let score = selectedPoint.score {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(score.clean)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.primary)
-                Text(selectedPoint.readoutLabel(for: timeframe))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+    private func mark(
+        for point: ReadinessChartPoint,
+        isSelected: Bool,
+        location: CGPoint,
+        chartSize: CGSize
+    ) -> some View {
+        ChartMark(key: ChartMarkKey(
+            id: point.id,
+            isSelected: isSelected,
+            value: point.score,
+            band: point.readinessBand,
+            markCount: points.count,
+            geometry: CGRect(origin: location, size: chartSize)
+        )) {
+            let color = bandColor(point.readinessBand)
+            let isMonth = timeframe == .month
+            let diameter: CGFloat = isMonth ? (isSelected ? 9 : 6) : (isSelected ? 12 : 8)
+            let strokeWidth: CGFloat = isMonth ? (isSelected ? 2 : 1.25) : (isSelected ? 2.5 : 1.75)
+
+            Button {
+                selectedID = point.id
+            } label: {
+                Circle()
+                    .fill(isSelected ? color : HealthTheme.card)
+                    .overlay {
+                        Circle()
+                            .stroke(color, lineWidth: strokeWidth)
+                    }
+                    .frame(width: diameter, height: diameter)
             }
-        } else {
-            Text("No readiness scores in this range yet.")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+            .buttonStyle(.plain)
+            .position(location)
+            .accessibilityLabel(
+                "\(point.label(for: timeframe)), readiness \(point.score?.clean ?? "--")"
+            )
         }
     }
 
-    private func thresholdLine(value: Double, title: String, proxy: GeometryProxy, topPadding: CGFloat, plotHeight: CGFloat) -> some View {
-        let y = yPosition(for: value, height: plotHeight, topPadding: topPadding)
+    private func axisLabels(in plot: CGRect) -> some View {
+        let labelled = labelledPoints
+        return ForEach(Array(labelled.enumerated()), id: \.element.id) { index, point in
+            Text(point.label(for: timeframe))
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .position(
+                    x: SharedChartGeometry.xPosition(index: index, count: labelled.count, in: plot),
+                    y: plot.maxY + 20
+                )
+        }
+    }
+
+    private func thresholdLine(
+        value: Double,
+        title: String,
+        width: CGFloat,
+        plot: CGRect
+    ) -> some View {
+        let y = SharedChartGeometry.yPosition(value: value, bounds: bounds, in: plot)
         return ZStack(alignment: .topLeading) {
-            Path { path in
-                path.move(to: CGPoint(x: 0, y: y))
-                path.addLine(to: CGPoint(x: proxy.size.width - 40, y: y))
-            }
-            .stroke(.secondary.opacity(0.28), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            DashedChartLine(
+                start: CGPoint(x: 0, y: y),
+                end: CGPoint(x: width - 40, y: y),
+                style: .secondary.opacity(0.28),
+                dash: [4, 4]
+            )
 
             Text(title)
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(.secondary)
                 .frame(width: 34, alignment: .trailing)
-                .position(x: proxy.size.width - 17, y: y)
+                .position(x: width - 17, y: y)
         }
     }
 
-    private func labelPoints(_ points: [ReadinessChartPoint]) -> [ReadinessChartPoint] {
+    private var labelledPoints: [ReadinessChartPoint] {
         guard timeframe == .month, points.count > 10 else { return points }
         return points.enumerated().compactMap { index, point in
             index % 5 == 0 || index == points.count - 1 ? point : nil
         }
     }
 
-    private func nodeSize(isSelected: Bool) -> CGFloat {
-        if timeframe == .month {
-            return isSelected ? 9 : 6
-        }
-        return isSelected ? 12 : 8
+    private func plottedScore(of point: ReadinessChartPoint) -> Double {
+        min(max(point.score ?? 0, bounds.lowerBound), bounds.upperBound)
     }
 
-    private func nodeStrokeWidth(isSelected: Bool) -> CGFloat {
-        if timeframe == .month {
-            return isSelected ? 2 : 1.25
-        }
-        return isSelected ? 2.5 : 1.75
-    }
-
-    private func location(
-        for point: ReadinessChartPoint,
-        index: Int,
-        count: Int,
-        width: CGFloat,
-        height: CGFloat,
-        topPadding: CGFloat
-    ) -> CGPoint {
-        CGPoint(
-            x: xPosition(for: index, count: count, width: width),
-            y: yPosition(for: point.score ?? 0, height: height, topPadding: topPadding)
-        )
-    }
-
-    private func xPosition(for index: Int, count: Int, width: CGFloat) -> CGFloat {
-        SharedChartGeometry.xPosition(index: index, count: count, width: width)
-    }
-
-    private func yPosition(for value: Double, height: CGFloat, topPadding: CGFloat) -> CGFloat {
-        topPadding + height - (height * CGFloat(min(max(value / 100, 0), 1)))
-    }
-
-    private func selectPoint(atX x: CGFloat, width: CGFloat, points: [ReadinessChartPoint]) {
-        guard !points.isEmpty else { return }
-        let clampedX = min(max(x, 0), max(width, 1))
-        let progress = clampedX / max(width, 1)
-        let index = Int((progress * CGFloat(points.count - 1)).rounded())
-        selectedID = points[min(max(index, 0), points.count - 1)].id
-    }
-}
-
-private struct MonthlyReadinessBars: View {
-    let points: [ReadinessChartPoint]
-    @State private var selectedID: String?
-
-    private var selectedPoint: ReadinessChartPoint? {
-        if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
-            return point
-        }
-        return points.last { $0.averageScore != nil }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            selectedReadout
-
-            GeometryReader { proxy in
-                let selectedPoint = self.selectedPoint
-                let chartHeight = max(1, proxy.size.height - 24)
-                ZStack(alignment: .bottomLeading) {
-                    if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
-                        selectionLine(x: barCenterX(for: selectedIndex, width: proxy.size.width), topPadding: 0, plotHeight: chartHeight)
-                    }
-
-                    HStack(alignment: .bottom, spacing: 6) {
-                        ForEach(points) { point in
-                            let barHeight = max(4, proxy.size.height * 0.68 * CGFloat((point.averageScore ?? 0) / 100))
-                            ChartMark(key: ChartMarkKey(
-                                id: point.id,
-                                isSelected: point.id == selectedPoint?.id,
-                                value: point.averageScore,
-                                band: nil,
-                                markCount: points.count,
-                                geometry: CGRect(x: 0, y: 0, width: proxy.size.width, height: barHeight)
-                            )) {
-                                VStack(spacing: 7) {
-                                    Button {
-                                        selectedID = point.id
-                                    } label: {
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(readinessColor(for: point.averageScore).gradient)
-                                            .opacity(point.averageScore == nil ? 0.22 : 1)
-                                            .overlay {
-                                                if point.id == selectedPoint?.id {
-                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                        .stroke(.primary.opacity(0.35), lineWidth: 2)
-                                                }
-                                            }
-                                            .frame(height: barHeight)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("\(point.label(for: .year)), average readiness \(point.averageScore?.clean ?? "no data")")
-
-                                    Text(point.label(for: .year))
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(point.id == selectedPoint?.id ? .primary : .secondary)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.6)
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                            }
-                        }
-                    }
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                selectPoint(atX: value.location.x, width: proxy.size.width)
-                            }
-                    )
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var selectedReadout: some View {
-        if let selectedPoint, let score = selectedPoint.averageScore {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(score.clean) avg")
-                    .font(.title3.weight(.bold))
-                Text(selectedPoint.readoutLabel(for: .year))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-        } else {
-            Text("Tap a month to inspect its average.")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+    private func bandColor(_ band: String?) -> Color {
+        switch band {
+        case "high": return .green
+        case "medium": return .blue
+        case "low": return .red
+        default: return .secondary
         }
     }
 
     private func selectPoint(atX x: CGFloat, width: CGFloat) {
-        guard let index = SharedChartGeometry.nearestBucketIndex(to: x, width: width, count: points.count) else {
+        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
             return
         }
         selectedID = points[index].id
-    }
-
-    private func barCenterX(for index: Int, width: CGFloat) -> CGFloat {
-        guard !points.isEmpty else { return width / 2 }
-        return (CGFloat(index) + 0.5) / CGFloat(points.count) * width
-    }
-}
-
-private func selectionLine(x: CGFloat, topPadding: CGFloat, plotHeight: CGFloat) -> some View {
-    Path { path in
-        path.move(to: CGPoint(x: x, y: topPadding))
-        path.addLine(to: CGPoint(x: x, y: topPadding + plotHeight))
-    }
-    .stroke(.primary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-}
-
-private struct ReadinessDriverPanel: View {
-    let components: ReadinessComponents
-
-    private var displayedItems: [ReadinessComponentItem] { components.averageItems }
-
-    var body: some View {
-        ReadinessSection(title: "Average drivers", systemImage: "slider.horizontal.3") {
-            if displayedItems.isEmpty {
-                Text("Readiness drivers will appear when recovery data is available.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            } else {
-                ComponentScoreChart(items: displayedItems)
-            }
-        }
     }
 }
 
@@ -509,163 +355,56 @@ private struct ReadinessContextPanel: View {
     let timeframe: ScoreTimeframe
 
     var body: some View {
-        ReadinessSection(title: "Recovery context", systemImage: "waveform.path.ecg") {
-            VStack(spacing: 10) {
-                ReadinessContextRow(title: sleepDebtTitle, value: sleepDebtText(context.sleepDebtValue))
-                ReadinessContextRow(title: "HRV", value: baselineText(context.hrvBaselineRelation))
-                ReadinessContextRow(title: "Resting HR", value: baselineText(context.rhrBaselineRelation))
-                ReadinessContextRow(title: "Recent load ratio", value: context.loadRatio.map { "\($0.clean)x" })
-                if timeframe == .day {
-                    ReadinessContextRow(title: "Yesterday load", value: context.yesterdayLoad?.clean)
-                }
-                ReadinessContextRow(title: "Confidence", value: context.confidencePhase?.displayTitle)
-            }
+        ScoreSection(title: "Recovery context", systemImage: "waveform.path.ecg") {
+            MetricSummaryRows(rows: rows)
         }
     }
 
-    private var sleepDebtTitle: String {
-        switch timeframe {
-        case .day, .week:
-            return "Sleep debt (7d)"
-        case .month:
-            return "Sleep debt (month)"
-        case .year:
-            return "Sleep debt (year)"
+    private var rows: [MetricSummaryItem] {
+        let debtPeriod = timeframe == .day || timeframe == .week ? "7d" : timeframe.rawValue
+        var rows: [MetricSummaryItem] = [
+            ("Sleep debt (\(debtPeriod))", sleepDebtText(context.sleepDebtValue)),
+            ("HRV", scoreBaselineText(context.hrvBaselineRelation)),
+            ("Resting HR", scoreBaselineText(context.rhrBaselineRelation)),
+            ("Recent load ratio", context.loadRatio.map { "\($0.clean)x" })
+        ]
+        if timeframe == .day {
+            rows.append(("Yesterday load", context.yesterdayLoad?.clean))
         }
+        return rows + [("Confidence", context.confidencePhase?.displayTitle)]
     }
 }
 
-private struct ReadinessReasonsPanel: View {
-    let reasons: [ScoreReason]
-
-    var body: some View {
-        ReadinessSection(title: "Reasons", systemImage: "exclamationmark.circle.fill") {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(reasons.enumerated()), id: \.offset) { _, reason in
-                    HStack(alignment: .top, spacing: 10) {
-                        Circle()
-                            .fill(reason.direction == "negative" ? Color.orange : Color.green)
-                            .frame(width: 8, height: 8)
-                            .padding(.top, 6)
-                        Text(reasonMessage(reason))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-        }
-    }
-
-    private func reasonMessage(_ reason: ScoreReason) -> String {
-        let fallback = reason.code?.displayTitle ?? "Readiness changed."
-        return (reason.message ?? fallback).normalizedReasonText
-    }
-}
-
-private struct ReadinessSection<Content: View>: View {
-    let title: String
-    let systemImage: String
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        DetailSection(title: title, systemImage: systemImage, spacing: 12, cornerRadius: 18) {
-            content
-        }
-    }
-}
-
-private typealias ReadinessContextRow = MetricSummaryRow
+extension ReadinessChartPoint: ScoreChartPoint {}
 
 private extension ReadinessChartPoint {
     func label(for timeframe: ScoreTimeframe) -> String {
-        if timeframe == .year, let monthStartDate {
-            return ScoreDateFormatters.monthLabel(from: monthStartDate)
-        }
-        if let date {
-            return timeframe == .month
-                ? ScoreDateFormatters.shortDateLabel(from: date)
-                : ScoreDateFormatters.weekdayLabel(from: date)
-        }
-        return label ?? "--"
+        dateLabel(for: timeframe) ?? label ?? "--"
     }
 
     func readoutLabel(for timeframe: ScoreTimeframe) -> String {
-        if timeframe == .year, let monthStartDate {
-            return ScoreDateFormatters.monthReadoutLabel(from: monthStartDate)
-        }
-        if let date {
-            return ScoreDateFormatters.weeklySelectedDateLabel(from: date)
-        }
-        return label(for: timeframe)
+        dateReadoutLabel(for: timeframe) ?? label(for: timeframe)
     }
 }
 
-private func readinessColor(_ band: String) -> Color {
-    switch band {
-    case "high": return .green
-    case "medium": return .blue
-    case "low": return .red
-    default: return .secondary
-    }
-}
-
-private func readinessColor(for score: Double?) -> Color {
-    guard let score else { return .secondary }
-    if score >= 80 { return .green }
-    if score >= 60 { return .blue }
-    return .red
-}
-
-private func trendColor(_ trend: String?) -> Color {
-    switch trend {
-    case "improving": return .green
-    case "declining": return .orange
-    case "steady": return .blue
-    default: return .secondary
-    }
-}
-
-private func componentColor(_ key: String) -> Color {
+private func readinessComponentStyle(for key: String) -> ScoreComponentStyle {
     switch key {
-    case "sleep_adequacy_debt": return .indigo
-    case "autonomic_recovery": return .teal
-    case "recent_load_fit": return .orange
-    case "illness_anomaly_context": return .red
-    case "confidence": return .blue
-    default: return .secondary
+    case "sleep_adequacy_debt": return (.indigo, "bed.double.fill")
+    case "autonomic_recovery": return (.teal, "heart.fill")
+    case "recent_load_fit": return (.orange, "figure.run")
+    case "illness_anomaly_context": return (.red, "cross.case.fill")
+    case "confidence": return (.blue, "checkmark.seal.fill")
+    default: return (.secondary, "circle.fill")
     }
 }
 
-private func iconName(for key: String) -> String {
-    switch key {
-    case "sleep_adequacy_debt": return "bed.double.fill"
-    case "autonomic_recovery": return "heart.fill"
-    case "recent_load_fit": return "figure.run"
-    case "illness_anomaly_context": return "cross.case.fill"
-    case "confidence": return "checkmark.seal.fill"
-    default: return "circle.fill"
-    }
+private func readinessReasonText(_ reason: ScoreReason) -> String {
+    let text = reason.message ?? reason.code?.displayTitle ?? "Readiness changed."
+    return text.replacingOccurrences(of: "_", with: " ")
 }
 
 private func sleepDebtText(_ minutes: Double?) -> String? {
-    guard let minutes else { return nil }
-    return "\(round(minutes / 60 * 10) / 10)h"
-}
-
-private func baselineText(_ relation: String?) -> String? {
-    switch relation {
-    case "above_baseline": return "Above baseline"
-    case "below_baseline": return "Below baseline"
-    case "at_baseline": return "At baseline"
-    default: return nil
-    }
-}
-
-private extension String {
-    var normalizedReasonText: String {
-        replacingOccurrences(of: "_", with: " ")
-    }
+    minutes.map { "\(round($0 / 60 * 10) / 10)h" }
 }
 
 #Preview {

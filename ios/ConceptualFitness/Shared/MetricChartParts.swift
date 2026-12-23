@@ -67,6 +67,37 @@ struct ChartSelectionRule: View {
     }
 }
 
+struct DashedChartLine<Style: ShapeStyle>: View {
+    let start: CGPoint
+    let end: CGPoint
+    let style: Style
+    var lineWidth: CGFloat = 1
+    let dash: [CGFloat]
+
+    var body: some View {
+        Path { path in
+            path.move(to: start)
+            path.addLine(to: end)
+        }
+        .stroke(style, style: StrokeStyle(lineWidth: lineWidth, dash: dash))
+    }
+}
+
+struct ChartInspectionLine: View {
+    let x: CGFloat
+    let top: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        DashedChartLine(
+            start: CGPoint(x: x, y: top),
+            end: CGPoint(x: x, y: top + height),
+            style: .primary.opacity(0.22),
+            dash: [3, 3]
+        )
+    }
+}
+
 struct MetricLineShape: Shape {
     let values: [Double?]
     let bounds: ClosedRange<Double>

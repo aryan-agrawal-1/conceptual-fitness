@@ -140,15 +140,25 @@ private struct HeartRateChartPanel: View {
             }
 
             if let intradayPlot = chartData.intradayPlot {
-                HeartRateIntradayChart(plot: intradayPlot)
-                    .frame(height: 236)
+                HeartRatePlotInspector(
+                    plot: intradayPlot,
+                    lineWidth: 2,
+                    topPadding: 12,
+                    bandOpacity: 0.08,
+                    restingPoint: intradayPlot.points.last
+                ) { point in
+                    Text("\(point.value.clean) bpm")
+                        .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
+                }
+                .frame(height: 236)
             } else if dailyPoints.contains(where: \.hasData) {
                 HeartRateRangeChart(
                     points: dailyPoints,
                     timeframe: timeframe,
                     selectedID: $selectedDailyID
                 )
-                    .frame(height: 236)
+                .frame(height: 236)
                 if timeframe == .day {
                     Text("Minute-level heart rate is retained for \(intraday.retentionDays ?? 14) days. Older days use durable daily averages and ranges.")
                         .font(.caption.weight(.semibold))
@@ -161,9 +171,7 @@ private struct HeartRateChartPanel: View {
                     .frame(maxWidth: .infinity, minHeight: 160, alignment: .center)
             }
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 20)
+        .paddedPanel()
     }
 
     private var chartTitle: String {
@@ -171,80 +179,6 @@ private struct HeartRateChartPanel: View {
         case .day: return intraday.available ? "Intraday Heart Rate" : "Daily Heart Rate"
         case .week, .month: return "Average Heart Rate"
         case .year: return "Monthly Average Heart Rate"
-        }
-    }
-}
-
-private struct HeartRateIntradayChart: View {
-    let plot: HeartRatePlot
-    @State private var selectedProgress: Double?
-
-    var body: some View {
-        let selectedPoint = selectedProgress.map(plot.nearestPoint) ?? plot.points.last
-        VStack(alignment: .leading, spacing: 12) {
-            readout(for: selectedPoint)
-
-            GeometryReader { proxy in
-                let frame = HeartRatePlotFrame(size: proxy.size, topPadding: 12)
-
-                ZStack(alignment: .topLeading) {
-                    HeartRateIntradayBands(plot: plot, frame: frame)
-                    HeartRatePlotLine(plot: plot, frame: frame, lineWidth: 2)
-                    if let selectedPoint {
-                        HeartRatePlotMarker(point: selectedPoint, plot: plot, frame: frame)
-                    }
-                    HeartRatePlotAxis(plot: plot, frame: frame)
-                }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            selectedProgress = min(1, max(0, value.location.x / frame.plotWidth))
-                        }
-                )
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func readout(for selectedPoint: HeartRatePlotPoint?) -> some View {
-        if let selectedPoint {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(selectedPoint.value.clean) bpm")
-                    .font(.subheadline.weight(.bold))
-                    .monospacedDigit()
-                Text(selectedPoint.timeLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-        } else {
-            Text("Drag across the chart to inspect heart rate.")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-        }
-    }
-}
-
-private struct HeartRateIntradayBands: View {
-    let plot: HeartRatePlot
-    let frame: HeartRatePlotFrame
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(plot.bands) { band in
-                let top = frame.y(for: band.upperBound, in: plot.bounds)
-                let bottom = frame.y(for: band.lowerBound, in: plot.bounds)
-                let height = max(1, bottom - top)
-                Rectangle()
-                    .fill(heartRateZoneColor(band.zone).opacity(0.08))
-                    .frame(width: frame.plotWidth, height: height)
-                    .position(x: frame.plotWidth / 2, y: top + height / 2)
-
-                Text(heartRateZoneShortLabel(band.zone))
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(heartRateZoneColor(band.zone))
-                    .position(x: frame.plotWidth + frame.labelGutter / 2, y: top + height / 2)
-            }
         }
     }
 }
@@ -408,14 +342,6 @@ private struct HeartRateRangeGrid: View {
 private struct HeartRateZonesPanel: View {
     let zones: HeartRateZonesSummary
 
-    private var activeZones: [WorkoutHeartRateZone] {
-        zones.items.filter { $0.seconds > 0 }
-    }
-
-    private var totalSeconds: Int {
-        zones.items.reduce(0) { $0 + $1.seconds }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline) {
@@ -427,25 +353,15 @@ private struct HeartRateZonesPanel: View {
                     .foregroundStyle(.secondary)
             }
 
-            if activeZones.isEmpty {
-                Text("Zone time will appear when workouts in this range include provider or inferred zone data.")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 90, alignment: .center)
-            } else {
-                HeartRateZoneStackedBar(zones: activeZones, totalSeconds: totalSeconds)
-                    .frame(height: 16)
-
-                VStack(spacing: 10) {
-                    ForEach(zones.items) { zone in
-                        HeartRateZoneRow(zone: zone, totalSeconds: totalSeconds)
-                    }
-                }
-            }
+            HeartRateZoneBreakdown(
+                zones: zones.items,
+                emptyMessage: "Zone time will appear when workouts in this range include provider or inferred zone data.",
+                title: \.hrZoneDisplayTitle,
+                threshold: \.hrThresholdText,
+                duration: { durationText(minutes: $0 / 60) }
+            )
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 20)
+        .paddedPanel()
     }
 
     private var zoneSourceText: String {
@@ -571,68 +487,6 @@ private struct HeartRateDriverStat: View {
                 .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct HeartRateZoneStackedBar: View {
-    let zones: [WorkoutHeartRateZone]
-    let totalSeconds: Int
-
-    var body: some View {
-        GeometryReader { proxy in
-            HStack(spacing: 3) {
-                ForEach(zones) { zone in
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(heartRateZoneColor(zone.zone).gradient)
-                        .frame(width: max(
-                            4,
-                            proxy.size.width * CGFloat(zone.seconds) / CGFloat(max(1, totalSeconds))
-                        ))
-                }
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-    }
-}
-
-private struct HeartRateZoneRow: View {
-    let zone: WorkoutHeartRateZone
-    let totalSeconds: Int
-
-    private var ratio: Double {
-        Double(zone.seconds) / Double(max(1, totalSeconds))
-    }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Circle()
-                .fill(heartRateZoneColor(zone.zone))
-                .frame(width: 10, height: 10)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(zone.hrZoneDisplayTitle)
-                    .font(.subheadline.weight(.bold))
-                if let thresholdText = zone.hrThresholdText {
-                    Text(thresholdText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                }
-            }
-
-            Spacer()
-
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(durationText(minutes: zone.seconds / 60))
-                    .font(.subheadline.weight(.bold))
-                    .monospacedDigit()
-                Text("\(Int((ratio * 100).rounded()))%")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-        }
     }
 }
 

@@ -16,9 +16,7 @@ struct DetailErrorPanel: View {
                 .buttonStyle(.borderedProminent)
                 .padding(.top, 4)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 18)
+        .paddedPanel(cornerRadius: 18)
     }
 }
 
@@ -40,9 +38,7 @@ struct DetailSection<Content: View>: View {
             }
             content
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: cornerRadius)
+        .paddedPanel(cornerRadius: cornerRadius)
     }
 }
 

@@ -11,22 +11,18 @@ struct StrainDetailView: View {
             timeframes: StrainTimeframe.allCases,
             initialTimeframe: .week,
             backendBaseURL: client.baseURL,
-            cached: { date, timeframe in
-                client.cachedDetail(.strain, date: date, timeframe: timeframe)
-            },
-            load: { date, timeframe in
-                try await client.loadStrainDetail(date: date, timeframe: timeframe)
-            }
+            cached: { client.cachedDetail(.strain, date: $0, timeframe: $1) },
+            load: client.loadStrainDetail
         ) { detail, timeframe in
             VStack(alignment: .leading, spacing: 18) {
                 StrainSummaryPanel(detail: detail)
                 StrainChartPanel(detail: detail)
-                StrainExplanationPanel()
+                ScoreExplanationPanel(text: "Strain is your body's training load. It helps you understand whether you're building steadily, taking it easy, or pushing beyond your usual range.")
                 if detail.timeframe != "day" {
-                    StrainComponentPanel(components: detail.components)
+                    StrainComponentPanel(items: detail.components.items)
                 }
                 StrainContributorsPanel(workouts: detail.contributors, timeframe: timeframe, client: client)
-                StrainTrainingContextPanel(context: detail.trainingContext, timeframe: timeframe)
+                StrainTrainingContextPanel(context: detail.trainingContext)
             }
         }
     }
@@ -57,7 +53,7 @@ private struct StrainSummaryPanel: View {
     }
 
     private var primaryLoadText: String? {
-        primaryLoad.map(\.clean)
+        primaryLoad?.clean
     }
 
     private var primaryLoad: Double? {
@@ -83,29 +79,27 @@ private struct StrainSummaryPanel: View {
         if let paceHeadline {
             return paceHeadline
         }
-        if let pill = headerPill {
-            return pill.title
-        }
-        return detail.summary.title ?? detail.timeframe.displayTitle
+        return statusHeadline ?? detail.summary.title ?? detail.timeframe.displayTitle
     }
 
-    private var heroColor: Color {
-        headerPill?.color ?? .orange
+    private var loadBand: String? {
+        detail.summary.loadBand ?? detail.trainingContext.latestLoadBand
+    }
+
+    private var showsTargetProgress: Bool {
+        detail.timeframe == "week" && detail.summary.targetLoadPoints != nil
     }
 
     private var ringValueText: String? {
-        if detail.timeframe == "week", detail.summary.targetLoadPoints != nil {
-            return progressPercentText
-        }
-        return primaryLoadText
+        showsTargetProgress ? progressPercentText : primaryLoadText
     }
 
     private var ringUnit: String {
-        detail.timeframe == "week" && detail.summary.targetLoadPoints != nil ? "" : "load"
+        showsTargetProgress ? "" : "load"
     }
 
     private var ringCaption: String {
-        if detail.timeframe == "week", detail.summary.targetLoadPoints != nil {
+        if showsTargetProgress {
             return "target"
         }
         if detail.timeframe == "month" || detail.timeframe == "year" {
@@ -115,17 +109,11 @@ private struct StrainSummaryPanel: View {
     }
 
     private var ringProgress: Double {
-        if let ratio = detail.summary.progressRatio {
-            return min(max(ratio, 0), 2)
-        }
-        if let current = primaryLoad, let target = detail.summary.targetLoadPoints, target > 0 {
-            return min(max(current / target, 0), 2)
-        }
-        return min(max((primaryLoad ?? 0) / 100, 0), 1)
+        progressRatio.map { min(max($0, 0), 2) } ?? scoreProgress(primaryLoad)
     }
 
     private var ringTint: Color {
-        switch detail.summary.loadBand ?? detail.trainingContext.latestLoadBand {
+        switch loadBand {
         case "above", "well_above": HealthTheme.color(for: .risk)
         default: HealthTheme.strain
         }
@@ -133,7 +121,7 @@ private struct StrainSummaryPanel: View {
 
     private var paceHeadline: String? {
         guard detail.timeframe == "week" || detail.timeframe == "month" || detail.timeframe == "year",
-              let progress = progressRatioForPace,
+              let progress = progressRatio,
               let expected = expectedProgressForCurrentPeriod
         else { return nil }
         if progress >= 1 { return "Goal met" }
@@ -142,7 +130,7 @@ private struct StrainSummaryPanel: View {
         return "Behind pace"
     }
 
-    private var progressRatioForPace: Double? {
+    private var progressRatio: Double? {
         if let ratio = detail.summary.progressRatio {
             return ratio
         }
@@ -171,51 +159,38 @@ private struct StrainSummaryPanel: View {
     }
 
     private var heroStats: [MetricHeroStat] {
+        let summary = detail.summary
+        let band = MetricHeroStat(title: "Band", value: loadBand?.displayTitle ?? "--")
         switch detail.timeframe {
         case "week":
             return [
-                MetricHeroStat(title: "Target", value: detail.summary.targetLoadPoints?.clean ?? "--", tint: .green),
-                MetricHeroStat(title: "Progress", value: progressPercentText, tint: HealthTheme.strain),
-                MetricHeroStat(title: "Band", value: (detail.summary.loadBand ?? detail.trainingContext.latestLoadBand)?.displayTitle ?? "--", tint: heroColor)
+                MetricHeroStat(title: "Target", value: summary.targetLoadPoints?.clean ?? "--"),
+                MetricHeroStat(title: "Progress", value: progressPercentText),
+                band
             ]
         case "month", "year":
             return [
-                MetricHeroStat(title: "Total", value: detail.summary.loadPoints?.clean ?? "--", tint: HealthTheme.strain),
-                MetricHeroStat(title: "Weeks", value: detail.summary.weekCount.map(String.init) ?? "--", tint: .secondary),
-                MetricHeroStat(title: "Band", value: (detail.summary.loadBand ?? detail.trainingContext.latestLoadBand)?.displayTitle ?? "--", tint: heroColor)
+                MetricHeroStat(title: "Total", value: summary.loadPoints?.clean ?? "--"),
+                MetricHeroStat(title: "Weeks", value: summary.weekCount.map(String.init) ?? "--"),
+                band
             ]
         default:
             return [
-                MetricHeroStat(title: "Quality", value: detail.summary.dataQuality?.displayTitle ?? "--", tint: heroColor),
-                MetricHeroStat(title: "Acute", value: detail.summary.acuteLoadPoints?.clean ?? "--", tint: HealthTheme.strain),
-                MetricHeroStat(title: "Chronic", value: detail.summary.chronicLoadPoints?.clean ?? "--", tint: .secondary)
+                MetricHeroStat(title: "Quality", value: summary.dataQuality?.displayTitle ?? "--"),
+                MetricHeroStat(title: "Acute", value: summary.acuteLoadPoints?.clean ?? "--"),
+                MetricHeroStat(title: "Chronic", value: summary.chronicLoadPoints?.clean ?? "--")
             ]
         }
     }
 
     private var progressPercentText: String {
-        let ratio = detail.summary.progressRatio ?? {
-            guard let current = primaryLoad, let target = detail.summary.targetLoadPoints, target > 0 else {
-                return nil
-            }
-            return current / target
-        }()
-        guard let ratio else { return "--" }
-        return "\(Int((ratio * 100).rounded()))%"
+        progressRatio.map { "\(Int(($0 * 100).rounded()))%" } ?? "--"
     }
 
-    private var headerPill: (title: String, color: Color)? {
-        if detail.timeframe == "day" {
-            if let quality = detail.summary.dataQuality {
-                return ("\(quality.displayTitle) quality", quality == "strong" ? .green : .orange)
-            }
-            if let status = detail.summary.status {
-                return (status.displayTitle, .secondary)
-            }
-            return nil
-        }
-        guard let band = detail.summary.loadBand ?? detail.trainingContext.latestLoadBand else { return nil }
-        return (band.displayTitle, bandColor(band))
+    private var statusHeadline: String? {
+        guard detail.timeframe == "day" else { return loadBand?.displayTitle }
+        return detail.summary.dataQuality.map { "\($0.displayTitle) quality" }
+            ?? detail.summary.status?.displayTitle
     }
 }
 
@@ -223,10 +198,7 @@ private struct StrainChartPanel: View {
     let detail: StrainDetail
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(chartTitle)
-                .font(.headline)
-
+        DetailSection(title: chartTitle, systemImage: nil) {
             if detail.chart.kind == "component_bar" {
                 ComponentStackBar(items: detail.components.items)
             } else if detail.chart.kind == "daily_bars" {
@@ -236,13 +208,57 @@ private struct StrainChartPanel: View {
                 )
                 .frame(height: 270)
             } else {
-                LoadBarChart(points: detail.chart.points, timeframe: detail.timeframe)
+                ScoreBarChart(bars: loadBars, style: loadBarStyle)
                     .frame(height: 190)
             }
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 20)
+    }
+
+    private var loadBarStyle: ScoreBarStyle {
+        ScoreBarStyle(
+            spacing: detail.timeframe == "year" && detail.chart.points.count > 8 ? 5 : 9,
+            axisLabelScale: 0.55,
+            selectsFromAxisLabels: true,
+            outlinesSelection: true,
+            fullBarHeight: { $0 * 0.68 },
+            readoutValueScale: 0.78,
+            readoutDetailScale: 0.75,
+            emptyText: "Tap a bar to see its load."
+        )
+    }
+
+    private var loadBars: [ScoreBar] {
+        let points = detail.chart.points
+        let timeframe = detail.timeframe
+        let highestLoad = max(points.map(\.chartValue).max() ?? 1, 1)
+        return points.map { point in
+            let label = point.label(for: timeframe)
+            let load = point.readoutValue(for: timeframe)
+            let loadText = "\(load.clean) load"
+            return ScoreBar(
+                id: point.id,
+                axisLabel: label,
+                value: load,
+                fraction: point.chartValue / highestLoad,
+                band: point.loadBand,
+                color: point.loadBand.map(bandColor) ?? .orange,
+                readout: ScoreReadoutText(
+                    value: loadText,
+                    detail: point.readoutLabel(for: timeframe)
+                ),
+                accessibilityLabel: "\(label), \(loadText)"
+            )
+        }
+    }
+
+    private func bandColor(_ band: String) -> Color {
+        switch band {
+        case "below": return .blue
+        case "steady": return .green
+        case "above": return .orange
+        case "well_above": return .red
+        default: return .secondary
+        }
     }
 
     private var chartTitle: String {
@@ -258,13 +274,17 @@ private struct StrainChartPanel: View {
 private struct WeeklyStrainLineChart: View {
     let targetLoadPoints: Double?
     private let cumulativePoints: [WeeklyLinePoint]
+    private let cumulativeLoads: [Double]
     private let guides: [Double]
+    private let bounds: ClosedRange<Double>
     @State private var selectedID: String?
 
     init(points: [StrainChartPoint], targetLoadPoints: Double?) {
         self.targetLoadPoints = targetLoadPoints
         cumulativePoints = Self.cumulativePoints(from: points)
-        guides = Self.guideValues(for: cumulativePoints, targetLoadPoints: targetLoadPoints)
+        cumulativeLoads = cumulativePoints.map(\.cumulativeLoad)
+        guides = Self.guideValues(for: cumulativeLoads, targetLoadPoints: targetLoadPoints)
+        bounds = 0...max((guides + cumulativeLoads).max() ?? 1, 1)
     }
 
     private static func cumulativePoints(from points: [StrainChartPoint]) -> [WeeklyLinePoint] {
@@ -286,116 +306,108 @@ private struct WeeklyStrainLineChart: View {
     private static func occurredPoints(in points: [StrainChartPoint]) -> [StrainChartPoint] {
         let tomorrow = ScoreDateFormatters.startOfTomorrow()
         return points.filter { point in
-            guard let value = point.date,
-                  let date = ScoreDateFormatters.date(fromDay: value)
-            else {
-                return true
-            }
-            return date < tomorrow
+            let date = point.date.flatMap(ScoreDateFormatters.date(fromDay:))
+            return date.map { $0 < tomorrow } ?? true
         }
     }
 
     var body: some View {
+        let selectedPoint = self.selectedPoint
+
         VStack(alignment: .leading, spacing: 14) {
-            selectedReadout
+            ScoreReadout(
+                text: selectedPoint.map {
+                    ScoreReadoutText(value: "\($0.dailyLoad.clean) load", detail: $0.dateLabel)
+                },
+                valueScale: 0.78,
+                detailScale: 0.75,
+                emptyText: "Tap a point to see its load."
+            )
 
             GeometryReader { proxy in
-                let chartPoints = cumulativePoints
-                let maxValue = max((guides + chartPoints.map(\.cumulativeLoad)).max() ?? 1, 1)
-                let topPadding: CGFloat = 26
-                let bottomPadding: CGFloat = 34
-                let plotHeight = proxy.size.height - topPadding - bottomPadding
-                let labelGutter: CGFloat = 50
-                let plotWidth = max(1, proxy.size.width - labelGutter)
+                let plot = CGRect(
+                    x: 0,
+                    y: 26,
+                    width: max(1, proxy.size.width - 50),
+                    height: max(1, proxy.size.height - 60)
+                )
 
                 ZStack(alignment: .topLeading) {
                     WeeklyStrainLine(
-                        points: chartPoints,
+                        loads: cumulativeLoads,
                         targetLoadPoints: targetLoadPoints,
                         guides: guides,
-                        maxValue: maxValue,
-                        plotWidth: plotWidth,
-                        plotHeight: plotHeight,
-                        topPadding: topPadding,
-                        labelGutter: labelGutter
+                        bounds: bounds,
+                        plot: plot
                     )
 
                     if let selectedPoint {
-                        let selectedX = weeklyStrainX(for: selectedPoint.index, totalCount: chartPoints.count, width: plotWidth)
-                        selectionLine(x: selectedX, topPadding: topPadding, plotHeight: plotHeight)
-                    }
-
-                    ForEach(chartPoints) { point in
-                        let location = weeklyStrainLocation(
-                            for: point,
-                            totalCount: chartPoints.count,
-                            plotWidth: plotWidth,
-                            plotHeight: plotHeight,
-                            maxValue: maxValue,
-                            topPadding: topPadding
+                        ChartInspectionLine(
+                            x: x(of: selectedPoint, in: plot),
+                            top: plot.minY,
+                            height: plot.height
                         )
-                        Button {
-                            selectedID = point.id
-                        } label: {
-                            let tint = pointTint(point)
-                            Circle()
-                                .fill(point.id == selectedID ? tint : HealthTheme.card)
-                                .overlay {
-                                    Circle()
-                                        .stroke(tint, lineWidth: 2.5)
-                                }
-                                .frame(width: point.id == selectedID ? 14 : 10, height: point.id == selectedID ? 14 : 10)
-                                .frame(width: 32, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .position(location)
-                        .accessibilityLabel("\(point.label), \(point.dailyLoad.clean) load")
                     }
 
-                    ForEach(chartPoints) { point in
+                    ForEach(cumulativePoints) { point in
+                        pointButton(for: point)
+                            .position(
+                                x: x(of: point, in: plot),
+                                y: SharedChartGeometry.yPosition(
+                                    value: point.cumulativeLoad,
+                                    bounds: bounds,
+                                    in: plot
+                                )
+                            )
+                            .accessibilityLabel("\(point.label), \(point.dailyLoad.clean) load")
+                    }
+
+                    ForEach(cumulativePoints) { point in
                         Text(point.label)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(point.id == selectedID ? HealthTheme.ink : HealthTheme.secondaryInk)
+                            .foregroundStyle(
+                                point.id == selectedID ? HealthTheme.ink : HealthTheme.secondaryInk
+                            )
                             .lineLimit(1)
                             .minimumScaleFactor(0.6)
-                            .position(
-                                x: weeklyStrainX(for: point.index, totalCount: chartPoints.count, width: plotWidth),
-                                y: topPadding + plotHeight + 18
-                            )
+                            .position(x: x(of: point, in: plot), y: plot.maxY + 18)
                     }
                 }
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            selectPoint(atX: value.location.x, plotWidth: plotWidth, points: chartPoints)
+                            selectPoint(atX: value.location.x, plotWidth: plot.width)
                         }
                 )
             }
         }
     }
 
-    @ViewBuilder
-    private var selectedReadout: some View {
-        if let selectedPoint {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(selectedPoint.dailyLoad.clean) load")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-                Text(selectedPoint.dateLabel)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-        } else {
-            Text("Tap a point to see its load.")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+    private func x(of point: WeeklyLinePoint, in plot: CGRect) -> CGFloat {
+        SharedChartGeometry.xPosition(index: point.index, count: cumulativePoints.count, in: plot)
+    }
+
+    private func pointButton(for point: WeeklyLinePoint) -> some View {
+        let isSelected = point.id == selectedID
+        let diameter: CGFloat = isSelected ? 14 : 10
+        let isOverTarget = targetLoadPoints.map { point.cumulativeLoad > $0 } ?? false
+        let tint = isOverTarget ? HealthTheme.color(for: .risk) : HealthTheme.strain
+
+        return Button {
+            selectedID = point.id
+        } label: {
+            Circle()
+                .fill(isSelected ? tint : HealthTheme.card)
+                .overlay {
+                    Circle()
+                        .stroke(tint, lineWidth: 2.5)
+                }
+                .frame(width: diameter, height: diameter)
+                .frame(width: 32, height: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     private var selectedPoint: WeeklyLinePoint? {
@@ -403,8 +415,8 @@ private struct WeeklyStrainLineChart: View {
         return cumulativePoints.first { $0.id == selectedID }
     }
 
-    private static func guideValues(for points: [WeeklyLinePoint], targetLoadPoints: Double?) -> [Double] {
-        let maxObserved = points.map(\.cumulativeLoad).max() ?? 0
+    private static func guideValues(for loads: [Double], targetLoadPoints: Double?) -> [Double] {
+        let maxObserved = loads.max() ?? 0
         var values: [Double] = []
         if let targetLoadPoints, targetLoadPoints > 0 {
             values.append(targetLoadPoints)
@@ -421,86 +433,61 @@ private struct WeeklyStrainLineChart: View {
             .sorted(by: >)
     }
 
-    private func pointTint(_ point: WeeklyLinePoint) -> Color {
-        guard let targetLoadPoints, point.cumulativeLoad > targetLoadPoints else { return HealthTheme.strain }
-        return HealthTheme.color(for: .risk)
-    }
-
-    private func selectPoint(atX x: CGFloat, plotWidth: CGFloat, points: [WeeklyLinePoint]) {
-        guard let index = SharedChartGeometry.nearestIndex(to: x, width: plotWidth, count: points.count) else {
+    private func selectPoint(atX x: CGFloat, plotWidth: CGFloat) {
+        let count = cumulativePoints.count
+        guard let index = SharedChartGeometry.nearestIndex(to: x, width: plotWidth, count: count) else {
             return
         }
-        selectedID = points[index].id
+        selectedID = cumulativePoints[index].id
     }
 }
 
 private struct WeeklyStrainLine: View {
-    let points: [WeeklyLinePoint]
+    let loads: [Double]
     let targetLoadPoints: Double?
     let guides: [Double]
-    let maxValue: Double
-    let plotWidth: CGFloat
-    let plotHeight: CGFloat
-    let topPadding: CGFloat
-    let labelGutter: CGFloat
+    let bounds: ClosedRange<Double>
+    let plot: CGRect
 
     var body: some View {
-        let targetY = targetLoadPoints.map {
-            weeklyStrainY(for: $0, maxValue: maxValue, plotHeight: plotHeight, topPadding: topPadding)
-        }
-        let line = Path { path in
-            for (index, point) in points.enumerated() {
-                let location = weeklyStrainLocation(
-                    for: point,
-                    totalCount: points.count,
-                    plotWidth: plotWidth,
-                    plotHeight: plotHeight,
-                    maxValue: maxValue,
-                    topPadding: topPadding
-                )
-                if index == 0 {
-                    path.move(to: location)
-                } else {
-                    path.addLine(to: location)
-                }
-            }
-        }
+        let line = MetricLineShape(values: loads, bounds: bounds, connectsGaps: true).path(in: plot)
         let lineStyle = StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round)
 
         ZStack(alignment: .topLeading) {
             Rectangle()
                 .fill(HealthTheme.hairline)
-                .frame(width: plotWidth, height: 1)
-                .offset(y: topPadding + plotHeight)
+                .frame(width: plot.width, height: 1)
+                .offset(y: plot.maxY)
             ForEach(guides, id: \.self) { guide in
-                guideLine(
-                    value: guide,
-                    y: weeklyStrainY(for: guide, maxValue: maxValue, plotHeight: plotHeight, topPadding: topPadding),
-                    plotWidth: plotWidth,
-                    labelGutter: labelGutter
-                )
+                guideLine(value: guide)
             }
 
             line.stroke(HealthTheme.strain, style: lineStyle)
-            if let targetY {
+            if let targetLoadPoints {
                 line.stroke(HealthTheme.color(for: .risk), style: lineStyle)
                     .mask(alignment: .top) {
-                        Rectangle().frame(width: plotWidth + 20, height: max(targetY, 0)).offset(x: -10)
+                        Rectangle()
+                            .frame(width: plot.width + 20, height: max(y(for: targetLoadPoints), 0))
+                            .offset(x: -10)
                     }
             }
         }
     }
 
-    private func guideLine(value: Double, y: CGFloat, plotWidth: CGFloat, labelGutter: CGFloat) -> some View {
+    private func y(for load: Double) -> CGFloat {
+        SharedChartGeometry.yPosition(value: load, bounds: bounds, in: plot)
+    }
+
+    private func guideLine(value: Double) -> some View {
+        let y = y(for: value)
         let isTarget = targetLoadPoints.map { abs($0 - value) < 0.06 } ?? false
         return ZStack(alignment: .topLeading) {
-            Path { path in
-                path.move(to: CGPoint(x: 0, y: y))
-                path.addLine(to: CGPoint(x: plotWidth, y: y))
-            }
-            .stroke(
-                HealthTheme.ink.opacity(isTarget ? 0.28 : 0.12),
-                style: StrokeStyle(lineWidth: isTarget ? 1.5 : 1, dash: [4, 5])
+            DashedChartLine(
+                start: CGPoint(x: 0, y: y),
+                end: CGPoint(x: plot.width, y: y),
+                style: HealthTheme.ink.opacity(isTarget ? 0.28 : 0.12),
+                lineWidth: isTarget ? 1.5 : 1,
+                dash: [4, 5]
             )
             if isTarget {
                 Text("Target")
@@ -514,32 +501,10 @@ private struct WeeklyStrainLine: View {
                 .foregroundStyle(isTarget ? HealthTheme.ink : HealthTheme.secondaryInk)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-                .frame(width: labelGutter - 6, alignment: .trailing)
-                .offset(x: plotWidth + 6, y: y - 8)
+                .frame(width: 44, alignment: .trailing)
+                .offset(x: plot.width + 6, y: y - 8)
         }
     }
-}
-
-private func weeklyStrainLocation(
-    for point: WeeklyLinePoint,
-    totalCount: Int,
-    plotWidth: CGFloat,
-    plotHeight: CGFloat,
-    maxValue: Double,
-    topPadding: CGFloat
-) -> CGPoint {
-    CGPoint(
-        x: weeklyStrainX(for: point.index, totalCount: totalCount, width: plotWidth),
-        y: weeklyStrainY(for: point.cumulativeLoad, maxValue: maxValue, plotHeight: plotHeight, topPadding: topPadding)
-    )
-}
-
-private func weeklyStrainX(for index: Int, totalCount: Int, width: CGFloat) -> CGFloat {
-    SharedChartGeometry.xPosition(index: index, count: totalCount, width: width)
-}
-
-private func weeklyStrainY(for value: Double, maxValue: Double, plotHeight: CGFloat, topPadding: CGFloat) -> CGFloat {
-    topPadding + plotHeight - (plotHeight * CGFloat(value / maxValue))
 }
 
 private struct WeeklyLinePoint: Identifiable {
@@ -551,147 +516,26 @@ private struct WeeklyLinePoint: Identifiable {
     let cumulativeLoad: Double
 }
 
-private struct LoadBarChart: View {
-    let points: [StrainChartPoint]
-    let timeframe: String
-    @State private var selectedID: String?
-
-    private var selectedPoint: StrainChartPoint? {
-        if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
-            return point
-        }
-        return points.last
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            selectedReadout
-
-            GeometryReader { proxy in
-                let selectedPoint = self.selectedPoint
-                let maxValue = max(points.map(\.chartValue).max() ?? 1, 1)
-                let chartHeight = max(1, proxy.size.height - 24)
-                ZStack(alignment: .bottomLeading) {
-                    if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
-                        selectionLine(x: barCenterX(for: selectedIndex, width: proxy.size.width), topPadding: 0, plotHeight: chartHeight)
-                    }
-
-                    HStack(alignment: .bottom, spacing: barSpacing(for: proxy.size.width)) {
-                        ForEach(points) { point in
-                            let barHeight = max(4, proxy.size.height * 0.68 * CGFloat(point.chartValue / maxValue))
-                            ChartMark(key: ChartMarkKey(
-                                id: point.id,
-                                isSelected: point.id == selectedPoint?.id,
-                                value: point.readoutValue(for: timeframe),
-                                band: point.loadBand,
-                                markCount: points.count,
-                                geometry: CGRect(x: 0, y: 0, width: proxy.size.width, height: barHeight)
-                            )) {
-                                VStack(spacing: 7) {
-                                    Button {
-                                        selectedID = point.id
-                                    } label: {
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(barColor(for: point).gradient)
-                                            .overlay {
-                                                if point.id == selectedPoint?.id {
-                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                        .stroke(.primary.opacity(0.35), lineWidth: 2)
-                                                }
-                                            }
-                                            .frame(height: barHeight)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("\(point.label(for: timeframe)), \(point.readoutValue(for: timeframe).clean) load")
-
-                                    Text(point.label(for: timeframe))
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(point.id == selectedPoint?.id ? .primary : .secondary)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.55)
-                                        .frame(maxWidth: .infinity)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            selectedID = point.id
-                                        }
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                            }
-                        }
-                    }
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                selectPoint(atX: value.location.x, width: proxy.size.width)
-                            }
-                    )
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var selectedReadout: some View {
-        if let selectedPoint {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(selectedPoint.readoutValue(for: timeframe).clean) load")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-                Text(selectedPoint.readoutLabel(for: timeframe))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-        } else {
-            Text("Tap a bar to see its load.")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func barSpacing(for width: CGFloat) -> CGFloat {
-        timeframe == "year" && points.count > 8 ? 5 : 9
-    }
-
-    private func selectPoint(atX x: CGFloat, width: CGFloat) {
-        guard let index = SharedChartGeometry.nearestBucketIndex(to: x, width: width, count: points.count) else {
-            return
-        }
-        selectedID = points[index].id
-    }
-
-    private func barCenterX(for index: Int, width: CGFloat) -> CGFloat {
-        guard !points.isEmpty else { return width / 2 }
-        return (CGFloat(index) + 0.5) / CGFloat(points.count) * width
-    }
-}
-
-private func selectionLine(x: CGFloat, topPadding: CGFloat, plotHeight: CGFloat) -> some View {
-    Path { path in
-        path.move(to: CGPoint(x: x, y: topPadding))
-        path.addLine(to: CGPoint(x: x, y: topPadding + plotHeight))
-    }
-    .stroke(.primary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-}
-
 private struct ComponentStackBar: View {
     let items: [StrainComponentItem]
     @State private var selectedKey: String?
 
     private var selectedItem: StrainComponentItem? {
-        if let selectedKey, let item = items.first(where: { $0.key == selectedKey }) {
-            return item
-        }
-        return items.max { $0.loadPoints < $1.loadPoints }
+        items.first { $0.key == selectedKey } ?? items.max { $0.loadPoints < $1.loadPoints }
     }
 
     var body: some View {
+        let selectedItem = self.selectedItem
+
         VStack(alignment: .leading, spacing: 14) {
-            selectedReadout
+            ScoreReadout(
+                text: selectedItem.map {
+                    ScoreReadoutText(value: "\($0.loadPoints.clean) load", detail: $0.label)
+                },
+                valueScale: 0.78,
+                detailScale: 0.75,
+                emptyText: "Tap a source to see its load."
+            )
 
             GeometryReader { proxy in
                 HStack(spacing: 3) {
@@ -700,7 +544,7 @@ private struct ComponentStackBar: View {
                             selectedKey = item.key
                         } label: {
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(componentColor(item.key).gradient)
+                                .fill(strainComponentStyle(for: item.key).color.gradient)
                                 .overlay {
                                     if item.key == selectedItem?.key {
                                         RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -723,7 +567,7 @@ private struct ComponentStackBar: View {
                     } label: {
                         HStack(spacing: 5) {
                             Circle()
-                                .fill(componentColor(item.key))
+                                .fill(strainComponentStyle(for: item.key).color)
                                 .frame(width: 7, height: 7)
                             Text(item.label)
                                 .font(.caption2.weight(.semibold))
@@ -737,58 +581,25 @@ private struct ComponentStackBar: View {
             }
         }
     }
-
-    @ViewBuilder
-    private var selectedReadout: some View {
-        if let selectedItem {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(selectedItem.loadPoints.clean) load")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-                Text(selectedItem.label)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-        } else {
-            Text("Tap a source to see its load.")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-        }
-    }
-}
-
-private struct StrainExplanationPanel: View {
-    var body: some View {
-        Text("Strain is your body's training load. It helps you understand whether you're building steadily, taking it easy, or pushing beyond your usual range.")
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(.secondary)
-            .lineSpacing(3)
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .panelSurface(cornerRadius: 16)
-    }
 }
 
 private struct StrainComponentPanel: View {
-    let components: StrainComponents
+    let items: [StrainComponentItem]
 
     var body: some View {
-        StrainDetailSection(title: "Where It Came From", systemImage: "chart.pie.fill") {
-            if components.items.isEmpty {
+        ScoreSection(title: "Where It Came From", systemImage: "chart.pie.fill") {
+            if items.isEmpty {
                 Text("No strain load was detected for this timeframe.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
                 VStack(spacing: 10) {
-                    ForEach(components.items) { item in
+                    ForEach(items) { item in
+                        let style = strainComponentStyle(for: item.key)
                         HStack {
-                            Label(item.label, systemImage: iconName(for: item.key))
+                            Label(item.label, systemImage: style.systemImage)
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(componentColor(item.key))
+                                .foregroundStyle(style.color)
                             Spacer()
                             Text("\(item.loadPoints.clean) load")
                                 .font(.subheadline.weight(.bold))
@@ -802,15 +613,14 @@ private struct StrainComponentPanel: View {
 
 private struct StrainTrainingContextPanel: View {
     let context: StrainTrainingContext
-    let timeframe: StrainTimeframe
 
     var body: some View {
-        StrainDetailSection(title: "Training context", systemImage: "waveform.path.ecg") {
-            VStack(spacing: 10) {
-                ContextRow(title: "Total load", value: context.totalLoadPoints?.clean)
-                ContextRow(title: "Average daily load", value: context.averageDailyLoad?.clean)
-                ContextRow(title: "Weekly target", value: context.latestTargetLoadPoints?.clean)
-            }
+        ScoreSection(title: "Training context", systemImage: "waveform.path.ecg") {
+            MetricSummaryRows(rows: [
+                ("Total load", context.totalLoadPoints?.clean),
+                ("Average daily load", context.averageDailyLoad?.clean),
+                ("Weekly target", context.latestTargetLoadPoints?.clean)
+            ])
         }
     }
 }
@@ -826,18 +636,12 @@ private struct StrainContributorsPanel: View {
     }
 
     private var groups: [WorkoutContributorGroup] {
-        let grouped = Dictionary(grouping: workouts) { workout in
-            workout.summaryDisplayName
-        }
-        return grouped.map { label, items in
-            let total = items.reduce(0.0) { partial, workout in
-                partial + (workout.strainLoadPoints ?? 0)
-            }
+        Dictionary(grouping: workouts, by: \.summaryDisplayName).map { label, items in
+            let total = items.reduce(0) { $0 + ($1.strainLoadPoints ?? 0) }
             let first = items[0]
             return WorkoutContributorGroup(
                 id: label,
                 label: label,
-                count: items.count,
                 strainLoadPoints: total,
                 iconName: first.summaryIconName,
                 tint: first.summaryTint,
@@ -855,7 +659,7 @@ private struct StrainContributorsPanel: View {
     }
 
     var body: some View {
-        StrainDetailSection(title: "Contributors", systemImage: "figure.run") {
+        ScoreSection(title: "Contributors", systemImage: "figure.run") {
             if workouts.isEmpty {
                 Text("No workouts were found for this \(timeframe.rawValue). Daily activity can still contribute to Strain.")
                     .font(.subheadline)
@@ -891,7 +695,6 @@ private struct StrainContributorsPanel: View {
 private struct WorkoutContributorGroup: Identifiable {
     let id: String
     let label: String
-    let count: Int
     let strainLoadPoints: Double
     let iconName: String
     let tint: Color
@@ -902,6 +705,8 @@ private struct WorkoutContributorGroupRow: View {
     let group: WorkoutContributorGroup
 
     var body: some View {
+        let workoutCount = group.workouts.count
+
         HStack(spacing: 12) {
             Image(systemName: group.iconName)
                 .font(.headline)
@@ -913,7 +718,7 @@ private struct WorkoutContributorGroupRow: View {
                 Text(group.label)
                     .font(.subheadline.weight(.bold))
                     .lineLimit(1)
-                Text("\(group.count) \(group.count == 1 ? "workout" : "workouts")")
+                Text("\(workoutCount) \(workoutCount == 1 ? "workout" : "workouts")")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -994,64 +799,16 @@ private struct WorkoutContributorGroupSheet: View {
     }
 }
 
-private struct StrainDetailSection<Content: View>: View {
-    let title: String
-    let systemImage: String
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: systemImage)
-                .font(.headline)
-            content
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 18)
-    }
-}
-
-private typealias ContextRow = MetricSummaryRow
-
-private func componentColor(_ key: String) -> Color {
+private func strainComponentStyle(for key: String) -> ScoreComponentStyle {
     switch key {
-    case "workouts": return .orange
-    case "general_activity": return .teal
-    case "cardio_load": return .orange
-    case "daily_activity_load": return .teal
-    case "muscular_load": return .purple
-    case "source_zone_load": return .blue
-    default: return .gray
+    case "workouts": return (.orange, "figure.run")
+    case "general_activity": return (.teal, "figure.walk")
+    case "cardio_load": return (.orange, "heart.fill")
+    case "daily_activity_load": return (.teal, "shoeprints.fill")
+    case "muscular_load": return (.purple, "dumbbell.fill")
+    case "source_zone_load": return (.blue, "waveform.path.ecg")
+    default: return (.gray, "circle.fill")
     }
-}
-
-private func iconName(for key: String) -> String {
-    switch key {
-    case "workouts": return "figure.run"
-    case "general_activity": return "figure.walk"
-    case "cardio_load": return "heart.fill"
-    case "daily_activity_load": return "shoeprints.fill"
-    case "muscular_load": return "dumbbell.fill"
-    case "source_zone_load": return "waveform.path.ecg"
-    default: return "circle.fill"
-    }
-}
-
-private func bandColor(_ band: String) -> Color {
-    switch band {
-    case "below": return .blue
-    case "steady": return .green
-    case "above": return .orange
-    case "well_above": return .red
-    default: return .secondary
-    }
-}
-
-private func barColor(for point: StrainChartPoint) -> Color {
-    if let band = point.loadBand {
-        return bandColor(band)
-    }
-    return .orange
 }
 
 private extension StrainChartPoint {
@@ -1060,10 +817,7 @@ private extension StrainChartPoint {
     }
 
     func readoutValue(for timeframe: String) -> Double {
-        if timeframe == "year" {
-            return totalLoadPoints ?? chartValue
-        }
-        return chartValue
+        timeframe == "year" ? totalLoadPoints ?? chartValue : chartValue
     }
 
     func readoutLabel(for timeframe: String) -> String {
@@ -1073,10 +827,7 @@ private extension StrainChartPoint {
         if let weekStartDate {
             return "Week of \(ScoreDateFormatters.shortDateLabel(from: weekStartDate))"
         }
-        if let date {
-            return ScoreDateFormatters.weeklySelectedDateLabel(from: date)
-        }
-        return label(for: timeframe)
+        return date.map(ScoreDateFormatters.weeklySelectedDateLabel) ?? "--"
     }
 
     func label(for timeframe: String) -> String {
@@ -1086,15 +837,11 @@ private extension StrainChartPoint {
         if let weekStartDate {
             return ScoreDateFormatters.shortDateLabel(from: weekStartDate)
         }
-        if let date {
-            return ScoreDateFormatters.weekdayLabel(from: date)
-        }
-        return "--"
+        return date.map(ScoreDateFormatters.weekdayLabel) ?? "--"
     }
 
     var weeklyDateLabel: String {
-        guard let date else { return "" }
-        return ScoreDateFormatters.weeklySelectedDateLabel(from: date)
+        date.map(ScoreDateFormatters.weeklySelectedDateLabel) ?? ""
     }
 }
 

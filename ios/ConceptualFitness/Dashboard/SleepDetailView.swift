@@ -11,12 +11,8 @@ struct SleepDetailView: View {
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .day,
             backendBaseURL: client.baseURL,
-            cached: { date, timeframe in
-                client.cachedDetail(.sleep, date: date, timeframe: timeframe)
-            },
-            load: { date, timeframe in
-                try await client.loadSleepDetail(date: date, timeframe: timeframe)
-            }
+            cached: { client.cachedDetail(.sleep, date: $0, timeframe: $1) },
+            load: client.loadSleepDetail
         ) { detail, timeframe in
             VStack(alignment: .leading, spacing: 18) {
                 SleepSummaryPanel(detail: detail)
@@ -24,10 +20,19 @@ struct SleepDetailView: View {
                 if detail.chart.kind == "stage_timeline", !detail.chart.points.isEmpty {
                     SleepStageTotalsPanel(points: detail.chart.points)
                 }
-                SleepDriverPanel(components: detail.components, timeframe: timeframe)
+                ScoreDriverPanel(
+                    title: timeframe == .day ? "Drivers" : "Average drivers",
+                    items: timeframe == .day
+                        ? detail.components.items
+                        : detail.components.averageItems,
+                    emptyText: "Sleep drivers will appear when enough score data is available.",
+                    style: sleepComponentStyle
+                )
                 SleepContextPanel(context: detail.context, timeframe: timeframe)
                 if !detail.reasons.isEmpty {
-                    SleepReasonsPanel(reasons: detail.reasons)
+                    ScoreReasonsPanel(reasons: detail.reasons) { reason in
+                        reason.message ?? reason.code?.displayTitle ?? "Sleep changed."
+                    }
                 }
             }
         }
@@ -37,24 +42,38 @@ struct SleepDetailView: View {
 private struct SleepSummaryPanel: View {
     let detail: SleepDetail
 
+    private var isDay: Bool { detail.timeframe == "day" }
+
     var body: some View {
+        let summary = detail.summary
+        let sleepText = minutesText(isDay ? summary.sleepMinutes : summary.averageSleepMinutes)
+
         MetricHeroPanel(
             eyebrow: "Sleep recovery",
-            headline: heroHeadline,
-            value: primarySleepText,
+            headline: statusHeadline ?? summary.title ?? "Sleep",
+            value: sleepText,
             unit: "",
-            caption: detail.timeframe == "day" ? dayTimeRange : "average sleep",
+            caption: isDay ? dayTimeRange : "average sleep",
             accent: HealthTheme.sleep,
-            stats: heroStats,
+            stats: [
+                MetricHeroStat(title: isDay ? "Sleep" : "Average", value: sleepText),
+                isDay
+                    ? MetricHeroStat(
+                        title: "Target",
+                        value: minutesText(summary.targetSleepMinutes)
+                    )
+                    : MetricHeroStat(title: "Target met", value: targetMetText),
+                MetricHeroStat(title: "Debt", value: debtText(summary.sleepDebtMinutes))
+            ],
             ring: MetricHeroRing(
-                value: detail.summary.primaryValue?.clean,
+                value: summary.primaryValue?.clean,
                 unit: "",
-                caption: detail.timeframe == "day" ? "score" : "avg score",
-                progress: scoreProgress,
+                caption: isDay ? "score" : "avg score",
+                progress: scoreProgress(summary.primaryValue),
                 tint: HealthTheme.sleep,
-                accessibilityLabel: "Sleep score \(detail.summary.primaryValue?.clean ?? "no score")"
+                accessibilityLabel: "Sleep score \(summary.primaryValue?.clean ?? "no score")"
             ),
-            accessibilityLabel: "Sleep \(primarySleepText)"
+            accessibilityLabel: "Sleep \(sleepText)"
         )
     }
 
@@ -66,52 +85,18 @@ private struct SleepSummaryPanel: View {
     }
 
     private var targetMetText: String {
-        guard let met = detail.summary.targetMetNights else { return "--" }
-        if let slept = detail.summary.sleptNights {
-            return "\(met) / \(slept)"
-        }
-        return "\(met)"
+        nightsText(met: detail.summary.targetMetNights, slept: detail.summary.sleptNights)
     }
 
-    private var primarySleepText: String {
-        if detail.timeframe == "day" {
-            return minutesText(detail.summary.sleepMinutes)
-        }
-        return minutesText(detail.summary.averageSleepMinutes)
-    }
-
-    private var heroHeadline: String {
-        pill?.title ?? detail.summary.title ?? "Sleep"
-    }
-
-    private var scoreProgress: Double {
-        min(max((detail.summary.primaryValue ?? 0) / 100, 0), 1)
-    }
-
-    private var heroStats: [MetricHeroStat] {
-        if detail.timeframe == "day" {
-            return [
-                MetricHeroStat(title: "Sleep", value: primarySleepText, tint: HealthTheme.sleep),
-                MetricHeroStat(title: "Target", value: minutesText(detail.summary.targetSleepMinutes), tint: .green),
-                MetricHeroStat(title: "Debt", value: debtText(detail.summary.sleepDebtMinutes), tint: .orange)
-            ]
-        }
-        return [
-            MetricHeroStat(title: "Average", value: minutesText(detail.summary.averageSleepMinutes), tint: HealthTheme.sleep),
-            MetricHeroStat(title: "Target met", value: targetMetText, tint: .green),
-            MetricHeroStat(title: "Debt", value: debtText(detail.summary.sleepDebtMinutes), tint: .orange)
-        ]
-    }
-
-    private var pill: (title: String, color: Color)? {
+    private var statusHeadline: String? {
         if let band = detail.summary.sleepBand {
-            return (sleepBandTitle(band), sleepColor(band))
+            return band.displayTitle
         }
         if let quality = detail.summary.dataQuality, quality != "missing" {
-            return ("\(quality.displayTitle) quality", quality == "strong" ? .green : .orange)
+            return "\(quality.displayTitle) quality"
         }
         if let status = detail.summary.status, status != "missing_data" {
-            return (status.displayTitle, .secondary)
+            return status.displayTitle
         }
         return nil
     }
@@ -122,10 +107,7 @@ private struct SleepChartPanel: View {
     let timeframe: ScoreTimeframe
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(chartTitle)
-                .font(.headline)
-
+        DetailSection(title: chartTitle, systemImage: nil) {
             switch detail.chart.kind {
             case "stage_timeline":
                 if detail.chart.points.isEmpty {
@@ -139,16 +121,108 @@ private struct SleepChartPanel: View {
                 WeeklySleepPatternChart(points: detail.chart.points)
                     .frame(height: 232)
             case "monthly_sleep_bars":
-                SleepMonthlyBarChart(points: detail.chart.points)
+                ScoreBarChart(bars: monthlyBars, style: monthlyStyle)
                     .frame(height: 224)
             default:
-                SleepDailyBarChart(points: detail.chart.points, timeframe: timeframe)
+                ScoreBarChart(bars: dailyBars, style: dailyStyle)
                     .frame(height: timeframe == .month ? 246 : 220)
             }
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 20)
+    }
+
+    private var dailyStyle: ScoreBarStyle {
+        ScoreBarStyle(
+            spacing: detail.chart.points.count > 20 ? 4 : 7,
+            axisSpacing: 6,
+            axisLabelHeight: 18,
+            axisLabelScale: 0.58,
+            fullBarHeight: { $0 - 24 },
+            targetFraction: targetFraction(maximum: maximumMinutes(\.durationMinutes)),
+            readoutDetailScale: 1,
+            emptyText: "Tap a day to inspect its sleep."
+        )
+    }
+
+    private var monthlyStyle: ScoreBarStyle {
+        ScoreBarStyle(
+            axisLabelHeight: 18,
+            fullBarHeight: { $0 - 24 },
+            targetFraction: targetFraction(maximum: maximumMinutes(\.averageSleepMinutes)),
+            emptyText: "Tap a month to inspect its average."
+        )
+    }
+
+    private var dailyBars: [ScoreBar] {
+        let points = detail.chart.points
+        let maximum = maximumMinutes(\.durationMinutes)
+        return points.enumerated().map { index, point in
+            let showsLabel = timeframe != .month || index % 5 == 0 || index == points.count - 1
+            return bar(
+                for: point,
+                minutes: point.durationMinutes,
+                maximum: maximum,
+                axisLabel: showsLabel ? point.label(for: timeframe) : "",
+                readoutLabel: point.readoutLabel(for: timeframe),
+                band: point.sleepBand,
+                color: sleepColor(point.sleepBand)
+            )
+        }
+    }
+
+    private var monthlyBars: [ScoreBar] {
+        let maximum = maximumMinutes(\.averageSleepMinutes)
+        return detail.chart.points.map { point in
+            bar(
+                for: point,
+                minutes: point.averageSleepMinutes,
+                maximum: maximum,
+                axisLabel: point.label(for: .year),
+                readoutLabel: point.readoutLabel(for: .year),
+                band: point.averageScore.map { "\($0)" },
+                color: scoreColor(point.averageScore)
+            )
+        }
+    }
+
+    private func bar(
+        for point: SleepChartPoint,
+        minutes: Double?,
+        maximum: Double,
+        axisLabel: String,
+        readoutLabel: String,
+        band: String?,
+        color: Color
+    ) -> ScoreBar {
+        ScoreBar(
+            id: point.id,
+            axisLabel: axisLabel,
+            value: minutes,
+            fraction: (minutes ?? 0) / maximum,
+            band: band,
+            color: color,
+            opacity: minutes == nil ? 0.22 : 1,
+            readout: minutes.map {
+                ScoreReadoutText(value: minutesText($0), detail: readoutLabel)
+            }
+        )
+    }
+
+    private func maximumMinutes(_ minutes: KeyPath<SleepChartPoint, Double?>) -> Double {
+        let points = detail.chart.points
+        let candidates = points.compactMap { $0[keyPath: minutes] }
+            + points.compactMap(\.targetSleepMinutes)
+        return max(540, candidates.max() ?? 0)
+    }
+
+    private func targetFraction(maximum: Double) -> Double? {
+        detail.chart.points.compactMap(\.targetSleepMinutes).average.map { $0 / maximum }
+    }
+
+    private func scoreColor(_ score: Double?) -> Color {
+        guard let score else { return .secondary }
+        if score >= 80 { return .indigo }
+        if score >= 60 { return .teal }
+        return .orange
     }
 
     private var chartTitle: String {
@@ -196,13 +270,11 @@ private struct SleepStageLayout {
     }
 
     func xOffset(for point: SleepChartPoint) -> CGFloat {
-        plotWidth * CGFloat((point.offsetStartMinutes ?? 0) / totalMinutes)
+        plotWidth * CGFloat(point.stageStart / totalMinutes)
     }
 
     func xPosition(for point: SleepChartPoint) -> CGFloat {
-        let start = point.offsetStartMinutes ?? 0
-        let end = point.offsetEndMinutes ?? start + (point.durationMinutes ?? 0)
-        return plotWidth * CGFloat(((start + end) / 2) / totalMinutes)
+        plotWidth * CGFloat(((point.stageStart + point.stageEnd) / 2) / totalMinutes)
     }
 
     func yCenter(for stage: String) -> CGFloat {
@@ -260,10 +332,10 @@ private struct StageLaneTimelineChart: View {
                     }
 
                     if let selectedSafeIndex {
-                        selectionLine(
+                        ChartInspectionLine(
                             x: labelWidth + layout.xPosition(for: timeline.items[selectedSafeIndex].point),
-                            topPadding: 0,
-                            plotHeight: layout.plotHeight
+                            top: 0,
+                            height: layout.plotHeight
                         )
                     }
                 }
@@ -278,49 +350,33 @@ private struct StageLaneTimelineChart: View {
         }
     }
 
-    @ViewBuilder
     private func readout(for selectedPoint: SleepChartPoint?) -> some View {
-        if let selectedPoint {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(stageTitle(selectedPoint.stage))
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(stageColor(selectedPoint.stage))
-                Text("\(selectedPoint.startClock ?? "--") - \(selectedPoint.endClock ?? "--") · \(stageDurationText(selectedPoint.durationMinutes))")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-        } else {
-            Text("Drag across the chart to inspect sleep stages.")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-        }
+        ScoreReadout(
+            text: selectedPoint.map { point in
+                let clockRange = "\(point.startClock ?? "--") - \(point.endClock ?? "--")"
+                return ScoreReadoutText(
+                    value: stageTitle(point.stage),
+                    detail: "\(clockRange) · \(stageDurationText(point.durationMinutes))"
+                )
+            },
+            valueTint: stageColor(selectedPoint?.stage),
+            detailScale: 0.72,
+            emptyText: "Drag across the chart to inspect sleep stages."
+        )
     }
 
     private func selectSegment(atX x: CGFloat, width: CGFloat) {
         guard !timeline.items.isEmpty else { return }
         let clampedX = min(max(x, 0), width)
         let minute = Double(clampedX / width) * timeline.totalMinutes
-        if let containingIndex = timeline.items.firstIndex(where: { item in
-            let point = item.point
-            let start = point.offsetStartMinutes ?? 0
-            let end = point.offsetEndMinutes ?? start + (point.durationMinutes ?? 0)
-            return minute >= start && minute <= end
-        }) {
-            selectedIndex = containingIndex
-            return
-        }
         selectedIndex = timeline.items.enumerated().min { left, right in
             distance(from: minute, to: left.element.point) < distance(from: minute, to: right.element.point)
         }?.offset
     }
 
     private func distance(from minute: Double, to point: SleepChartPoint) -> Double {
-        let start = point.offsetStartMinutes ?? 0
-        let end = point.offsetEndMinutes ?? start + (point.durationMinutes ?? 0)
-        if minute < start { return start - minute }
-        if minute > end { return minute - end }
+        if minute < point.stageStart { return point.stageStart - minute }
+        if minute > point.stageEnd { return minute - point.stageEnd }
         return 0
     }
 }
@@ -452,10 +508,8 @@ private struct SleepStageTotal: Identifiable {
 private struct SleepStageTotalsPanel: View {
     let points: [SleepChartPoint]
 
-    private let lanes = ["AWAKE", "REM", "LIGHT", "DEEP"]
-
     private var items: [SleepStageTotal] {
-        lanes.map { lane in
+        sleepStageLanes.map { lane in
             SleepStageTotal(
                 stage: lane,
                 minutes: points.reduce(0) { total, point in
@@ -470,10 +524,7 @@ private struct SleepStageTotalsPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Stage totals")
-                .font(.headline)
-
+        DetailSection(title: "Stage totals", systemImage: nil) {
             ForEach(items) { item in
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(alignment: .firstTextBaseline) {
@@ -503,9 +554,6 @@ private struct SleepStageTotalsPanel: View {
                 .accessibilityLabel("\(stageTitle(item.stage)), \(stageDurationText(item.minutes))")
             }
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 20)
     }
 }
 
@@ -514,10 +562,7 @@ private struct StageSummaryBar: View {
     @State private var selectedType: String?
 
     private var selectedItem: SleepStageSummary? {
-        if let selectedType, let item = items.first(where: { $0.type == selectedType }) {
-            return item
-        }
-        return items.max { $0.minutes < $1.minutes }
+        items.first { $0.type == selectedType } ?? items.max { $0.minutes < $1.minutes }
     }
 
     private var totalMinutes: Double {
@@ -526,19 +571,12 @@ private struct StageSummaryBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let selectedItem {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(minutesText(selectedItem.minutes))
-                        .font(.title3.weight(.bold))
-                    Text(stageTitle(selectedItem.type))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                Text("Stage summary will appear when sleep stages are available.")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
+            ScoreReadout(
+                text: selectedItem.map {
+                    ScoreReadoutText(value: minutesText($0.minutes), detail: stageTitle($0.type))
+                },
+                emptyText: "Stage summary will appear when sleep stages are available."
+            )
 
             GeometryReader { proxy in
                 HStack(spacing: 3) {
@@ -592,15 +630,16 @@ private struct WeeklySleepPatternChart: View {
     }
 
     private var selectedPoint: SleepChartPoint? {
-        if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
-            return point
-        }
-        return points.last { $0.durationMinutes != nil }
+        points.first { $0.id == selectedID } ?? points.last { $0.durationMinutes != nil }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            selectedReadout
+            ScoreReadout(
+                text: selectedPoint.flatMap(readoutText),
+                detailScale: 0.72,
+                emptyText: "Sleep pattern will appear when nights are available."
+            )
 
             GeometryReader { _ in
                 let selectedID = selectedPoint?.id
@@ -655,22 +694,13 @@ private struct WeeklySleepPatternChart: View {
         }
     }
 
-    @ViewBuilder
-    private var selectedReadout: some View {
-        if let selectedPoint, let duration = selectedPoint.durationMinutes {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(minutesText(duration))
-                    .font(.title3.weight(.bold))
-                Text("\(selectedPoint.label(for: .week)) \(selectedPoint.bedtime ?? "--") - \(selectedPoint.wakeTime ?? "--")")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-        } else {
-            Text("Sleep pattern will appear when nights are available.")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+    private func readoutText(for point: SleepChartPoint) -> ScoreReadoutText? {
+        point.durationMinutes.map { duration in
+            let clockRange = "\(point.bedtime ?? "--") - \(point.wakeTime ?? "--")"
+            return ScoreReadoutText(
+                value: minutesText(duration),
+                detail: "\(point.label(for: .week)) \(clockRange)"
+            )
         }
     }
 }
@@ -719,441 +749,64 @@ private struct SleepPatternScale {
     }
 }
 
-private struct SleepDailyBarChart: View {
-    let points: [SleepChartPoint]
-    let timeframe: ScoreTimeframe
-    @State private var selectedID: String?
-
-    private var selectedPoint: SleepChartPoint? {
-        if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
-            return point
-        }
-        return points.last { $0.durationMinutes != nil }
-    }
-
-    private var maxMinutes: Double {
-        max(540, points.compactMap(\.durationMinutes).max() ?? 0, points.compactMap(\.targetSleepMinutes).max() ?? 0)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            selectedReadout
-
-            GeometryReader { proxy in
-                let chartHeight = proxy.size.height - 24
-                let selectedPoint = self.selectedPoint
-                let maxMinutes = self.maxMinutes
-                ZStack(alignment: .bottomLeading) {
-                    if let target = averageTarget {
-                        let y = chartHeight - chartHeight * CGFloat(target / maxMinutes)
-                        Path { path in
-                            path.move(to: CGPoint(x: 0, y: y))
-                            path.addLine(to: CGPoint(x: proxy.size.width, y: y))
-                        }
-                        .stroke(.secondary.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-
-                        Text("Target")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(HealthTheme.card, in: Capsule())
-                            .position(x: proxy.size.width - 24, y: max(10, y - 10))
-                    }
-
-                    if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
-                        selectionLine(x: barCenterX(for: selectedIndex, width: proxy.size.width), topPadding: 0, plotHeight: chartHeight)
-                    }
-
-                    HStack(alignment: .bottom, spacing: points.count > 20 ? 4 : 7) {
-                        ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                            let barHeight = max(4, chartHeight * CGFloat((point.durationMinutes ?? 0) / maxMinutes))
-                            ChartMark(key: ChartMarkKey(
-                                id: point.id,
-                                isSelected: point.id == selectedPoint?.id,
-                                value: point.durationMinutes,
-                                band: point.sleepBand,
-                                markCount: points.count,
-                                geometry: CGRect(x: 0, y: 0, width: proxy.size.width, height: barHeight)
-                            )) {
-                                VStack(spacing: 6) {
-                                    Button {
-                                        selectedID = point.id
-                                    } label: {
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(sleepColor(point.sleepBand).gradient)
-                                            .opacity(point.durationMinutes == nil ? 0.22 : 1)
-                                            .frame(height: barHeight)
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    Text(xTickLabel(for: point, index: index))
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(point.id == selectedPoint?.id ? .primary : .secondary)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.58)
-                                        .frame(height: 18)
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                            }
-                        }
-                    }
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                selectPoint(atX: value.location.x, width: proxy.size.width)
-                            }
-                    )
-                }
-            }
-        }
-    }
-
-    private var averageTarget: Double? {
-        let targets = points.compactMap(\.targetSleepMinutes)
-        guard !targets.isEmpty else { return nil }
-        return targets.reduce(0, +) / Double(targets.count)
-    }
-
-    private func xTickLabel(for point: SleepChartPoint, index: Int) -> String {
-        if timeframe != .month {
-            return point.label(for: timeframe)
-        }
-        if index == 0 || index == points.count - 1 || index % 5 == 0 {
-            return point.label(for: timeframe)
-        }
-        return ""
-    }
-
-    @ViewBuilder
-    private var selectedReadout: some View {
-        if let selectedPoint, let duration = selectedPoint.durationMinutes {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(minutesText(duration))
-                    .font(.title3.weight(.bold))
-                Text(selectedPoint.readoutLabel(for: timeframe))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        } else {
-            Text("Tap a day to inspect its sleep.")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func selectPoint(atX x: CGFloat, width: CGFloat) {
-        guard let index = SharedChartGeometry.nearestBucketIndex(to: x, width: width, count: points.count) else {
-            return
-        }
-        selectedID = points[index].id
-    }
-
-    private func barCenterX(for index: Int, width: CGFloat) -> CGFloat {
-        guard !points.isEmpty else { return width / 2 }
-        return (CGFloat(index) + 0.5) / CGFloat(points.count) * width
-    }
-}
-
-private struct SleepMonthlyBarChart: View {
-    let points: [SleepChartPoint]
-    @State private var selectedID: String?
-
-    private var selectedPoint: SleepChartPoint? {
-        if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
-            return point
-        }
-        return points.last { $0.averageSleepMinutes != nil }
-    }
-
-    private var maxMinutes: Double {
-        max(540, points.compactMap(\.averageSleepMinutes).max() ?? 0, points.compactMap(\.targetSleepMinutes).max() ?? 0)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            selectedReadout
-
-            GeometryReader { proxy in
-                let chartHeight = proxy.size.height - 24
-                let selectedPoint = self.selectedPoint
-                let maxMinutes = self.maxMinutes
-                ZStack(alignment: .bottomLeading) {
-                    if let target = averageTarget {
-                        let y = chartHeight - chartHeight * CGFloat(target / maxMinutes)
-                        Path { path in
-                            path.move(to: CGPoint(x: 0, y: y))
-                            path.addLine(to: CGPoint(x: proxy.size.width, y: y))
-                        }
-                        .stroke(.secondary.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-
-                        Text("Target")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(HealthTheme.card, in: Capsule())
-                            .position(x: proxy.size.width - 24, y: max(10, y - 10))
-                    }
-
-                    if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
-                        selectionLine(x: barCenterX(for: selectedIndex, width: proxy.size.width), topPadding: 0, plotHeight: chartHeight)
-                    }
-
-                    HStack(alignment: .bottom, spacing: 6) {
-                        ForEach(points) { point in
-                            let barHeight = max(4, chartHeight * CGFloat((point.averageSleepMinutes ?? 0) / maxMinutes))
-                            ChartMark(key: ChartMarkKey(
-                                id: point.id,
-                                isSelected: point.id == selectedPoint?.id,
-                                value: point.averageSleepMinutes,
-                                band: point.averageScore.map { "\($0)" },
-                                markCount: points.count,
-                                geometry: CGRect(x: 0, y: 0, width: proxy.size.width, height: barHeight)
-                            )) {
-                                VStack(spacing: 7) {
-                                    Button {
-                                        selectedID = point.id
-                                    } label: {
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(sleepColor(for: point.averageScore).gradient)
-                                            .opacity(point.averageSleepMinutes == nil ? 0.22 : 1)
-                                            .frame(height: barHeight)
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    Text(point.label(for: .year))
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(point.id == selectedPoint?.id ? .primary : .secondary)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.6)
-                                        .frame(height: 18)
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                            }
-                        }
-                    }
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                selectPoint(atX: value.location.x, width: proxy.size.width)
-                            }
-                    )
-                }
-            }
-        }
-    }
-
-    private var averageTarget: Double? {
-        let targets = points.compactMap(\.targetSleepMinutes)
-        guard !targets.isEmpty else { return nil }
-        return targets.reduce(0, +) / Double(targets.count)
-    }
-
-    @ViewBuilder
-    private var selectedReadout: some View {
-        if let selectedPoint, let minutes = selectedPoint.averageSleepMinutes {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(minutesText(minutes))
-                    .font(.title3.weight(.bold))
-                Text(selectedPoint.readoutLabel(for: .year))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-        } else {
-            Text("Tap a month to inspect its average.")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func selectPoint(atX x: CGFloat, width: CGFloat) {
-        guard let index = SharedChartGeometry.nearestBucketIndex(to: x, width: width, count: points.count) else {
-            return
-        }
-        selectedID = points[index].id
-    }
-
-    private func barCenterX(for index: Int, width: CGFloat) -> CGFloat {
-        guard !points.isEmpty else { return width / 2 }
-        return (CGFloat(index) + 0.5) / CGFloat(points.count) * width
-    }
-}
-
-private func selectionLine(x: CGFloat, topPadding: CGFloat, plotHeight: CGFloat) -> some View {
-    Path { path in
-        path.move(to: CGPoint(x: x, y: topPadding))
-        path.addLine(to: CGPoint(x: x, y: topPadding + plotHeight))
-    }
-    .stroke(.primary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-}
-
-private struct SleepDriverPanel: View {
-    let components: SleepComponents
-    let timeframe: ScoreTimeframe
-
-    private var displayedItems: [SleepComponentItem] {
-        timeframe == .day ? components.items : components.averageItems
-    }
-
-    var body: some View {
-        SleepSection(title: timeframe == .day ? "Drivers" : "Average drivers", systemImage: "slider.horizontal.3") {
-            if displayedItems.isEmpty {
-                Text("Sleep drivers will appear when enough score data is available.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            } else {
-                SleepComponentScoreChart(items: displayedItems)
-            }
-        }
-    }
-}
-
-private struct SleepComponentScoreChart: View {
-    let items: [SleepComponentItem]
-
-    var body: some View {
-        VStack(spacing: 12) {
-            ForEach(items) { item in
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack {
-                        Label(item.label, systemImage: iconName(for: item.key))
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(componentColor(item.key))
-                        Spacer()
-                        Text(item.score.clean)
-                            .font(.subheadline.weight(.bold))
-                    }
-
-                    GeometryReader { proxy in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(HealthTheme.track)
-                            Capsule()
-                                .fill(componentColor(item.key).gradient)
-                                .frame(width: proxy.size.width * CGFloat(min(max(item.score / 100, 0), 1)))
-                        }
-                    }
-                    .frame(height: 9)
-
-                    if let message = item.message {
-                        Text(message)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-        }
-    }
-}
-
 private struct SleepContextPanel: View {
     let context: SleepContext
     let timeframe: ScoreTimeframe
 
     var body: some View {
-        SleepSection(title: "Sleep context", systemImage: "moon.zzz.fill") {
-            VStack(spacing: 10) {
-                SleepContextRow(title: "Sleep target", value: minutesText(context.adjustedSleepNeedMinutes))
-                SleepContextRow(title: sleepDebtTitle, value: debtText(context.sleepDebtMinutes))
-                if timeframe != .day {
-                    SleepContextRow(title: "Target met", value: targetMetText)
-                }
-                if let adjusted = context.strainAdjustedNights, adjusted > 0 {
-                    SleepContextRow(title: "Strain-adjusted nights", value: "\(adjusted)")
-                }
-                SleepContextRow(title: "HRV", value: baselineText(context.hrvBaselineRelation))
-                SleepContextRow(title: "Resting HR", value: baselineText(context.rhrBaselineRelation))
-                SleepContextRow(title: "Confidence", value: context.confidencePhase?.displayTitle)
-            }
+        ScoreSection(title: "Sleep context", systemImage: "moon.zzz.fill") {
+            MetricSummaryRows(rows: rows)
         }
     }
 
-    private var sleepDebtTitle: String {
-        switch timeframe {
-        case .day, .week:
-            return "Sleep debt (week)"
-        case .month:
-            return "Sleep debt (month)"
-        case .year:
-            return "Sleep debt (year)"
+    private var rows: [MetricSummaryItem] {
+        let debtPeriod = timeframe == .day ? "week" : timeframe.rawValue
+        var rows: [MetricSummaryItem] = [
+            ("Sleep target", minutesText(context.adjustedSleepNeedMinutes)),
+            ("Sleep debt (\(debtPeriod))", debtText(context.sleepDebtMinutes))
+        ]
+        if timeframe != .day {
+            let nights = nightsText(met: context.targetMetNights, slept: context.sleptNights)
+            rows.append(("Target met", nights))
         }
+        if let adjusted = context.strainAdjustedNights, adjusted > 0 {
+            rows.append(("Strain-adjusted nights", "\(adjusted)"))
+        }
+        return rows + [
+            ("HRV", baselineText(context.hrvBaselineRelation)),
+            ("Resting HR", baselineText(context.rhrBaselineRelation)),
+            ("Confidence", context.confidencePhase?.displayTitle)
+        ]
     }
 
-    private var targetMetText: String {
-        guard let met = context.targetMetNights else { return "--" }
-        if let slept = context.sleptNights {
-            return "\(met) / \(slept)"
-        }
-        return "\(met)"
+    private func baselineText(_ relation: String?) -> String? {
+        scoreBaselineText(relation) ?? relation?.displayTitle
     }
 }
 
-private struct SleepReasonsPanel: View {
-    let reasons: [ScoreReason]
-
-    var body: some View {
-        SleepSection(title: "Reasons", systemImage: "exclamationmark.circle.fill") {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(reasons.enumerated()), id: \.offset) { _, reason in
-                    HStack(alignment: .top, spacing: 10) {
-                        Circle()
-                            .fill(reason.direction == "negative" ? Color.orange : Color.green)
-                            .frame(width: 8, height: 8)
-                            .padding(.top, 6)
-                        Text(reason.message ?? reason.code?.displayTitle ?? "Sleep changed.")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct SleepSection<Content: View>: View {
-    let title: String
-    let systemImage: String
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        DetailSection(title: title, systemImage: systemImage, spacing: 12, cornerRadius: 18) {
-            content
-        }
-    }
-}
-
-private typealias SleepContextRow = MetricSummaryRow
+extension SleepChartPoint: ScoreChartPoint {}
 
 private extension SleepChartPoint {
+    var stageStart: Double {
+        offsetStartMinutes ?? 0
+    }
+
+    var stageEnd: Double {
+        offsetEndMinutes ?? stageStart + (durationMinutes ?? 0)
+    }
+
     func label(for timeframe: ScoreTimeframe) -> String {
-        if timeframe == .year, let monthStartDate {
-            return ScoreDateFormatters.monthLabel(from: monthStartDate)
-        }
-        if let date {
-            return timeframe == .month
-                ? ScoreDateFormatters.shortDateLabel(from: date)
-                : ScoreDateFormatters.weekdayLabel(from: date)
-        }
-        return stage?.displayTitle ?? "--"
+        dateLabel(for: timeframe) ?? stage?.displayTitle ?? "--"
     }
 
     func readoutLabel(for timeframe: ScoreTimeframe) -> String {
-        if timeframe == .year, let monthStartDate {
-            return ScoreDateFormatters.monthReadoutLabel(from: monthStartDate)
-        }
-        if let date {
-            return ScoreDateFormatters.weeklySelectedDateLabel(from: date)
-        }
-        return label(for: timeframe)
+        dateReadoutLabel(for: timeframe) ?? label(for: timeframe)
     }
+}
+
+private func nightsText(met: Int?, slept: Int?) -> String {
+    guard let met else { return "--" }
+    return slept.map { "\(met) / \($0)" } ?? "\(met)"
 }
 
 private func minutesText(_ minutes: Double?) -> String {
@@ -1177,16 +830,6 @@ private func debtText(_ minutes: Double?) -> String {
         return "0h"
     }
     return minutesText(minutes)
-}
-
-private func baselineText(_ relation: String?) -> String? {
-    guard let relation else { return nil }
-    switch relation {
-    case "above_baseline": return "Above baseline"
-    case "below_baseline": return "Below baseline"
-    case "at_baseline": return "At baseline"
-    default: return relation.displayTitle
-    }
 }
 
 private func normalizedStage(_ stage: String?) -> String? {
@@ -1221,15 +864,6 @@ private func clockText(forAbsoluteMinute value: Int) -> String {
     return String(format: "%02d:%02d", minute / 60, minute % 60)
 }
 
-private func sleepBandTitle(_ band: String) -> String {
-    switch band {
-    case "good": return "Good"
-    case "fair": return "Fair"
-    case "low": return "Low"
-    default: return band.displayTitle
-    }
-}
-
 private func sleepColor(_ band: String?) -> Color {
     switch band {
     case "good": return .indigo
@@ -1237,13 +871,6 @@ private func sleepColor(_ band: String?) -> Color {
     case "low": return .orange
     default: return .secondary
     }
-}
-
-private func sleepColor(for score: Double?) -> Color {
-    guard let score else { return .secondary }
-    if score >= 80 { return .indigo }
-    if score >= 60 { return .teal }
-    return .orange
 }
 
 private func stageColor(_ stage: String?) -> Color {
@@ -1256,27 +883,15 @@ private func stageColor(_ stage: String?) -> Color {
     }
 }
 
-private func componentColor(_ key: String) -> Color {
+private func sleepComponentStyle(for key: String) -> ScoreComponentStyle {
     switch key {
-    case "duration": return .indigo
-    case "regularity": return .teal
-    case "continuity": return .blue
-    case "timing": return .mint
-    case "physiology": return .green
-    case "stages": return .purple
-    default: return .secondary
-    }
-}
-
-private func iconName(for key: String) -> String {
-    switch key {
-    case "duration": return "clock.fill"
-    case "regularity": return "calendar.badge.clock"
-    case "continuity": return "waveform.path"
-    case "timing": return "moon.stars.fill"
-    case "physiology": return "waveform.path.ecg"
-    case "stages": return "bed.double.fill"
-    default: return "circle.fill"
+    case "duration": return (.indigo, "clock.fill")
+    case "regularity": return (.teal, "calendar.badge.clock")
+    case "continuity": return (.blue, "waveform.path")
+    case "timing": return (.mint, "moon.stars.fill")
+    case "physiology": return (.green, "waveform.path.ecg")
+    case "stages": return (.purple, "bed.double.fill")
+    default: return (.secondary, "circle.fill")
     }
 }
 

@@ -171,11 +171,7 @@ struct HeartRatePlotMarker: View {
 
     var body: some View {
         let location = frame.location(of: point, in: plot.bounds)
-        Path { path in
-            path.move(to: CGPoint(x: location.x, y: frame.topPadding))
-            path.addLine(to: CGPoint(x: location.x, y: frame.topPadding + frame.plotHeight))
-        }
-        .stroke(.primary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        ChartInspectionLine(x: location.x, top: frame.topPadding, height: frame.plotHeight)
 
         Circle()
             .fill(heartRateZoneColor(plot.zone(for: point.value)))
@@ -288,11 +284,12 @@ struct HeartRatePlotInspector<Value: View>: View {
                 let frame = HeartRatePlotFrame(size: proxy.size, topPadding: topPadding)
 
                 ZStack(alignment: .topLeading) {
-                    ZStack(alignment: .topLeading) {
-                        ForEach(plot.bands) { band in
-                            bandView(band, frame: frame)
-                        }
-                    }
+                    HeartRatePlotBands(
+                        plot: plot,
+                        frame: frame,
+                        opacity: bandOpacity,
+                        areSeparated: separatesBands
+                    )
                     HeartRatePlotLine(plot: plot, frame: frame, lineWidth: lineWidth)
                     if let selectedPoint {
                         HeartRatePlotMarker(point: selectedPoint, plot: plot, frame: frame)
@@ -325,18 +322,31 @@ struct HeartRatePlotInspector<Value: View>: View {
                 .foregroundStyle(.secondary)
         }
     }
+}
+
+private struct HeartRatePlotBands: View {
+    let plot: HeartRatePlot
+    let frame: HeartRatePlotFrame
+    let opacity: Double
+    let areSeparated: Bool
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(plot.bands, content: bandView)
+        }
+    }
 
     @ViewBuilder
-    private func bandView(_ band: HeartRateZoneBand, frame: HeartRatePlotFrame) -> some View {
+    private func bandView(_ band: HeartRateZoneBand) -> some View {
         let top = frame.y(for: band.upperBound, in: plot.bounds)
         let bottom = frame.y(for: band.lowerBound, in: plot.bounds)
         let height = max(1, bottom - top)
         Rectangle()
-            .fill(heartRateZoneColor(band.zone).opacity(bandOpacity))
+            .fill(heartRateZoneColor(band.zone).opacity(opacity))
             .frame(width: frame.plotWidth, height: height)
             .position(x: frame.plotWidth / 2, y: top + height / 2)
 
-        if separatesBands {
+        if areSeparated {
             Path { path in
                 path.move(to: CGPoint(x: 0, y: top))
                 path.addLine(to: CGPoint(x: frame.plotWidth, y: top))
