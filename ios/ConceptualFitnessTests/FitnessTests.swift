@@ -69,3 +69,75 @@ final class FitnessTests: XCTestCase {
         }
     }
 }
+
+@MainActor
+final class WorkoutSavingTests: XCTestCase {
+    private let workouts = "/fitness/workouts"
+    private let workout = "/fitness/workouts/server-1"
+    private let userID = "test-\(UUID().uuidString)"
+
+    override func setUp() async throws {
+        AuthStubProtocol.reset()
+        AuthStubProtocol.respond(to: "/auth/refresh", status: 200, body: """
+        {"access_token": "access", "refresh_token": "refresh", "token_type": "bearer", "expires_in": 900}
+        """)
+        AuthStubProtocol.respond(to: "POST \(workouts)", status: 201, body: saved(revision: 1))
+    }
+
+    override func tearDown() async throws {
+        AuthStubProtocol.respond(to: "DELETE \(workout)", status: 204, body: "")
+        _ = await makeStore().discardDraft()
+        ResponseCache.shared.removeAll()
+    }
+
+    func testEverySaveOfADraftNamesTheSameEditor() async throws {
+        let store = try await startedStore()
+        AuthStubProtocol.fail("PUT \(workout)")
+        store.updateDraft { $0.notes = "First" }
+        await store.syncNow()
+        try? await store.finish(saveRoutineName: nil, weekdays: [])
+
+        let relaunched = makeStore()
+        AuthStubProtocol.respond(to: "PUT \(workout)", status: 200, body: saved(revision: 3, status: "completed"))
+        try await relaunched.finish(saveRoutineName: nil, weekdays: [])
+
+        let sent = AuthStubProtocol.bodies("POST", workouts) + AuthStubProtocol.bodies("PUT", workout)
+        let editors = sent.map { $0["editor_id"] as? String }
+        XCTAssertEqual(sent.count, 4)
+        XCTAssertNotNil(editors[0])
+        XCTAssertEqual(Set(editors).count, 1)
+        XCTAssertNil(relaunched.draft)
+    }
+
+    private func startedStore() async throws -> FitnessStore {
+        let store = makeStore()
+        XCTAssertTrue(store.startWorkout())
+        await store.syncNow()
+        XCTAssertEqual(store.draft?.serverID, "server-1")
+        return store
+    }
+
+    private func makeStore() -> FitnessStore {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AuthStubProtocol.self]
+        let keychain = MemoryKeychain()
+        keychain.refreshToken = "refresh"
+        let authStore = AuthStore(
+            baseURL: URL(string: "http://auth.test")!,
+            session: URLSession(configuration: configuration),
+            keychain: keychain
+        )
+        return FitnessStore(authStore: authStore, userID: userID)
+    }
+
+    private func saved(revision: Int, status: String = "active") -> String {
+        """
+        {"id": "server-1", "client_id": null, "routine_id": null, "title": "Strength Workout", "workout_type": "strength",
+         "status": "\(status)", "origin": "manual", "start_time": "2026-12-23T10:00:00Z", "end_time": null,
+         "date": "2026-12-23", "duration_seconds": 0, "timezone": "UTC", "notes": null, "session_rpe": null,
+         "revision": \(revision), "awaiting_wearable": true, "completed_at": null,
+         "summary": {"exercise_count": 0, "completed_set_count": 0, "volume_kg": 0},
+         "muscles_trained": [], "sources": [], "exercises": []}
+        """
+    }
+}

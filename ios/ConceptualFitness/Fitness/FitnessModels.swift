@@ -324,6 +324,7 @@ struct LocalWorkoutDraft: Codable, Identifiable, Equatable {
     var exercises: [LocalWorkoutExercise]
     var pendingCompletion: Bool
     var editingOriginalRevision: Int?
+    var editorID: String? = UUID().uuidString.lowercased()
 
     var isEditingExistingWorkout: Bool {
         editingOriginalRevision != nil

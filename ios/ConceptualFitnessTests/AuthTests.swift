@@ -344,7 +344,7 @@ final class OptimisticStartTests: XCTestCase {
     }
 }
 
-private final class MemoryKeychain: KeychainStore {
+final class MemoryKeychain: KeychainStore {
     private var values: [String: String] = [:]
 
     override func read(account: String) -> String? { values[account] }
@@ -352,7 +352,7 @@ private final class MemoryKeychain: KeychainStore {
     override func delete(account: String) { values[account] = nil }
 }
 
-private final class AuthStubProtocol: URLProtocol {
+final class AuthStubProtocol: URLProtocol {
     private struct Stub {
         let status: Int
         let body: String
@@ -376,6 +376,15 @@ private final class AuthStubProtocol: URLProtocol {
 
     static func fail(_ path: String) {
         lock.withLock { stubs[path] = .some(nil) }
+    }
+
+    static func bodies(_ method: String, _ path: String) -> [[String: Any]] {
+        lock.withLock { requests.filter { $0.httpMethod == method && $0.url?.path == path } }.compactMap { request in
+            guard let stream = request.httpBodyStream else { return nil }
+            stream.open()
+            defer { stream.close() }
+            return try? JSONSerialization.jsonObject(with: stream) as? [String: Any]
+        }
     }
 
     static func count(_ path: String) -> Int {

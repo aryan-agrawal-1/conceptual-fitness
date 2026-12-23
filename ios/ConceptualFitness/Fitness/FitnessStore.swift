@@ -457,6 +457,8 @@ final class FitnessStore: ObservableObject {
 
     private static func loadDraft(from url: URL?) -> LocalWorkoutDraft? {
         guard let url, let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(LocalWorkoutDraft.self, from: data)
+        guard var draft = try? JSONDecoder().decode(LocalWorkoutDraft.self, from: data) else { return nil }
+        draft.editorID = draft.editorID ?? UUID().uuidString.lowercased()
+        return draft
     }
 }
