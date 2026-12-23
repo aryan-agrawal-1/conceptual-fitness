@@ -169,7 +169,7 @@ struct ExercisePickerView: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(HealthTheme.secondaryInk)
             if let media = exercise.media.first, let url = URL(string: media.url) {
-                ExerciseThumbnail(url: url)
+                ExerciseThumbnail(url: url).id(url)
             }
         }
         .frame(width: 64, height: 43)
