@@ -166,7 +166,7 @@ final class AuthTests: XCTestCase {
 @MainActor
 final class OptimisticStartTests: XCTestCase {
     private let baseURL = URL(string: "http://auth.test")!
-    private let keychain = KeychainStore(service: "com.conceptualfitness.auth.tests")
+    private let keychain = MemoryKeychain()
 
     override func setUp() async throws {
         keychain.clearTokens()
@@ -279,7 +279,7 @@ final class OptimisticStartTests: XCTestCase {
         let store = makeStore()
 
         async let verification: Void = store.bootstrap()
-        while AuthStubProtocol.count("/auth/me") == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<400 where AuthStubProtocol.count("/auth/me") == 0 { try await Task.sleep(for: .milliseconds(5)) }
         try await store.updateName(firstName: "Renamed", lastName: nil)
         await verification
 
@@ -342,6 +342,14 @@ final class OptimisticStartTests: XCTestCase {
         configuration.protocolClasses = [AuthStubProtocol.self]
         return AuthStore(baseURL: baseURL, session: URLSession(configuration: configuration), keychain: keychain)
     }
+}
+
+private final class MemoryKeychain: KeychainStore {
+    private var values: [String: String] = [:]
+
+    override func read(account: String) -> String? { values[account] }
+    override func save(_ value: String, account: String) { values[account] = value }
+    override func delete(account: String) { values[account] = nil }
 }
 
 private final class AuthStubProtocol: URLProtocol {

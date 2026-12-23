@@ -1402,7 +1402,7 @@ final class DeviceSigningKeyStore {
     }
 }
 
-final class KeychainStore {
+class KeychainStore {
     private let service: String
     private let refreshAccount = "refresh-token"
     private let deviceAccount = "device-id"
@@ -1484,7 +1484,7 @@ final class KeychainStore {
         delete(account: appleUserAccount)
     }
 
-    private func read(account: String) -> String? {
+    func read(account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -1501,7 +1501,7 @@ final class KeychainStore {
         return String(data: data, encoding: .utf8)
     }
 
-    private func save(_ value: String, account: String) {
+    func save(_ value: String, account: String) {
         let data = Data(value.utf8)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -1519,7 +1519,7 @@ final class KeychainStore {
         }
     }
 
-    private func delete(account: String) {
+    func delete(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
