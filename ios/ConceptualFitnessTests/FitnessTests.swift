@@ -1,18 +1,24 @@
 import XCTest
 @testable import ConceptualFitness
 
+private func exercise(
+    _ id: String,
+    restSeconds: Int = 90,
+    schema: String = "reps_load",
+    equipment: String = "barbell",
+    isUnilateral: Bool = false
+) throws -> FitnessExercise {
+    let json = """
+    {"id": "\(id)", "name": "Bench Press", "aliases": [], "instructions": [], "media": [], "equipment": "\(equipment)",
+     "category": null, "movement_pattern": null, "primary_muscles": ["chest"], "secondary_muscles": ["triceps"],
+     "measurement_schema": "\(schema)", "is_unilateral": \(isUnilateral), "default_rest_seconds": \(restSeconds),
+     "is_curated": true, "is_custom": false, "is_favorite": false, "use_count": 0}
+    """
+    return try JSONDecoder().decode(FitnessExercise.self, from: Data(json.utf8))
+}
+
 @MainActor
 final class FitnessTests: XCTestCase {
-    private func exercise(_ id: String, restSeconds: Int) throws -> FitnessExercise {
-        let json = """
-        {"id": "\(id)", "name": "Bench Press", "aliases": [], "instructions": [], "media": [], "equipment": "barbell",
-         "category": null, "movement_pattern": null, "primary_muscles": ["chest"], "secondary_muscles": [],
-         "measurement_schema": "reps_load", "is_unilateral": false, "default_rest_seconds": \(restSeconds),
-         "is_curated": true, "is_custom": false, "is_favorite": false, "use_count": 0}
-        """
-        return try JSONDecoder().decode(FitnessExercise.self, from: Data(json.utf8))
-    }
-
     private func withWorkout(_ body: (FitnessStore, [LocalWorkoutExercise]) throws -> Void) async throws {
         let store = FitnessStore(authStore: .signedOut, userID: "test-\(UUID().uuidString)")
         XCTAssertTrue(store.startWorkout())
@@ -139,9 +145,121 @@ final class WorkoutSavingTests: XCTestCase {
         XCTAssertEqual(store.draftStatus, .syncing)
     }
 
+    func testASaveSendsEveryRecordedValueUnderTheServersNames() async throws {
+        let store = makeStore()
+        XCTAssertTrue(store.startWorkout())
+        store.addExercise(try exercise("barbell"))
+        store.addExercise(try exercise("dumbbells", schema: "duration_load", equipment: "Dumbbell"))
+        store.addExercise(try exercise("one-arm", equipment: "Dumbbell", isUnilateral: true))
+        store.addExercise(try exercise("assisted", schema: "assisted_reps", equipment: "machine"))
+        store.addExercise(try exercise("weighted", schema: "bodyweight_reps", equipment: "body only"))
+        for exercise in try XCTUnwrap(store.draft?.exercises) {
+            store[exercise.id, exercise.sets[0].id, \.reps] = "8"
+            store[exercise.id, exercise.sets[0].id, \.load] = "20"
+            store[exercise.id, exercise.sets[0].id, \.rir] = "2"
+            store[exercise.id, exercise.sets[0].id, \.durationSeconds] = "45"
+            store[exercise.id, exercise.sets[0].id, \.distanceMeters] = "30"
+        }
+        store.updateDraft { draft in
+            draft.title = "Push"
+            draft.sessionRPE = "7"
+            draft.exercises[0].groupID = "pair"
+            draft.exercises[0].notes = "Slow"
+            draft.exercises[0].sets[0].isCompleted = true
+            draft.exercises[0].sets[0].completedAt = draft.startTime
+        }
+        let draft = try XCTUnwrap(store.draft)
+
+        await store.syncNow()
+        AuthStubProtocol.respond(to: "PUT \(workout)", status: 200, body: saved(revision: 2))
+        store.updateDraft { $0.notes = "Heavy" }
+        await store.syncNow()
+
+        let created = try XCTUnwrap(AuthStubProtocol.bodies("POST", workouts).first)
+        let updated = try XCTUnwrap(AuthStubProtocol.bodies("PUT", workout).first)
+        let shared: [String: Any] = [
+            "editor_id": try XCTUnwrap(draft.editorID),
+            "workout_type": "strength",
+            "title": "Push",
+            "start_time": FitnessDate.string(draft.startTime),
+            "timezone": TimeZone.current.identifier,
+            "status": "active",
+            "session_rpe": 7,
+            "exercises": try XCTUnwrap(created["exercises"]),
+        ]
+        XCTAssertEqual(
+            created as NSDictionary,
+            shared.merging(["client_id": draft.clientID]) { $1 } as NSDictionary
+        )
+        XCTAssertEqual(
+            updated as NSDictionary,
+            shared.merging(["revision": 1, "notes": "Heavy"]) { $1 } as NSDictionary
+        )
+
+        let exercises = try XCTUnwrap(created["exercises"] as? [[String: Any]])
+        let recorded: [String: Any] = [
+            "set_type": "working", "status": "planned", "reps": 8, "rir": 2, "load_unit": "kg",
+            "duration_seconds": 45, "distance_meters": 30,
+        ]
+        let loads: [[String: Any]] = [
+            ["load_value": 20, "status": "completed", "completed_at": FitnessDate.string(draft.startTime)],
+            ["load_value": 40, "load_per_implement": 20, "implement_count": 2],
+            ["load_value": 20, "load_per_implement": 20, "implement_count": 1, "side_count": 2],
+            ["assistance_kg": 20],
+            ["added_load_kg": 20],
+        ]
+        XCTAssertEqual(
+            exercises.map { ($0["sets"] as? [[String: Any]])?.first as NSDictionary? },
+            loads.map { recorded.merging($0) { $1 } as NSDictionary }
+        )
+        var first = exercises[0]
+        first["sets"] = nil
+        XCTAssertEqual(first as NSDictionary, [
+            "exercise_id": "barbell", "name": "Bench Press", "measurement_schema": "reps_load",
+            "group_id": "pair", "primary_muscles": ["chest"], "secondary_muscles": ["triceps"],
+            "rest_seconds": 90, "notes": "Slow",
+        ] as NSDictionary)
+    }
+
+    func testACustomExerciseIsSentUnderTheServersNames() async throws {
+        AuthStubProtocol.respond(to: "POST /fitness/exercises", status: 500, body: "{}")
+        let client = FitnessAPIClient(authStore: makeAuthStore(), userID: userID)
+
+        _ = try? await client.saveCustomExercise(
+            replacing: nil,
+            name: "Sled Push",
+            schema: "duration_distance",
+            equipment: "sled",
+            primaryMuscles: ["quads"],
+            isUnilateral: true
+        )
+
+        let sent = try XCTUnwrap(AuthStubProtocol.bodies("POST", "/fitness/exercises").first)
+        XCTAssertEqual(sent as NSDictionary, [
+            "name": "Sled Push",
+            "aliases": [],
+            "instructions": [],
+            "equipment": "sled",
+            "category": "strength",
+            "primary_muscles": ["quads"],
+            "secondary_muscles": [],
+            "measurement_schema": "duration_distance",
+            "is_unilateral": true,
+            "default_rest_seconds": 90
+        ] as NSDictionary)
+    }
+
     func testAnAutomaticRetryKeepsTheRoutineChoices() async throws {
         let store = try await startedStore()
-        store.updateDraft { $0.routineID = "routine-1" }
+        store.addExercise(try exercise("barbell"))
+        store.updateDraft { draft in
+            draft.routineID = "routine-1"
+            draft.exercises[0].sets[0].reps = "8"
+            draft.exercises[0].sets[0].load = "60"
+            draft.exercises[0].sets[0].rir = "2"
+            draft.exercises[0].sets[0].durationSeconds = "45"
+            draft.exercises[0].sets[0].distanceMeters = "30"
+        }
         AuthStubProtocol.fail("PUT \(workout)")
         try? await store.finish(saveRoutineName: "Push day", weekdays: [1, 4], updateSourceRoutine: true)
         XCTAssertEqual(AuthStubProtocol.count("\(workout)/save-as-routine"), 0)
@@ -158,7 +276,16 @@ final class WorkoutSavingTests: XCTestCase {
         let routine = try XCTUnwrap(AuthStubProtocol.bodies("POST", "\(workout)/save-as-routine").first)
         XCTAssertEqual(routine["name"] as? String, "Push day")
         XCTAssertEqual(routine["scheduled_weekdays"] as? [Int], [1, 4])
-        XCTAssertEqual(AuthStubProtocol.bodies("PUT", "/fitness/routines/routine-1").count, 1)
+        let updated = AuthStubProtocol.bodies("PUT", "/fitness/routines/routine-1")
+        XCTAssertEqual(updated.count, 1)
+        XCTAssertEqual(updated.first as NSDictionary?, [
+            "name": "Legs", "scheduled_weekdays": [Int](), "is_favorite": false, "exercises": [[
+                "exercise_id": "barbell", "name": "Bench Press", "measurement_schema": "reps_load",
+                "target_sets": 1, "target_reps_min": 8, "target_reps_max": 8, "target_load_value": 60,
+                "target_load_unit": "kg", "target_rir": 2, "target_duration_seconds": 45,
+                "target_distance_meters": 30, "rest_seconds": 90,
+            ]],
+        ] as NSDictionary)
         XCTAssertNil(relaunched.draft)
     }
 
@@ -196,16 +323,19 @@ final class WorkoutSavingTests: XCTestCase {
     }
 
     private func makeStore() -> FitnessStore {
+        FitnessStore(authStore: makeAuthStore(), userID: userID)
+    }
+
+    private func makeAuthStore() -> AuthStore {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [AuthStubProtocol.self]
         let keychain = MemoryKeychain()
         keychain.refreshToken = "refresh"
-        let authStore = AuthStore(
+        return AuthStore(
             baseURL: URL(string: "http://auth.test")!,
             session: URLSession(configuration: configuration),
             keychain: keychain
         )
-        return FitnessStore(authStore: authStore, userID: userID)
     }
 
     private func saved(revision: Int, status: String = "active") -> String {
