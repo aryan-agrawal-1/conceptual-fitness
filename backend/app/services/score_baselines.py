@@ -1,56 +1,73 @@
 from __future__ import annotations
 
-
 from dataclasses import dataclass
 from datetime import date, timedelta
+from itertools import takewhile
 from math import exp, isfinite, log
 from statistics import mean, median
 from typing import Any
+
 from sqlalchemy.orm import Session
-from app.models import (
-    DailyContext,
-    UserProfile,
-)
+
+from app.models import DailyBaseline, DailyContext, UserProfile
 from app.services.apple_health_mapping import APPLE_HEALTH_PLATFORM
-from app.services.health_dates import (
-    timezone_for_profile,
-)
-from app.services.hrv import HRV_METRIC, RMSSD, SDNN
-from app.services.score_data import cached_during_rebuild, loaded_score_data, score_data
-from app.services.score_helpers import (
+from app.services.hrv import HRV_METRIC, SDNN
+from app.services.score_data import (
+    BASELINE_VERSION,
+    SKIN_TEMPERATURE,
     STRAIN_LOAD_VERSION,
+    ScoreData,
+    cached_during_rebuild,
+)
+from app.services.score_helpers import (
     _circular_mean_minutes,
     _circular_median_minutes,
     _circular_minutes_diff,
     _circular_robust_spread,
     _core_sleep_need_minutes,
-    _date_range,
-    _get_or_create_baseline,
+    _day_type,
+    _days_before,
+    _ewma,
+    _local_minute,
     _main_sleep,
     _phase_for_count,
     _residual_load_exposure,
     _robust_spread,
-    _score_for_day,
     _sleep_efficiency,
     _sleep_source_signature,
-    _summary_for_day,
 )
 
 
-BASELINE_METRICS = (
-    "sleep_minutes",
-    "sleep_start_minute",
-    "sleep_end_minute",
-    "sleep_efficiency",
-    "heart_rate_variability",
-    "resting_heart_rate",
-    "skin_temperature_variation",
-    "respiratory_rate",
-    "oxygen_saturation",
-    "strain_load",
-    "cardio_residual_exposure",
-    "muscular_residual_exposure",
-)
+BASELINE_METHODS = {
+    "sleep_minutes": "day_type_main_sleep_median_mad",
+    "sleep_start_minute": "day_type_circular_median_mad",
+    "sleep_end_minute": "day_type_circular_median_mad",
+    "sleep_efficiency": "provider_specific_median_mad",
+    HRV_METRIC: "provider_specific_log_{hrv_type}_median_mad",
+    "resting_heart_rate": "provider_specific_median_mad",
+    SKIN_TEMPERATURE: "provider_relative_median_mad",
+    "respiratory_rate": "provider_specific_sleep_window_median_mad",
+    "oxygen_saturation": "provider_specific_median_lower_tail",
+    "strain_load": "zero_preserving_28_day_half_life_ewma",
+    "cardio_residual_exposure": "three_day_cardio_decay_median_mad",
+    "muscular_residual_exposure": "three_day_muscular_decay_median_mad",
+}
+CLOCK_METRICS = {"sleep_start_minute", "sleep_end_minute"}
+DAY_TYPE_METRICS = {"sleep_minutes", *CLOCK_METRICS}
+SLEEP_METRICS = {"sleep_efficiency", *DAY_TYPE_METRICS}
+RESIDUAL_METRICS = {"cardio_residual_exposure", "muscular_residual_exposure"}
+EXCLUDED_CONTEXTS = {
+    "illness",
+    "travel",
+    "travel_timezone_shift",
+    "sensor_anomaly",
+    "device_change",
+    "non_wear",
+    "overload",
+    "overreaching",
+}
+ALTITUDE_METRICS = {"oxygen_saturation", "respiratory_rate", "resting_heart_rate"}
+EWMA_HALF_LIFE_DAYS = 28
 
 
 @dataclass(frozen=True)
@@ -58,18 +75,6 @@ class BaselineObservation:
     day: date
     value: float
     source: str
-
-@dataclass(frozen=True)
-class BaselineCalculation:
-    observations: list[BaselineObservation]
-    exclusions: list[dict[str, Any]]
-    window_days: int
-    mean_value: float | None
-    median_value: float | None
-    spread_value: float | None
-    lower_bound: float | None
-    upper_bound: float | None
-    metadata: dict[str, Any]
 
 
 def rebuild_daily_baselines(
@@ -79,212 +84,149 @@ def rebuild_daily_baselines(
     profile: UserProfile,
     baseline_date: date,
 ) -> int:
-    with loaded_score_data(session, user_id, baseline_date) as data:
-        data.load_through(baseline_date)
-        count = _upsert_daily_baselines(
-            session, user_id=user_id, profile=profile, baseline_date=baseline_date
-        )
-        data.write_results()
+    session.flush()
+    data = ScoreData(session, profile, baseline_date)
+    data.load_through(baseline_date)
+    count = _upsert_daily_baselines(data, baseline_date)
+    data.write_results()
     return count
 
 
-def _upsert_daily_baselines(
-    session: Session,
-    *,
-    user_id: str,
-    profile: UserProfile,
-    baseline_date: date,
-) -> int:
-    count = 0
-    for metric in BASELINE_METRICS:
-        calculation = _calculate_personal_baseline(
-            session,
-            user_id=user_id,
-            profile=profile,
-            metric=metric,
-            baseline_date=baseline_date,
-        )
-        baseline = _get_or_create_baseline(session, user_id, baseline_date, metric)
-        baseline.window_days = calculation.window_days
-        baseline.valid_day_count = len(calculation.observations)
-        baseline.confidence_phase = _baseline_confidence_phase(calculation)
-        baseline.included_dates = [item.day.isoformat() for item in calculation.observations]
-        baseline.exclusions = calculation.exclusions
-        baseline.mean_value = calculation.mean_value
-        baseline.median_value = calculation.median_value
-        baseline.spread_value = calculation.spread_value
-        baseline.lower_bound = calculation.lower_bound
-        baseline.upper_bound = calculation.upper_bound
-        baseline.metadata_json = calculation.metadata
-        session.add(baseline)
-        count += 1
-    return count
+def _upsert_daily_baselines(data: ScoreData, day: date) -> int:
+    for metric in BASELINE_METHODS:
+        calculation = _calculate_personal_baseline(data, day, metric)
+        baseline = data.baselines.get((day, metric))
+        if baseline is None:
+            baseline = DailyBaseline(
+                user_id=data.user_id,
+                baseline_date=day,
+                metric=metric,
+                algorithm_version=BASELINE_VERSION,
+            )
+            data.baselines[day, metric] = baseline
+        for column, value in calculation.items():
+            setattr(baseline, column, value)
+        data.session.add(baseline)
+    return len(BASELINE_METHODS)
 
 
-def _calculate_personal_baseline(
-    session: Session,
-    *,
-    user_id: str,
-    profile: UserProfile,
-    metric: str,
-    baseline_date: date,
-) -> BaselineCalculation:
-    window_days = _baseline_window_days(metric)
-    hrv_type = (
-        score_data(session, user_id, baseline_date).hrv_type_on(baseline_date)
-        if metric == HRV_METRIC
-        else None
-    )
-    observations, exclusions = _baseline_observations(
-        session,
-        user_id=user_id,
-        profile=profile,
-        metric=metric,
-        baseline_date=baseline_date,
-        window_days=window_days,
-        hrv_type=hrv_type,
-    )
-    if metric in {"cardio_residual_exposure", "muscular_residual_exposure"} and len(observations) < 28:
-        window_days = 60
-        observations, exclusions = _baseline_observations(
-            session,
-            user_id=user_id,
-            profile=profile,
-            metric=metric,
-            baseline_date=baseline_date,
-            window_days=window_days,
-        )
+def _calculate_personal_baseline(data: ScoreData, day: date, metric: str) -> dict[str, Any]:
+    window_days = 28 if metric in DAY_TYPE_METRICS else 60
+    hrv_type = data.hrv_type_on(day) if metric == HRV_METRIC else None
+    observations, exclusions = _baseline_observations(data, day, metric, window_days, hrv_type)
     observations, source_metadata = _source_consistent_observations(observations)
     observations = _drop_observation_outliers(observations, metric)
     values = [item.value for item in observations]
+    latest_day = observations[-1].day if observations else None
     metadata: dict[str, Any] = {
-        "method": _baseline_method(metric, hrv_type),
+        "method": BASELINE_METHODS[metric].format(hrv_type=hrv_type),
         "reference_window_days": window_days,
         "recent_trend": _recent_baseline_trend(values, metric),
-        "latest_observation_date": observations[-1].day.isoformat() if observations else None,
-        "days_since_latest_observation": (
-            (baseline_date - observations[-1].day).days if observations else None
-        ),
+        "latest_observation_date": latest_day.isoformat() if latest_day else None,
+        "days_since_latest_observation": (day - latest_day).days if latest_day else None,
         **source_metadata,
     }
-    if metric in {"sleep_minutes", "sleep_start_minute", "sleep_end_minute"}:
-        metadata["day_type"] = "free_day" if baseline_date.weekday() >= 5 else "workday"
+    if metric in DAY_TYPE_METRICS:
+        metadata["day_type"] = _day_type(day)
     if metric == "sleep_minutes":
-        metadata["adequacy_target_minutes"] = _core_sleep_need_minutes(profile, baseline_date)
+        metadata["adequacy_target_minutes"] = _core_sleep_need_minutes(data.profile, day)
         metadata["naps_included"] = False
-    if metric == "skin_temperature_variation":
+    if metric == SKIN_TEMPERATURE:
         metadata["provider_relative_measurement"] = True
         metadata["cycle_aware"] = False
     if metric == "strain_load":
-        metadata["weekday"] = baseline_date.weekday()
-        metadata["weekday_recent_mean"] = _weekday_mean(observations, baseline_date.weekday())
-        metadata["missing_days_are_zero"] = False
-        metadata["genuine_rest_days_are_zero"] = True
-    if metric in {"cardio_residual_exposure", "muscular_residual_exposure"}:
+        metadata["weekday"] = day.weekday()
+        metadata["weekday_recent_mean"] = _weekday_mean(observations, day.weekday())
+    if metric == "strain_load" or metric in RESIDUAL_METRICS:
         metadata["missing_days_are_zero"] = False
         metadata["genuine_rest_days_are_zero"] = True
 
-    if not values:
-        return BaselineCalculation(
-            observations=observations,
-            exclusions=exclusions,
-            window_days=window_days,
-            mean_value=None,
-            median_value=None,
-            spread_value=None,
-            lower_bound=None,
-            upper_bound=None,
-            metadata=metadata,
-        )
+    statistics = (None,) * 5
+    if values:
+        statistics = map(float, _baseline_statistics(values, metric, hrv_type, metadata))
+    average, centre, spread, lower, upper = statistics
+    phase = _phase_for_count(len(observations))
+    if phase == "personalized" and not metadata["source_consistent"]:
+        phase = "calibrating"
+    return {
+        "window_days": window_days,
+        "valid_day_count": len(observations),
+        "confidence_phase": phase,
+        "included_dates": [item.day.isoformat() for item in observations],
+        "exclusions": exclusions,
+        "mean_value": average,
+        "median_value": centre,
+        "spread_value": spread,
+        "lower_bound": lower,
+        "upper_bound": upper,
+        "metadata_json": metadata,
+    }
 
-    if metric in {"sleep_start_minute", "sleep_end_minute"}:
+
+def _baseline_statistics(
+    values: list[float],
+    metric: str,
+    hrv_type: str | None,
+    metadata: dict[str, Any],
+) -> tuple[float, float, float, float, float]:
+    if metric in CLOCK_METRICS:
         centre = _circular_median_minutes(values)
         spread = _circular_robust_spread(values, centre)
-        avg = _circular_mean_minutes(values)
-        lower, upper = (centre - 2 * spread) % 1440, (centre + 2 * spread) % 1440
-    elif metric == "heart_rate_variability":
-        positive = [value for value in values if value > 0]
-        log_values = [log(value) for value in positive]
-        centre_log = float(median(log_values))
-        spread_log = _robust_spread(log_values)
-        centre = exp(centre_log)
-        avg = exp(mean(log_values))
-        lower = exp(centre_log - 2 * spread_log)
-        upper = exp(centre_log + 2 * spread_log)
-        spread = (upper - lower) / 4
+        average = _circular_mean_minutes(values)
+        return average, centre, spread, (centre - 2 * spread) % 1440, (centre + 2 * spread) % 1440
+
+    if metric == HRV_METRIC:
+        log_values = [log(value) for value in values]
+        log_centre = float(median(log_values))
+        log_spread = _robust_spread(log_values)
+        lower = exp(log_centre - 2 * log_spread)
+        upper = exp(log_centre + 2 * log_spread)
         metadata["transform"] = f"natural_log_{hrv_type}"
         metadata["hrv_measurement_type"] = hrv_type
-        metadata["log_spread"] = spread_log
-    elif metric == "oxygen_saturation":
-        centre = float(median(values))
-        avg = float(mean(values))
-        spread = _robust_spread(values)
-        lower = _percentile(values, 0.10)
-        upper = 100.0
-        metadata["lower_tail_percentile"] = 10
-        metadata["one_sided"] = "lower"
-    elif metric == "strain_load":
-        centre = _ewma(values, half_life=28)
-        avg = float(mean(values))
-        spread = _robust_spread(values)
-        lower = max(0.0, centre - 2 * spread)
-        upper = centre + 2 * spread
-        metadata["ewma_half_life_days"] = 28
-    elif metric == "skin_temperature_variation" and APPLE_HEALTH_PLATFORM in (metadata.get("source") or ""):
-        centre = 0.0
-        avg = float(mean(values))
+        metadata["log_spread"] = log_spread
+        return exp(mean(log_values)), exp(log_centre), (upper - lower) / 4, lower, upper
+
+    average = float(mean(values))
+    if metric == SKIN_TEMPERATURE and APPLE_HEALTH_PLATFORM in (metadata["source"] or ""):
         spread = float(median(abs(value) for value in values) * 1.4826)
-        lower = -2 * spread
-        upper = 2 * spread
         metadata["method"] = "apple_wrist_temperature_rolling_median_reference"
         metadata["reference_centre_fixed"] = True
-    else:
-        centre = float(median(values))
-        avg = float(mean(values))
-        spread = _robust_spread(values)
-        lower = centre - 2 * spread if spread > 0 else centre
-        upper = centre + 2 * spread if spread > 0 else centre
-        if metric == "sleep_efficiency":
-            lower, upper = max(0.0, lower), min(1.0, upper)
+        return average, 0.0, spread, -2 * spread, 2 * spread
 
-    return BaselineCalculation(
-        observations=observations,
-        exclusions=exclusions,
-        window_days=window_days,
-        mean_value=float(avg),
-        median_value=float(centre),
-        spread_value=float(spread),
-        lower_bound=float(lower),
-        upper_bound=float(upper),
-        metadata=metadata,
-    )
+    centre = float(median(values))
+    spread = _robust_spread(values)
+    if metric == "oxygen_saturation":
+        metadata["lower_tail_percentile"] = 10
+        metadata["one_sided"] = "lower"
+        return average, centre, spread, _percentile(values, 0.10), 100.0
+    if metric == "strain_load":
+        centre = _ewma(values, 1 - exp(log(0.5) / EWMA_HALF_LIFE_DAYS))
+        metadata["ewma_half_life_days"] = EWMA_HALF_LIFE_DAYS
+        return average, centre, spread, max(0.0, centre - 2 * spread), centre + 2 * spread
+    lower = centre - 2 * spread if spread > 0 else centre
+    upper = centre + 2 * spread if spread > 0 else centre
+    if metric == "sleep_efficiency":
+        lower, upper = max(0.0, lower), min(1.0, upper)
+    return average, centre, spread, lower, upper
 
 
 def _baseline_observations(
-    session: Session,
-    *,
-    user_id: str,
-    profile: UserProfile,
-    metric: str,
+    data: ScoreData,
     baseline_date: date,
+    metric: str,
     window_days: int,
-    hrv_type: str | None = None,
+    hrv_type: str | None,
 ) -> tuple[list[BaselineObservation], list[dict[str, Any]]]:
     exclusions: list[dict[str, Any]] = []
     observations: list[BaselineObservation] = []
-    start = baseline_date - timedelta(days=window_days)
-    end = baseline_date - timedelta(days=1)
-    expected_day_type = "free_day" if baseline_date.weekday() >= 5 else "workday"
-    for day in _date_range(start, end):
+    for day in _days_before(baseline_date, window_days):
         if (
-            metric in {"sleep_minutes", "sleep_start_minute", "sleep_end_minute"}
-            and ("free_day" if day.weekday() >= 5 else "workday") != expected_day_type
-            and _baseline_context_exclusion(session, user_id, day, metric) is None
+            metric in DAY_TYPE_METRICS
+            and _day_type(day) != _day_type(baseline_date)
+            and _baseline_context_exclusion(data, day, metric) is None
         ):
             continue
-        observation, exclusion = _baseline_observation(
-            session, user_id, profile, day, metric, hrv_type
-        )
+        observation, exclusion = _baseline_observation(data, day, metric, hrv_type)
         if observation is not None:
             observations.append(observation)
         else:
@@ -294,128 +236,80 @@ def _baseline_observations(
 
 @cached_during_rebuild
 def _baseline_observation(
-    session: Session,
-    user_id: str,
-    profile: UserProfile,
+    data: ScoreData,
     day: date,
     metric: str,
     hrv_type: str | None,
 ) -> tuple[BaselineObservation | None, str | None]:
-    context_exclusion = _baseline_context_exclusion(session, user_id, day, metric)
+    context_exclusion = _baseline_context_exclusion(data, day, metric)
     if context_exclusion:
         return None, context_exclusion
-    value = _metric_value_for_baseline(session, user_id, profile, day, metric, hrv_type=hrv_type)
-    if value is None or not isfinite(value) or (metric == "heart_rate_variability" and value <= 0):
+    value = _metric_value_for_baseline(data, day, metric, hrv_type)
+    if value is None or not isfinite(value) or (metric == HRV_METRIC and value <= 0):
         return None, "missing_metric"
-    summary = _summary_for_day(session, user_id, day)
+    summary = data.summaries.get(day)
     if (
         summary
         and summary.data_quality == "missing"
-        and metric
-        not in {
-            "sleep_minutes",
-            "sleep_start_minute",
-            "sleep_end_minute",
-            "sleep_efficiency",
-            "strain_load",
-        }
+        and metric != "strain_load"
+        and metric not in SLEEP_METRICS
     ):
         return None, "missing_daily_summary"
-    source = _metric_source_for_day(session, user_id, day, metric, hrv_type=hrv_type)
+    source = _metric_source_for_day(data, day, metric, hrv_type)
     return BaselineObservation(day=day, value=value, source=source), None
 
 
 def _metric_value_for_baseline(
-    session: Session,
-    user_id: str,
-    profile: UserProfile,
+    data: ScoreData,
     day: date,
     metric: str,
-    *,
-    hrv_type: str | None = None,
+    hrv_type: str | None,
 ) -> float | None:
-    summary = _summary_for_day(session, user_id, day)
     if metric == "strain_load":
-        score = _score_for_day(session, user_id, day, "strain", STRAIN_LOAD_VERSION)
-        return score.value if score and score.value is not None else None
-    if metric in {"cardio_residual_exposure", "muscular_residual_exposure"}:
-        channel = metric.removesuffix("_residual_exposure")
-        exposure = _residual_load_exposure(session, user_id, day, channel)
+        score = data.scores.get((day, "strain"))
+        return score.value if score else None
+    if metric in RESIDUAL_METRICS:
+        exposure = _residual_load_exposure(data, day, metric.removesuffix("_residual_exposure"))
         return exposure[0] if exposure is not None else None
-    if metric in {
-        "sleep_minutes",
-        "sleep_start_minute",
-        "sleep_end_minute",
-        "sleep_efficiency",
-    }:
-        sleep = _main_sleep(session, user_id, day)
-        if sleep is None:
-            return None
-        if metric == "sleep_minutes":
-            return float(sleep.minutes_asleep) if sleep.minutes_asleep is not None else None
-        if metric == "sleep_efficiency":
-            return _sleep_efficiency(sleep)
-        tz = timezone_for_profile(profile)
-        dt = sleep.start_time if metric == "sleep_start_minute" else sleep.end_time
-        if dt.tzinfo is None:
-            return dt.hour * 60 + dt.minute
-        local = dt.astimezone(tz)
-        return local.hour * 60 + local.minute
-    if metric == "skin_temperature_variation":
-        values = score_data(session, user_id, day).skin_temperatures.get(day)
-        return float(mean(values)) if values else None
-    if summary is None:
-        return None
+    if metric in SLEEP_METRICS:
+        sleep = _main_sleep(data, day)
+        return _sleep_metric_value(data, sleep, metric) if sleep is not None else None
+    if metric == SKIN_TEMPERATURE:
+        return _mean_skin_temperature(data, day)
+    summary = data.summaries.get(day)
     if metric == HRV_METRIC:
-        value = summary.hrv_sdnn if hrv_type == SDNN else summary.hrv_rmssd
-    else:
-        value = getattr(summary, metric, None)
+        metric = "hrv_sdnn" if hrv_type == SDNN else "hrv_rmssd"
+    value = getattr(summary, metric, None)
     return float(value) if value is not None else None
 
 
-def _baseline_window_days(metric: str) -> int:
-    if metric in {"sleep_minutes", "sleep_start_minute", "sleep_end_minute"}:
-        return 28
-    return 60
+def _sleep_metric_value(data: ScoreData, sleep: Any, metric: str) -> float | None:
+    if metric == "sleep_minutes":
+        return float(sleep.minutes_asleep) if sleep.minutes_asleep is not None else None
+    if metric == "sleep_efficiency":
+        return _sleep_efficiency(sleep)
+    moment = sleep.start_time if metric == "sleep_start_minute" else sleep.end_time
+    return _local_minute(data.profile, moment)
 
 
-def _baseline_method(metric: str, hrv_type: str | None = None) -> str:
-    if metric == HRV_METRIC:
-        return f"provider_specific_log_{hrv_type or RMSSD}_median_mad"
-    return {
-        "sleep_minutes": "day_type_main_sleep_median_mad",
-        "sleep_start_minute": "day_type_circular_median_mad",
-        "sleep_end_minute": "day_type_circular_median_mad",
-        "sleep_efficiency": "provider_specific_median_mad",
-        "resting_heart_rate": "provider_specific_median_mad",
-        "skin_temperature_variation": "provider_relative_median_mad",
-        "respiratory_rate": "provider_specific_sleep_window_median_mad",
-        "oxygen_saturation": "provider_specific_median_lower_tail",
-        "strain_load": "zero_preserving_28_day_half_life_ewma",
-        "cardio_residual_exposure": "three_day_cardio_decay_median_mad",
-        "muscular_residual_exposure": "three_day_muscular_decay_median_mad",
-    }[metric]
+def _mean_skin_temperature(data: ScoreData, day: date) -> float | None:
+    values = data.skin_temperatures.get(day)
+    return float(mean(values)) if values else None
 
 
 def _metric_source_for_day(
-    session: Session,
-    user_id: str,
+    data: ScoreData,
     day: date,
     metric: str,
-    *,
     hrv_type: str | None = None,
 ) -> str:
-    if metric in {"strain_load", "cardio_residual_exposure", "muscular_residual_exposure"}:
+    if metric == "strain_load" or metric in RESIDUAL_METRICS:
         return STRAIN_LOAD_VERSION
-    if metric.startswith("sleep_"):
-        sleep = _main_sleep(session, user_id, day)
-        if sleep is None:
-            return "unknown"
-        signature = _sleep_source_signature(session, sleep)
+    sleep = _main_sleep(data, day)
+    if metric in SLEEP_METRICS:
+        signature = _sleep_source_signature(data, sleep) if sleep is not None else None
         return ":".join(signature) if signature else "unknown"
-    data = score_data(session, user_id, day)
-    sleep = _main_sleep(session, user_id, day) if hrv_type == SDNN else None
-    if sleep is not None:
+    if hrv_type == SDNN and sleep is not None:
         sources = data.sleep_sdnn_sources.get(sleep.id)
     else:
         sources = data.metric_sources.get((metric, hrv_type, day))
@@ -428,12 +322,8 @@ def _source_consistent_observations(
     if not observations:
         return [], {"source": None, "source_consistent": False}
     latest_source = observations[-1].source
-    start_index = 0
-    for index in range(len(observations) - 2, -1, -1):
-        if observations[index].source != latest_source:
-            start_index = index + 1
-            break
-    comparable = observations[start_index:]
+    comparable = list(takewhile(lambda item: item.source == latest_source, reversed(observations)))
+    comparable.reverse()
     return comparable, {
         "source": latest_source,
         "source_consistent": latest_source != "unknown",
@@ -448,25 +338,20 @@ def _drop_observation_outliers(
     if len(observations) < 8 or metric == "strain_load":
         return observations
     values = [item.value for item in observations]
-    if metric in {"sleep_start_minute", "sleep_end_minute"}:
+    if metric in CLOCK_METRICS:
         centre = _circular_median_minutes(values)
         spread = _circular_robust_spread(values, centre)
-        if spread == 0:
-            return observations
-        return [
-            item
-            for item in observations
-            if _circular_minutes_diff(item.value, centre) <= 4 * spread
-        ]
-    transformed = [log(value) for value in values] if metric == "heart_rate_variability" else values
-    centre = float(median(transformed))
-    spread = _robust_spread(transformed)
+        distances = [_circular_minutes_diff(value, centre) for value in values]
+    else:
+        if metric == HRV_METRIC:
+            values = [log(value) for value in values]
+        centre = float(median(values))
+        spread = _robust_spread(values)
+        distances = [abs(value - centre) for value in values]
     if spread == 0:
         return observations
     return [
-        item
-        for item, transformed_value in zip(observations, transformed)
-        if abs(transformed_value - centre) <= 4 * spread
+        item for item, distance in zip(observations, distances) if distance <= 4 * spread
     ]
 
 
@@ -474,9 +359,9 @@ def _recent_baseline_trend(values: list[float], metric: str) -> dict[str, Any]:
     recent = values[-7:]
     if not recent:
         return {"valid_readings": 0, "value": None}
-    if metric in {"sleep_start_minute", "sleep_end_minute"}:
+    if metric in CLOCK_METRICS:
         value = _circular_mean_minutes(recent)
-    elif metric == "heart_rate_variability":
+    elif metric == HRV_METRIC:
         value = exp(mean([log(item) for item in recent]))
     else:
         value = mean(recent)
@@ -488,97 +373,50 @@ def _weekday_mean(observations: list[BaselineObservation], weekday: int) -> floa
     return round(float(mean(values)), 4) if values else None
 
 
-def _ewma(values: list[float], *, half_life: float) -> float:
-    alpha = 1 - exp(log(0.5) / half_life)
-    result = float(values[0])
-    for value in values[1:]:
-        result = alpha * value + (1 - alpha) * result
-    return result
-
-
 def _percentile(values: list[float], quantile: float) -> float:
     ordered = sorted(values)
-    if len(ordered) == 1:
-        return float(ordered[0])
     position = (len(ordered) - 1) * quantile
     lower_index = int(position)
     upper_index = min(lower_index + 1, len(ordered) - 1)
     fraction = position - lower_index
-    return float(ordered[lower_index] + fraction * (ordered[upper_index] - ordered[lower_index]))
+    return ordered[lower_index] + fraction * (ordered[upper_index] - ordered[lower_index])
 
 
-def _baseline_confidence_phase(calculation: BaselineCalculation) -> str:
-    phase = _phase_for_count(len(calculation.observations))
-    if calculation.metadata.get("source_consistent") is False and phase == "personalized":
-        return "calibrating"
-    return phase
-
-
-def _detect_timezone_shift_context(
-    session: Session,
-    *,
-    user_id: str,
-    profile: UserProfile,
-    day: date,
-) -> None:
-    current_sleep = _main_sleep(session, user_id, day)
-    previous_sleep = _main_sleep(session, user_id, day - timedelta(days=1))
-    if not current_sleep or not previous_sleep:
+def _detect_timezone_shift_context(data: ScoreData, day: date) -> None:
+    sleeps = _main_sleep(data, day), _main_sleep(data, day - timedelta(days=1))
+    if None in sleeps:
         return
-    if not current_sleep.end_time.tzinfo or not previous_sleep.end_time.tzinfo:
-        return
-    current_offset = current_sleep.end_time.utcoffset()
-    previous_offset = previous_sleep.end_time.utcoffset()
+    current_offset, previous_offset = (sleep.end_time.utcoffset() for sleep in sleeps)
     if current_offset is None or previous_offset is None:
         return
     shift_hours = abs((current_offset - previous_offset).total_seconds()) / 3600
     if shift_hours < 2:
         return
-    contexts = score_data(session, user_id, day).contexts[day]
+    contexts = data.contexts[day]
     if any(
         context.context_type == "travel_timezone_shift" and context.source == "automatic"
         for context in contexts
     ):
         return
     shift = DailyContext(
-        user_id=user_id,
+        user_id=data.user_id,
         context_date=day,
         context_type="travel_timezone_shift",
         source="automatic",
         severity="moderate",
         value={
             "shift_hours": shift_hours,
-            "profile_timezone": profile.timezone,
+            "profile_timezone": data.profile.timezone,
         },
     )
-    session.add(shift)
+    data.session.add(shift)
     contexts.append(shift)
 
 
-def _baseline_context_exclusion(
-    session: Session,
-    user_id: str,
-    day: date,
-    metric: str,
-) -> str | None:
-    contexts = score_data(session, user_id, day).contexts.get(day, [])
-    excluded_types = {
-        "illness",
-        "travel",
-        "travel_timezone_shift",
-        "sensor_anomaly",
-        "device_change",
-        "non_wear",
-        "overload",
-        "overreaching",
-    }
-    for context in contexts:
-        if context.context_type in excluded_types:
+def _baseline_context_exclusion(data: ScoreData, day: date, metric: str) -> str | None:
+    for context in data.contexts.get(day, []):
+        if context.context_type in EXCLUDED_CONTEXTS:
             return context.context_type
-        if context.context_type == "altitude" and metric in {
-            "oxygen_saturation",
-            "respiratory_rate",
-            "resting_heart_rate",
-        }:
+        if context.context_type == "altitude" and metric in ALTITUDE_METRICS:
             return context.context_type
     return None

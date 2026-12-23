@@ -25,12 +25,8 @@ def hrv_measurement(payload: dict[str, Any]) -> tuple[float | None, str | None]:
     return None, None
 
 
-def approved_hrv_platforms() -> set[str]:
-    return APPROVED_HRV_PLATFORMS
-
-
 def hrv_source_approved(source_platform: str | None) -> bool:
-    return source_platform in approved_hrv_platforms()
+    return source_platform in APPROVED_HRV_PLATFORMS
 
 
 def hrv_value_of_type(summary: Any, measurement_type: str | None) -> float | None:
