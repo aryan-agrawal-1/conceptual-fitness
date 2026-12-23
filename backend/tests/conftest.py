@@ -4,11 +4,13 @@ import os
 import base64
 from collections.abc import Generator
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from fastapi.testclient import TestClient
 
 
 APPLE_TEST_KEY = ec.generate_private_key(ec.SECP256R1())
@@ -57,7 +59,10 @@ os.environ.update(
     }
 )
 
+from app.core.security import generate_app_token, token_digest, utcnow  # noqa: E402
 from app.db.session import Base, SessionLocal, engine  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models import SensitiveActionGrant, SignInIdentity, User, UserProfile  # noqa: E402
 from app.services.app_auth import create_app_auth_code, device_id_digest, exchange_auth_code  # noqa: E402
 
 
@@ -119,3 +124,64 @@ def auth_headers(session):
         return {"Authorization": f"Bearer {token_pair.access_token}"}
 
     return _headers
+
+
+@pytest.fixture
+def signed_in(auth_headers):
+    def _client(user, **options) -> TestClient:
+        return TestClient(app, headers=auth_headers(user, **options))
+
+    return _client
+
+
+@pytest.fixture
+def make_user(session):
+    def _user(email: str | None = None, *, profile: dict | None = None, **fields) -> User:
+        user = User(email=email, **fields)
+        session.add(user)
+        session.flush()
+        if profile is not None:
+            session.add(UserProfile(user_id=user.id, **profile))
+        session.commit()
+        return user
+
+    return _user
+
+
+@pytest.fixture
+def make_identity_user(session, make_user):
+    def _user(provider: str, subject: str, *, token: str | None = None, **fields) -> User:
+        user = make_user(**fields)
+        session.add(
+            SignInIdentity(
+                user_id=user.id,
+                provider=provider,
+                subject=subject,
+                encrypted_refresh_token=token,
+            )
+        )
+        session.commit()
+        return user
+
+    return _user
+
+
+@pytest.fixture
+def verified_grant(session):
+    def _grant(user, purpose: str, *, device_id: str, session_id: str | None = None) -> str:
+        token = generate_app_token()
+        session.add(
+            SensitiveActionGrant(
+                user_id=user.id,
+                device_id_hash=device_id_digest(device_id),
+                session_id=session_id,
+                purpose=purpose,
+                token_hash=token_digest(token),
+                expires_at=utcnow() + timedelta(minutes=5),
+                verified_at=utcnow(),
+            )
+        )
+        session.commit()
+        return token
+
+    return _grant
