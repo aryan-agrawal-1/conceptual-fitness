@@ -267,6 +267,26 @@ final class OptimisticStartTests: XCTestCase {
         }
     }
 
+    func testANameSavedDuringVerificationIsKept() async throws {
+        seed()
+        AuthStubProtocol.respond(to: "/auth/me", status: 200, body: try encoded(.preview), delay: 0.4)
+        let renamed = AuthSession(
+            user: AuthUser(id: "preview", email: "preview@example.com", firstName: "Renamed", lastName: nil),
+            healthConnection: AuthSession.preview.healthConnection,
+            profile: AuthSession.preview.profile
+        )
+        AuthStubProtocol.respond(to: "PATCH /auth/me", status: 200, body: try encoded(renamed))
+        let store = makeStore()
+
+        async let verification: Void = store.bootstrap()
+        while AuthStubProtocol.count("/auth/me") == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        try await store.updateName(firstName: "Renamed", lastName: nil)
+        await verification
+
+        XCTAssertEqual(store.state, .authenticated(renamed))
+        XCTAssertEqual(keychain.cachedSession(baseURL: baseURL), renamed)
+    }
+
     func testRequestsDuringVerificationShareOneRefresh() async throws {
         seed()
         let store = makeStore()
@@ -310,8 +330,11 @@ final class OptimisticStartTests: XCTestCase {
             to: "/auth/refresh", status: 200,
             body: #"{"access_token": "access-2", "refresh_token": "refresh-2", "token_type": "bearer", "expires_in": 900}"#
         )
-        let session = try? JSONEncoder().encode(AuthSession.preview)
-        AuthStubProtocol.respond(to: "/auth/me", status: 200, body: String(decoding: session ?? Data(), as: UTF8.self))
+        AuthStubProtocol.respond(to: "/auth/me", status: 200, body: (try? encoded(.preview)) ?? "")
+    }
+
+    private func encoded(_ session: AuthSession) throws -> String {
+        String(decoding: try JSONEncoder().encode(session), as: UTF8.self)
     }
 
     private func makeStore() -> AuthStore {
@@ -325,6 +348,7 @@ private final class AuthStubProtocol: URLProtocol {
     private struct Stub {
         let status: Int
         let body: String
+        var delay = 0.05
     }
 
     private static let lock = NSLock()
@@ -338,8 +362,8 @@ private final class AuthStubProtocol: URLProtocol {
         }
     }
 
-    static func respond(to path: String, status: Int, body: String) {
-        lock.withLock { stubs[path] = Stub(status: status, body: body) }
+    static func respond(to path: String, status: Int, body: String, delay: Double = 0.05) {
+        lock.withLock { stubs[path] = Stub(status: status, body: body, delay: delay) }
     }
 
     static func fail(_ path: String) {
@@ -363,9 +387,9 @@ private final class AuthStubProtocol: URLProtocol {
         let path = request.url?.path ?? ""
         let stub = Self.lock.withLock {
             Self.requests.append(request)
-            return Self.stubs[path] ?? Stub(status: 200, body: "{}")
+            return Self.stubs["\(request.httpMethod ?? "") \(path)"] ?? Self.stubs[path] ?? Stub(status: 200, body: "{}")
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { [self] in
+        DispatchQueue.global().asyncAfter(deadline: .now() + (stub?.delay ?? 0.05)) { [self] in
             guard let stub, let url = request.url,
                   let response = HTTPURLResponse(url: url, statusCode: stub.status, httpVersion: nil, headerFields: nil)
             else {

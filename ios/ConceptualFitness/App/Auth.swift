@@ -175,6 +175,8 @@ final class AuthStore: ObservableObject {
     private var bootstrapTask: Task<Void, Never>?
     private var credentialRevision = 0
     private var launchRevocationCheck: Task<Bool, Never>?
+    private var sessionRequests = 0
+    private var latestSessionRequest = 0
     private static let deletionDeadlineKey = "accountDeletion.scheduledFor"
     private static let deletionProviderKey = "accountDeletion.signInProvider"
 
@@ -467,12 +469,13 @@ final class AuthStore: ObservableObject {
     }
 
     func updateName(firstName: String, lastName: String?) async throws {
+        let request = nextSessionRequest()
         let response: AuthMeResponse = try await authenticatedJSON(
             path: "/auth/me",
             method: "PATCH",
             body: NameUpdateRequest(firstName: firstName, lastName: lastName)
         )
-        setAuthenticated(response.session)
+        setAuthenticated(response.session, from: request)
     }
 
     func sensitiveActionGrant(for purpose: SensitiveActionPurpose) async throws -> String {
@@ -718,13 +721,21 @@ final class AuthStore: ObservableObject {
     @discardableResult
     private func loadMe() async throws -> AuthSession {
         let revision = credentialRevision
+        let request = nextSessionRequest()
         let me: AuthMeResponse = try await authenticatedRequest(path: "/auth/me")
         guard revision == credentialRevision else { throw CancellationError() }
-        setAuthenticated(me.session)
+        setAuthenticated(me.session, from: request)
         return me.session
     }
 
-    private func setAuthenticated(_ session: AuthSession) {
+    private func nextSessionRequest() -> Int {
+        sessionRequests += 1
+        return sessionRequests
+    }
+
+    private func setAuthenticated(_ session: AuthSession, from request: Int) {
+        guard request > latestSessionRequest else { return }
+        latestSessionRequest = request
         if keychain.cachedSession(baseURL: baseURL) != session {
             keychain.cacheSession(session, baseURL: baseURL)
         }
