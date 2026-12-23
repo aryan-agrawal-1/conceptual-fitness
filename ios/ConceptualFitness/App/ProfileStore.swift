@@ -22,6 +22,7 @@ final class ProfileStore: ObservableObject {
     private static let path = "/profile"
     private let logger = Logger(subsystem: "ConceptualFitness", category: "Profile")
     private let userID: String
+    private(set) var hasLoaded = false
 
     init(authStore: AuthStore, userID: String) {
         self.authStore = authStore
@@ -38,6 +39,7 @@ final class ProfileStore: ObservableObject {
             let (response, data) = try await fetch(URLRequest(url: authStore.baseURL.appending(path: Self.path)))
             guard !Task.isCancelled, startedRevision == revision else { return }
             remember(response, data)
+            hasLoaded = true
             if profile != response { profile = response }
             if loadError != nil { loadError = nil }
         } catch {
@@ -54,6 +56,7 @@ final class ProfileStore: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (response, data) = try await fetch(request)
         remember(response, data)
+        hasLoaded = true
         revision += 1
         profile = response
         loadError = nil

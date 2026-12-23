@@ -118,7 +118,7 @@ struct ProfileView: View {
             await refreshConnection()
         }
         .task {
-            if store.profile == nil { await store.load() }
+            if !store.hasLoaded { await store.load() }
             await refreshConnection()
         }
         .confirmationDialog("Sign out of this device?", isPresented: $confirmsSignOut, titleVisibility: .visible) {
