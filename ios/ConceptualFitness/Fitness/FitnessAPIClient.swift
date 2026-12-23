@@ -193,7 +193,9 @@ struct FitnessAPIClient {
         var request = try urlRequest(path, method: method)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
-            request.httpBody = try JSONEncoder().encode(body)
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            request.httpBody = try encoder.encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let data = try await authStore.authenticatedData(for: request)
@@ -224,26 +226,11 @@ private struct CustomExerciseBody: Encodable {
     let measurementSchema: String
     let isUnilateral: Bool
     let defaultRestSeconds: Int
-
-    enum CodingKeys: String, CodingKey {
-        case name, aliases, instructions, equipment, category
-        case movementPattern = "movement_pattern"
-        case primaryMuscles = "primary_muscles"
-        case secondaryMuscles = "secondary_muscles"
-        case measurementSchema = "measurement_schema"
-        case isUnilateral = "is_unilateral"
-        case defaultRestSeconds = "default_rest_seconds"
-    }
 }
 
 private struct SaveRoutineBody: Encodable {
     let name: String
     let scheduledWeekdays: [Int]
-
-    enum CodingKeys: String, CodingKey {
-        case name
-        case scheduledWeekdays = "scheduled_weekdays"
-    }
 }
 
 private struct FitnessRoutineWriteBody: Encodable {
@@ -259,12 +246,6 @@ private struct FitnessRoutineWriteBody: Encodable {
         scheduledWeekdays = routine.scheduledWeekdays
         isFavorite = routine.isFavorite
         exercises = draft.exercises.map(FitnessRoutineExerciseBody.init)
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case name, notes, exercises
-        case scheduledWeekdays = "scheduled_weekdays"
-        case isFavorite = "is_favorite"
     }
 }
 
@@ -305,22 +286,6 @@ private struct FitnessRoutineExerciseBody: Encodable {
         restSeconds = exercise.restSeconds
         notes = exercise.notes.nilIfBlank
     }
-
-    enum CodingKeys: String, CodingKey {
-        case name, notes
-        case exerciseID = "exercise_id"
-        case measurementSchema = "measurement_schema"
-        case groupID = "group_id"
-        case targetSets = "target_sets"
-        case targetRepsMin = "target_reps_min"
-        case targetRepsMax = "target_reps_max"
-        case targetLoadValue = "target_load_value"
-        case targetLoadUnit = "target_load_unit"
-        case targetDurationSeconds = "target_duration_seconds"
-        case targetDistanceMeters = "target_distance_meters"
-        case targetRIR = "target_rir"
-        case restSeconds = "rest_seconds"
-    }
 }
 
 private struct FitnessWorkoutBody: Encodable {
@@ -350,16 +315,6 @@ private struct FitnessWorkoutBody: Encodable {
         sessionRPE = Double(draft.sessionRPE)
         exercises = draft.exercises.map(FitnessWorkoutExerciseBody.init)
     }
-
-    enum CodingKeys: String, CodingKey {
-        case revision, title, timezone, status, notes, exercises
-        case clientID = "client_id"
-        case editorID = "editor_id"
-        case workoutType = "workout_type"
-        case startTime = "start_time"
-        case endTime = "end_time"
-        case sessionRPE = "session_rpe"
-    }
 }
 
 private struct FitnessWorkoutExerciseBody: Encodable {
@@ -383,16 +338,6 @@ private struct FitnessWorkoutExerciseBody: Encodable {
         restSeconds = exercise.restSeconds
         notes = exercise.notes.nilIfBlank
         sets = exercise.sets.map { FitnessWorkoutSetBody($0, exercise: exercise) }
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case name, notes, sets
-        case exerciseID = "exercise_id"
-        case measurementSchema = "measurement_schema"
-        case groupID = "group_id"
-        case primaryMuscles = "primary_muscles"
-        case secondaryMuscles = "secondary_muscles"
-        case restSeconds = "rest_seconds"
     }
 }
 
@@ -449,21 +394,6 @@ private struct FitnessWorkoutSetBody: Encodable {
             loadValue = enteredLoad
         }
         sideCount = exercise.recordsPerSide ? 2 : nil
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case status, reps, rir
-        case setType = "set_type"
-        case loadValue = "load_value"
-        case loadUnit = "load_unit"
-        case loadPerImplement = "load_per_implement"
-        case implementCount = "implement_count"
-        case sideCount = "side_count"
-        case durationSeconds = "duration_seconds"
-        case distanceMeters = "distance_meters"
-        case assistanceKG = "assistance_kg"
-        case addedLoadKG = "added_load_kg"
-        case completedAt = "completed_at"
     }
 }
 
