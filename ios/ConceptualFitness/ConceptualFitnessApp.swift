@@ -120,19 +120,11 @@ private enum DashboardPreviewLaunchState: String {
     }
 
     var view: some View {
-        NavigationStack {
-            DashboardView(
-                client: DashboardAPIClient(),
-                syncCoordinator: AppSyncCoordinator(client: DashboardAPIClient()),
-                weatherProvider: WeatherProvider(),
-                locationProvider: LocationProvider(),
-                insightProvider: DailyInsightProvider(),
-                firstName: "Aryan",
-                weatherEnabled: weatherEnabled,
-                previewLoadState: loadState,
-                greetingOverride: "Good evening, Aryan"
-            )
-        }
+        DashboardView.preview(
+            loadState: loadState,
+            weatherEnabled: weatherEnabled,
+            greetingOverride: "Good evening, Aryan"
+        )
     }
 
     private var loadState: DashboardLoadState {

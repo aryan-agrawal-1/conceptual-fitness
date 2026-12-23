@@ -466,8 +466,12 @@ private extension DashboardData {
     DashboardView.preview(loadState: .loaded(.previewWithoutInsights()), weatherEnabled: false)
 }
 
-private extension DashboardView {
-    static func preview(loadState: DashboardLoadState?, weatherEnabled: Bool = true) -> some View {
+extension DashboardView {
+    static func preview(
+        loadState: DashboardLoadState?,
+        weatherEnabled: Bool = true,
+        greetingOverride: String? = nil
+    ) -> some View {
         NavigationStack {
             DashboardView(
                 client: DashboardAPIClient(),
@@ -477,7 +481,8 @@ private extension DashboardView {
                 insightProvider: DailyInsightProvider(),
                 firstName: "Aryan",
                 weatherEnabled: weatherEnabled,
-                previewLoadState: loadState
+                previewLoadState: loadState,
+                greetingOverride: greetingOverride
             )
         }
     }
