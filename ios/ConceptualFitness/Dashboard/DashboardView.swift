@@ -14,7 +14,7 @@ struct DashboardView: View {
     private let loadsLiveData: Bool
     private let greetingOverride: String?
 
-    @State private var loadState: DashboardLoadState = .loading
+    @StateObject private var loadStore: DashboardLoadStore
     @State private var weather = WeatherData.labOverride ?? .fallback
     @State private var weatherStatus = "Weather preview"
     @State private var showsLocation = false
@@ -51,7 +51,9 @@ struct DashboardView: View {
         self.journalReminders = journalReminders
         self.loadsLiveData = previewLoadState == nil
         self.greetingOverride = greetingOverride
-        _loadState = State(initialValue: previewLoadState ?? .loading)
+        _loadStore = StateObject(wrappedValue: DashboardLoadStore(
+            state: previewLoadState ?? Self.cachedLoadState(client: client, insightProvider: insightProvider)
+        ))
         _weather = State(initialValue: previewWeather)
     }
 
@@ -168,6 +170,21 @@ struct DashboardView: View {
                 await reload()
             }
         }
+    }
+
+    private var loadState: DashboardLoadState {
+        get { loadStore.state }
+        nonmutating set { loadStore.state = newValue }
+    }
+
+    private static func cachedLoadState(
+        client: DashboardAPIClient, insightProvider: DailyInsightProvider
+    ) -> DashboardLoadState {
+        let now = Date()
+        guard let cached = client.cachedDashboard(now: now) else { return .loading }
+        return .loaded(DashboardData(
+            cached, dailyBrief: insightProvider.cachedDailyBrief(for: cached.bundle.snapshot, now: now)
+        ))
     }
 
     private func syncFailureCard(_ message: String) -> some View {
@@ -401,27 +418,16 @@ struct DashboardView: View {
             } else {
                 previousBrief = nil
             }
-            loadState = .loaded(
-                DashboardData(
-                    snapshot: bundle.snapshot,
-                    metricSummaries: bundle.metricSummaries,
-                    workouts: bundle.recentWorkouts,
-                    vo2Max: bundle.vo2Max,
-                    connections: bundle.connections,
-                    syncStatus: bundle.syncStatus,
-                    dateContext: displayBundle.dateContext,
-                    dailyBrief: previousBrief,
-                    aiDebugStatus: nil
-                )
-            )
+            loadState = .loaded(DashboardData(displayBundle, dailyBrief: previousBrief))
             if case .loaded(let data) = loadState {
                 syncCoordinator.updateFromDashboard(data)
             }
             dashboardFailureMessage = nil
             let dailyBrief = await insightProvider.dailyBrief(for: bundle, now: now)
             guard revision == reloadRevision, !Task.isCancelled,
-                  case .loaded(var data) = loadState else { return }
-            data.dailyBrief = dailyBrief ?? data.dailyBrief
+                  case .loaded(var data) = loadState,
+                  let dailyBrief, dailyBrief != data.dailyBrief else { return }
+            data.dailyBrief = dailyBrief
             loadState = .loaded(data)
         } catch {
             guard revision == reloadRevision, !Task.isCancelled else { return }
@@ -470,7 +476,30 @@ enum DashboardLoadState {
     case failed(String)
 }
 
+@MainActor
+private final class DashboardLoadStore: ObservableObject {
+    @Published var state: DashboardLoadState
+
+    init(state: DashboardLoadState) {
+        self.state = state
+    }
+}
+
 private extension DashboardData {
+    init(_ display: DashboardDisplayBundle, dailyBrief: String?) {
+        self.init(
+            snapshot: display.bundle.snapshot,
+            metricSummaries: display.bundle.metricSummaries,
+            workouts: display.bundle.recentWorkouts,
+            vo2Max: display.bundle.vo2Max,
+            connections: display.bundle.connections,
+            syncStatus: display.bundle.syncStatus,
+            dateContext: display.dateContext,
+            dailyBrief: dailyBrief,
+            aiDebugStatus: nil
+        )
+    }
+
     var hasDailyBriefText: Bool {
         dailyBrief?.nonEmptyDashboardText != nil
     }

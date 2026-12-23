@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, select
+from sqlalchemy.orm import Session, aliased, defer
 
 from app.models import (
     HealthConnection,
@@ -66,19 +67,45 @@ def find_workout_matches(
     )
     if exclude_id is not None:
         statement = statement.where(Workout.id != exclude_id)
-    matches = []
-    for candidate in session.scalars(statement).all():
-        score = workout_match_score(
-            left_start=start_time,
-            left_end=end_time,
-            left_type=workout_type,
-            right_start=candidate.start_time,
-            right_end=candidate.end_time,
-            right_type=candidate.workout_type,
+    return _scored_matches(
+        session.scalars(statement).all(),
+        start_time=start_time,
+        end_time=end_time,
+        workout_type=workout_type,
+    )
+
+
+def find_matches_for_workouts(
+    session: Session,
+    workouts: list[Workout],
+) -> dict[str, list[tuple[Workout, float]]]:
+    target = aliased(Workout)
+    candidates: dict[str, list[Workout]] = {}
+    for workout_id, candidate in session.execute(
+        select(target.id, Workout)
+        .join(
+            Workout,
+            and_(
+                Workout.user_id == target.user_id,
+                Workout.id != target.id,
+                Workout.deleted_at.is_(None),
+                Workout.start_time < target.end_time,
+                Workout.end_time > target.start_time,
+            ),
         )
-        if score >= MEDIUM_MATCH_SCORE:
-            matches.append((candidate, score))
-    return sorted(matches, key=lambda item: item[1], reverse=True)
+        .where(target.id.in_([workout.id for workout in workouts]))
+        .options(defer(Workout.raw_summary))
+    ).all():
+        candidates.setdefault(workout_id, []).append(candidate)
+    return {
+        workout.id: _scored_matches(
+            candidates.get(workout.id, []),
+            start_time=workout.start_time,
+            end_time=workout.end_time,
+            workout_type=workout.workout_type,
+        )
+        for workout in workouts
+    }
 
 
 def normalize_provider_workout(
@@ -252,6 +279,28 @@ def attach_source_to_workout(
     target_workout.origin = "mixed" if target_workout.is_user_edited else source_workout.origin
     target_workout.awaiting_wearable = False
     session.add(target_workout)
+
+
+def _scored_matches(
+    candidates: Iterable[Workout],
+    *,
+    start_time: datetime,
+    end_time: datetime,
+    workout_type: str | None,
+) -> list[tuple[Workout, float]]:
+    matches = []
+    for candidate in candidates:
+        score = workout_match_score(
+            left_start=start_time,
+            left_end=end_time,
+            left_type=workout_type,
+            right_start=candidate.start_time,
+            right_end=candidate.end_time,
+            right_type=candidate.workout_type,
+        )
+        if score >= MEDIUM_MATCH_SCORE:
+            matches.append((candidate, score))
+    return sorted(matches, key=lambda item: item[1], reverse=True)
 
 
 def _update_provider_fields(

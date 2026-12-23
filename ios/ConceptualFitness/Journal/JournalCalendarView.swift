@@ -62,7 +62,7 @@ struct JournalCalendarView: View {
     }
 
     private var grid: some View {
-        let index = JournalDayIndex(store.snapshot, today: today)
+        let index = store.dayIndex
         return LazyVGrid(columns: columns, spacing: 4) {
             ForEach(Array(JournalDay.weekdaySymbols(firstWeekday: firstWeekday).enumerated()), id: \.offset) { _, symbol in
                 Text(symbol).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)

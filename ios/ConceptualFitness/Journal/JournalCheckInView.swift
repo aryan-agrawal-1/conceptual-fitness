@@ -10,12 +10,16 @@ struct JournalRowPanel: View {
     let behaviours: [JournalBehaviourData]
     let day: String
     let open: (JournalBehaviourData) -> Void
+    @State private var shownRows = 8
 
     var body: some View {
         VStack(spacing: 0) {
-            ForEach(Array(behaviours.enumerated()), id: \.element.id) { index, item in
+            ForEach(Array(behaviours.prefix(shownRows).enumerated()), id: \.element.id) { index, item in
                 JournalLedgerRow(store: store, behaviour: item, day: day) { open(item) }
                 if index < behaviours.count - 1 { Divider().padding(.horizontal, 14) }
+            }
+            if shownRows < behaviours.count {
+                ShowsMoreEachFrame { shownRows += 3 }
             }
         }
         .panelSurface(cornerRadius: 22)
@@ -43,9 +47,9 @@ struct JournalCheckInView: View {
     @State private var answeringReminder = false
     @EnvironmentObject private var experiments: ExperimentStore
 
-    private var logged: Int { JournalDailyList.loggedCount(store.snapshot, day: day) }
-    private var completed: Bool { JournalDayIndex(store.snapshot, today: store.today).isCompleted(day) }
-    private var screen: JournalCheckInScreen { JournalCheckIn.screen(store.snapshot, day: day) }
+    private var logged: Int { store.dayIndex.answerCount(day) }
+    private var completed: Bool { store.dayIndex.isCompleted(day) }
+    private var screen: JournalCheckInScreen { JournalCheckIn.screen(store.sections(day: day)) }
     private var celebration: JournalStreakCelebration? {
         JournalStreakCelebration(store.snapshot.completions, day: day, today: store.today)
     }
@@ -107,7 +111,7 @@ struct JournalCheckInView: View {
 
     private var rows: some View {
         VStack(alignment: .leading, spacing: 12) {
-            let experiment = ExperimentPin.behaviour(experiments.experiment, snapshot: store.snapshot, day: day)
+            let experiment = ExperimentPin.behaviour(experiments.experiment, sections: store.sections(day: day), day: day)
             let screen = experiment.map { ExperimentPin.screen(screen, removing: $0.behaviour.id) } ?? screen
             if let experiment {
                 ExperimentCheckInPin(plan: experiment.plan)

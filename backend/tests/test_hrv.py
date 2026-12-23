@@ -19,7 +19,8 @@ from app.services import hrv
 from app.services.hrv import RMSSD, SDNN, hrv_measurement, selected_hrv_type
 from app.services.normalization import upsert_raw_and_normalized
 from app.services.readiness_scores import _autonomic_metric_component
-from app.services.score_baselines import rebuild_daily_baselines
+from app.services.score_baselines import _metric_source_for_day, rebuild_daily_baselines
+from app.services.score_data import loaded_score_data
 from app.services.score_helpers import BASELINE_VERSION
 from app.services.summaries import rebuild_daily_summaries
 
@@ -249,6 +250,42 @@ def test_baselines_are_built_from_the_selected_type_only(session) -> None:
     assert baseline.metadata_json["transform"] == "natural_log_sdnn"
     assert baseline.metadata_json["hrv_measurement_type"] == SDNN
     assert baseline.metadata_json["method"] == "provider_specific_log_sdnn_median_mad"
+
+
+def test_sleep_hrv_source_is_known_when_every_sample_is_before_midnight(session) -> None:
+    account = connection(session)
+    start = NIGHT + timedelta(days=60)
+    bedtime = datetime(NIGHT.year, NIGHT.month, NIGHT.day, 23, tzinfo=UTC) - timedelta(days=1)
+    session.add_all(
+        [
+            DailySummary(user_id=account.user_id, summary_date=NIGHT, hrv_sdnn=45.0),
+            SleepSession(
+                user_id=account.user_id,
+                start_time=bedtime,
+                end_time=bedtime + timedelta(hours=8),
+                civil_date=NIGHT,
+                is_main_sleep=True,
+            ),
+            MetricSample(
+                user_id=account.user_id,
+                metric="heart_rate_variability",
+                measurement_type=SDNN,
+                observed_at=bedtime + timedelta(minutes=30),
+                civil_date=NIGHT - timedelta(days=1),
+                value=45.0,
+                unit="ms",
+                source_platform="APPLE_HEALTH",
+            ),
+        ]
+    )
+
+    with loaded_score_data(session, account.user_id, start) as data:
+        data.load_through(start)
+        source = _metric_source_for_day(
+            session, account.user_id, NIGHT, "heart_rate_variability", hrv_type=SDNN
+        )
+
+    assert source == "unknown_account:APPLE_HEALTH"
 
 
 def test_readiness_never_compares_hrv_across_measurement_types(session) -> None:

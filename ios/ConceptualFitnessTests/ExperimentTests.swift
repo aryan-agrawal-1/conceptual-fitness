@@ -112,7 +112,7 @@ final class ExperimentTests: XCTestCase {
         var bodies: [String] = []
         var paths: [String] = []
         let started = experiment()
-        let store = ExperimentStore(authStore: AuthStore()) { request in
+        let store = ExperimentStore(authStore: .signedOut) { request in
             paths.append(request.url?.path ?? "")
             bodies.append(String(decoding: request.httpBody ?? Data(), as: UTF8.self))
             return started
@@ -136,7 +136,7 @@ final class ExperimentTests: XCTestCase {
         let started = experiment(today: nil)
         let stopped = experiment(status: "stopped", result: readyResult)
         var bodies: [String] = []
-        let store = ExperimentStore(authStore: AuthStore()) { request in
+        let store = ExperimentStore(authStore: .signedOut) { request in
             if request.url?.path.hasSuffix("stop") == true { return stopped }
             if request.httpMethod == "POST" {
                 bodies.append(String(decoding: request.httpBody ?? Data(), as: UTF8.self))
@@ -160,7 +160,7 @@ final class ExperimentTests: XCTestCase {
     func testFailedStartShowsAReasonAndAllowsRetry() async throws {
         var fail = true
         let started = experiment()
-        let store = ExperimentStore(authStore: AuthStore()) { request in
+        let store = ExperimentStore(authStore: .signedOut) { request in
             if request.httpMethod == "POST" {
                 if fail { throw HTTPResponseError(statusCode: 409, code: "not_testable") }
                 return started
@@ -177,10 +177,26 @@ final class ExperimentTests: XCTestCase {
     }
 
     func testFirstLoadFailureShowsTheErrorState() async {
-        let store = ExperimentStore(authStore: AuthStore()) { _ in throw URLError(.notConnectedToInternet) }
+        let store = ExperimentStore(authStore: .signedOut) { _ in throw URLError(.notConnectedToInternet) }
         await store.load()
         XCTAssertEqual(store.phase, .failed)
         XCTAssertNil(store.experiment)
+    }
+
+    func testStoppingDuringARefreshIsNotUndoneByIt() async {
+        let started = experiment()
+        let stopped = experiment(status: "stopped")
+        var store: ExperimentStore!
+        store = ExperimentStore(authStore: .signedOut) { request in
+            if request.httpMethod == "POST" { return stopped }
+            await store.stop()
+            return started
+        }
+
+        await store.load()
+
+        XCTAssertEqual(store.experiment?.status, "stopped")
+        XCTAssertEqual(store.phase, .loaded)
     }
 
     func testPinRemovesTheBehaviourFromOtherSections() throws {
@@ -195,5 +211,35 @@ final class ExperimentTests: XCTestCase {
         let pinned = ExperimentPin.screen(screen, removing: "alcohol")
         XCTAssertTrue(pinned.privatePinned.isEmpty)
         XCTAssertTrue(pinned.topUp.isEmpty)
+    }
+
+    func testTheLastExperimentIsShownWhileRefreshingAndAfterAFailure() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = ResponseCache(directory: directory)
+        let started = experiment()
+        let stopped = experiment(status: "stopped")
+        let first = ExperimentStore(authStore: .signedOut, cache: cache, currentUserID: { "user" }) { request in
+            request.url?.path.hasSuffix("stop") == true ? stopped : started
+        }
+        await first.load()
+        XCTAssertEqual(first.experiment?.isActive, true)
+        await first.stop()
+
+        var shownDuringRefresh: String?
+        var store: ExperimentStore!
+        store = ExperimentStore(authStore: .signedOut, cache: cache, currentUserID: { "user" }) { _ in
+            shownDuringRefresh = store.experiment?.status
+            throw URLError(.notConnectedToInternet)
+        }
+        await store.load()
+        XCTAssertEqual(shownDuringRefresh, "stopped")
+        XCTAssertEqual(store.phase, .loaded)
+
+        let other = ExperimentStore(authStore: .signedOut, cache: cache, currentUserID: { "other" }) { _ in
+            throw URLError(.notConnectedToInternet)
+        }
+        await other.load()
+        XCTAssertNil(other.experiment)
     }
 }

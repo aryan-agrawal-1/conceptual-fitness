@@ -4,12 +4,15 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager
 
 from app.core.config import get_settings
 from app.core.security import generate_app_token, token_digest, utcnow, verify_token_digest
 from app.models import AppAccessToken, AppAuthCode, AppRefreshToken, AppSession, User
 from app.services.device_keys import DeviceKeyError, auth_code_transcript, verify_signature
+
+
+LAST_USED_RESOLUTION = timedelta(minutes=1)
 
 
 class AppAuthError(RuntimeError):
@@ -168,21 +171,29 @@ def authenticate_access_token_with_session(
     session: Session,
     raw_token: str,
 ) -> tuple[User, AppSession]:
-    token = session.scalar(
-        select(AppAccessToken).where(AppAccessToken.token_hash == token_digest(raw_token))
-    )
+    credentials = session.execute(
+        select(AppAccessToken.revoked_at, AppAccessToken.expires_at, AppSession, User)
+        .join(AppSession, AppSession.id == AppAccessToken.session_id)
+        .join(User, User.id == AppAccessToken.user_id)
+        .outerjoin(User.profile)
+        .options(contains_eager(User.profile))
+        .where(AppAccessToken.token_hash == token_digest(raw_token))
+        .execution_options(populate_existing=True)
+    ).one_or_none()
     now = utcnow()
-    if token is None or token.revoked_at is not None or _aware(token.expires_at) < now:
+    if credentials is None:
         raise AppAuthError("Invalid or expired token")
-    app_session = session.get(AppSession, token.session_id)
-    if app_session is None or app_session.revoked_at is not None or _aware(app_session.expires_at) < now:
+    token_revoked_at, token_expires_at, app_session, user = credentials
+    if token_revoked_at is not None or _aware(token_expires_at) < now:
         raise AppAuthError("Invalid or expired token")
-    user = session.get(User, token.user_id)
-    if user is None or user.deletion_scheduled_for is not None:
+    if app_session.revoked_at is not None or _aware(app_session.expires_at) < now:
         raise AppAuthError("Invalid or expired token")
-    app_session.last_used_at = now
-    session.add(app_session)
-    session.commit()
+    if user.deletion_scheduled_for is not None:
+        raise AppAuthError("Invalid or expired token")
+    if app_session.last_used_at is None or now - _aware(app_session.last_used_at) >= LAST_USED_RESOLUTION:
+        app_session.last_used_at = now
+        session.add(app_session)
+        session.commit()
     return user, app_session
 
 

@@ -7,8 +7,15 @@ struct JournalStreak: Equatable {
     let endsTonight: Bool
 
     init(_ completions: [JournalCompletionData], today: String) {
-        let earned = Set(completions.filter { !JournalCheckIn.isLate($0) }.map(\.journalDate))
-        let late = Set(completions.filter(JournalCheckIn.isLate).map(\.journalDate))
+        var earned = Set<String>()
+        var late = Set<String>()
+        for completion in completions {
+            if JournalCheckIn.isLate(completion) {
+                late.insert(completion.journalDate)
+            } else {
+                earned.insert(completion.journalDate)
+            }
+        }
         let yesterday = JournalDay.previous(today)
 
         var count = 0
@@ -60,8 +67,8 @@ struct JournalStreakSummary: Equatable {
     let answeredToday: Int
     let action: Action?
 
-    init(_ snapshot: JournalSnapshot, today: String, onboardedAt: Date? = nil) {
-        let index = JournalDayIndex(snapshot, today: today)
+    init(_ snapshot: JournalSnapshot, today: String, onboardedAt: Date? = nil, index: JournalDayIndex? = nil) {
+        let index = index ?? JournalDayIndex(snapshot, today: today)
         let streak = JournalStreak(snapshot.completions, today: today)
         let yesterday = JournalDay.previous(today)
         let target = JournalDailyList.dailyTarget

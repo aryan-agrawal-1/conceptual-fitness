@@ -6,20 +6,41 @@ enum AsyncLoadState<Value> {
     case failed(String)
 }
 
-struct MetricDetailScreen<Detail, Content: View>: View {
+@MainActor
+private final class MetricDetailMemory<Entry>: ObservableObject {
+    private var entries: [String: Entry] = [:]
+
+    func entry(for key: String, cached: () -> Entry?) -> Entry? {
+        if let entry = entries[key] { return entry }
+        let entry = cached()
+        entries[key] = entry
+        return entry
+    }
+
+    func store(_ entry: Entry, for key: String, isVisible: Bool) {
+        if isVisible { objectWillChange.send() }
+        entries[key] = entry
+    }
+}
+
+struct MetricDetailScreen<Detail, Prepared, Content: View>: View {
     let title: String
     let metricName: String
     let errorTitle: String
     let timeframeAccessibilityLabel: String
     let timeframes: [ScoreTimeframe]
     let backendBaseURL: URL
+    let cached: (Date, ScoreTimeframe) -> Detail?
     let load: (Date, ScoreTimeframe) async throws -> Detail
-    @ViewBuilder let loadedContent: (Detail, ScoreTimeframe) -> Content
+    let prepare: (Detail, ScoreTimeframe) -> Prepared
+    @ViewBuilder let loadedContent: (Detail, Prepared, ScoreTimeframe) -> Content
 
     @State private var timeframe: ScoreTimeframe
     @State private var selectedDate: Date
-    @State private var loadState: AsyncLoadState<Detail>
+    @State private var failedKey: String?
+    @State private var prefetchKey: String?
     @State private var calendarSelection: ScoreCalendarSelection?
+    @StateObject private var memory = MetricDetailMemory<(detail: Detail, prepared: Prepared)>()
 
     init(
         title: String,
@@ -29,10 +50,11 @@ struct MetricDetailScreen<Detail, Content: View>: View {
         timeframes: [ScoreTimeframe],
         initialTimeframe: ScoreTimeframe,
         initialSelectedDate: Date = Date(),
-        initialLoadState: AsyncLoadState<Detail> = .loading,
         backendBaseURL: URL,
+        cached: @escaping (Date, ScoreTimeframe) -> Detail?,
         load: @escaping (Date, ScoreTimeframe) async throws -> Detail,
-        @ViewBuilder loadedContent: @escaping (Detail, ScoreTimeframe) -> Content
+        prepare: @escaping (Detail, ScoreTimeframe) -> Prepared,
+        @ViewBuilder loadedContent: @escaping (Detail, Prepared, ScoreTimeframe) -> Content
     ) {
         self.title = title
         self.metricName = metricName
@@ -40,11 +62,12 @@ struct MetricDetailScreen<Detail, Content: View>: View {
         self.timeframeAccessibilityLabel = timeframeAccessibilityLabel
         self.timeframes = timeframes
         self.backendBaseURL = backendBaseURL
+        self.cached = cached
         self.load = load
+        self.prepare = prepare
         self.loadedContent = loadedContent
         _timeframe = State(initialValue: initialTimeframe)
         _selectedDate = State(initialValue: initialSelectedDate)
-        _loadState = State(initialValue: initialLoadState)
     }
 
     var body: some View {
@@ -65,6 +88,9 @@ struct MetricDetailScreen<Detail, Content: View>: View {
                         calendarSelection: $calendarSelection
                     )
                     content
+                        .id(loadKey)
+                        .transition(.identity)
+                        .transaction(value: loadKey) { $0.animation = nil }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
@@ -78,8 +104,11 @@ struct MetricDetailScreen<Detail, Content: View>: View {
         .task(id: loadKey) {
             await loadDetail()
         }
+        .task(id: prefetchKey, priority: .utility) {
+            await prefetchOtherTimeframes()
+        }
         .refreshable {
-            await loadDetail()
+            await Task { await loadDetail() }.value
         }
         .sheet(item: $calendarSelection) { selection in
             ScoreCalendarPicker(metricName: metricName, selection: selection) { nextDate in
@@ -90,34 +119,93 @@ struct MetricDetailScreen<Detail, Content: View>: View {
     }
 
     private var loadKey: String {
+        key(for: timeframe)
+    }
+
+    private func key(for timeframe: ScoreTimeframe) -> String {
         "\(timeframe.rawValue)-\(ScoreDateFormatters.apiDate.string(from: selectedDate))"
+    }
+
+    private func entry(for timeframe: ScoreTimeframe) -> (detail: Detail, prepared: Prepared)? {
+        memory.entry(for: key(for: timeframe)) {
+            cached(selectedDate, timeframe).map { ($0, prepare($0, timeframe)) }
+        }
     }
 
     @ViewBuilder
     private var content: some View {
-        switch loadState {
-        case .loading:
+        if failedKey == loadKey {
+            DetailErrorPanel(
+                title: errorTitle,
+                message: "The backend was unavailable at \(backendBaseURL.absoluteString)."
+            ) {
+                Task { await loadDetail() }
+            }
+        } else if let entry = entry(for: timeframe) {
+            loadedContent(entry.detail, entry.prepared, timeframe)
+        } else {
             ProgressView()
                 .frame(maxWidth: .infinity)
                 .padding(.top, 80)
-        case .failed(let message):
-            DetailErrorPanel(title: errorTitle, message: message) {
-                Task { await loadDetail() }
-            }
-        case .loaded(let detail):
-            loadedContent(detail, timeframe)
         }
     }
 
     @MainActor
     private func loadDetail() async {
-        loadState = .loading
+        let requestedKey = loadKey
+        let requestedTimeframe = timeframe
+        failedKey = nil
+        prefetchKey = nil
         do {
-            loadState = .loaded(try await load(selectedDate, timeframe))
-        } catch is CancellationError {
-            return
+            let detail = try await load(selectedDate, requestedTimeframe)
+            let isVisible = requestedKey == loadKey
+            memory.store((detail, prepare(detail, requestedTimeframe)), for: requestedKey, isVisible: isVisible)
+            if isVisible { prefetchKey = requestedKey }
         } catch {
-            loadState = .failed("The backend was unavailable at \(backendBaseURL.absoluteString).")
+            guard !Task.isCancelled, !(error is CancellationError), requestedKey == loadKey else { return }
+            failedKey = requestedKey
+        }
+    }
+
+    @MainActor
+    private func prefetchOtherTimeframes() async {
+        guard prefetchKey != nil else { return }
+        let date = selectedDate
+        for other in timeframes where other != timeframe {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            guard entry(for: other) == nil else { continue }
+            let otherKey = key(for: other)
+            guard let detail = try? await load(date, other), !Task.isCancelled else { return }
+            memory.store((detail, prepare(detail, other)), for: otherKey, isVisible: false)
+        }
+    }
+}
+
+extension MetricDetailScreen where Prepared == Void {
+    init(
+        title: String,
+        metricName: String,
+        timeframeAccessibilityLabel: String,
+        timeframes: [ScoreTimeframe],
+        initialTimeframe: ScoreTimeframe,
+        backendBaseURL: URL,
+        cached: @escaping (Date, ScoreTimeframe) -> Detail?,
+        load: @escaping (Date, ScoreTimeframe) async throws -> Detail,
+        @ViewBuilder loadedContent: @escaping (Detail, ScoreTimeframe) -> Content
+    ) {
+        self.init(
+            title: title,
+            metricName: metricName,
+            timeframeAccessibilityLabel: timeframeAccessibilityLabel,
+            timeframes: timeframes,
+            initialTimeframe: initialTimeframe,
+            backendBaseURL: backendBaseURL,
+            cached: cached,
+            load: load,
+            prepare: { _, _ in }
+        ) { detail, _, timeframe in
+            loadedContent(detail, timeframe)
         }
     }
 }

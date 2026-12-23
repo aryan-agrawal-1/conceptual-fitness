@@ -237,28 +237,51 @@ enum ScoreDateFormatters {
         return formatter
     }()
 
+    static func date(fromDay value: String) -> Date? {
+        FixedFormatDateParser.day(value, in: apiDate.timeZone) ?? apiDate.date(from: value)
+    }
+
+    static func startOfTomorrow() -> Date {
+        let today = calendar.startOfDay(for: Date())
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86_400)
+        return calendar.startOfDay(for: tomorrow)
+    }
+
+    static func groupedByMonth<Item>(_ items: [(date: Date, item: Item)]) -> [(month: Date, items: [Item])] {
+        var months: [Date: [Item]] = [:]
+        var current: DateInterval?
+        for (date, item) in items {
+            if current.map({ date < $0.start || date >= $0.end }) ?? true {
+                current = calendar.dateInterval(of: .month, for: date)
+            }
+            guard let month = current?.start else { continue }
+            months[month, default: []].append(item)
+        }
+        return months.sorted { $0.key < $1.key }.map { (month: $0.key, items: $0.value) }
+    }
+
     static func weekdayLabel(from value: String) -> String {
-        guard let date = apiDate.date(from: value) else { return value }
+        guard let date = date(fromDay: value) else { return value }
         return weekday.string(from: date)
     }
 
     static func shortDateLabel(from value: String) -> String {
-        guard let date = apiDate.date(from: value) else { return value }
+        guard let date = date(fromDay: value) else { return value }
         return compactDate.string(from: date)
     }
 
     static func monthLabel(from value: String) -> String {
-        guard let date = apiDate.date(from: value) else { return value }
+        guard let date = date(fromDay: value) else { return value }
         return month.string(from: date)
     }
 
     static func monthReadoutLabel(from value: String) -> String {
-        guard let date = apiDate.date(from: value) else { return value }
+        guard let date = date(fromDay: value) else { return value }
         return monthYear.string(from: date)
     }
 
     static func weeklySelectedDateLabel(from value: String) -> String {
-        guard let date = apiDate.date(from: value) else { return value }
+        guard let date = date(fromDay: value) else { return value }
         return weekdayDate.string(from: date)
     }
 
@@ -283,5 +306,15 @@ enum ScoreDateFormatters {
             return compactDate.string(from: date)
         }
         return compactDateWithYear.string(from: date)
+    }
+}
+
+extension Array where Element == BaselineMetricChartPoint {
+    func elapsedByDate() -> [(date: Date, item: BaselineMetricChartPoint)] {
+        let tomorrow = ScoreDateFormatters.startOfTomorrow()
+        return compactMap { point in
+            guard let day = point.date, let date = ScoreDateFormatters.date(fromDay: day), date < tomorrow else { return nil }
+            return (date, point)
+        }
     }
 }

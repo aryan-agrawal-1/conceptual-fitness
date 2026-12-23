@@ -61,6 +61,7 @@ struct InsightsView: View {
                 segmentItem
             }
         }
+        .onAppear { patterns.showLastResponse() }
         .task { await patterns.load() }
     }
 
@@ -108,6 +109,8 @@ struct PatternsView: View {
     @Binding var segment: InsightsSegment
     @State private var group: PatternGroup?
     @State private var heroBehindToolbar = true
+    @State private var isOnScreen = false
+    @State private var shownCards = 5
 
     private var ready: (PatternsResponse, PatternRun)? {
         guard let response = store.response, response.status == "ready", let run = response.run else { return nil }
@@ -116,7 +119,7 @@ struct PatternsView: View {
 
     private var selectedGroup: Binding<PatternGroup> {
         Binding {
-            group ?? PatternBoard.preferredGroup(store.response?.stories ?? [])
+            group ?? store.preferredGroup
         } set: { group = $0 }
     }
 
@@ -139,10 +142,12 @@ struct PatternsView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .refreshable { await store.load() }
         .task { await store.load() }
+        .onAppear { isOnScreen = true }
+        .onDisappear { isOnScreen = false }
     }
 
     private var hero: some View {
-        let board = ready.map { PatternBoard($0.0.stories, group: selectedGroup.wrappedValue) }
+        let board = ready.map { _ in store.board(for: selectedGroup.wrappedValue) }
         let unseen = Set((ready?.0.stories ?? []).flatMap(\.findings)
             .filter { $0.unseen && $0.state.isFinding && store.isUnreported($0) }.map(\.group))
         return PatternsHero(run: ready?.1, board: board, group: selectedGroup, unseenGroups: unseen,
@@ -170,7 +175,7 @@ struct PatternsView: View {
                 }
             }
             ExperimentSummaryCard()
-            board(PatternBoard(response.stories, group: selectedGroup.wrappedValue), run: run,
+            board(store.board(for: selectedGroup.wrappedValue), run: run,
                   note: response.generalNote)
             library(response.stories)
         } else if let response = store.response {
@@ -205,11 +210,14 @@ struct PatternsView: View {
                 .panelSurface(cornerRadius: 22)
         } else {
             PatternImpactHeader()
-            ForEach(board.cards) { card in
+            ForEach(board.cards.prefix(shownCards)) { card in
                 link(card, reach: board.reach)
-                    .onAppear { Task { await store.markSeen(card.rows.map(\.finding)) } }
+                    .onAppear { markSeen(card) }
+                    .onChange(of: store.isShowingLastResponse) { if isOnScreen { markSeen(card) } }
             }
-            if !board.neutral.isEmpty {
+            if shownCards < board.cards.count {
+                ShowsMoreEachFrame { shownCards += 2 }
+            } else if !board.neutral.isEmpty {
                 JournalSectionTitle(title: "No clear link")
                 VStack(spacing: 0) {
                     ForEach(Array(board.neutral.enumerated()), id: \.element.id) { index, card in
@@ -230,6 +238,10 @@ struct PatternsView: View {
             .compactMap { $0 }.joined(separator: " "))
             .font(.caption).foregroundStyle(.secondary)
             .padding(.horizontal, 4)
+    }
+
+    private func markSeen(_ card: PatternImpactCard) {
+        Task { await store.markSeen(card.rows.map(\.finding)) }
     }
 
     private func link(_ card: PatternImpactCard, reach: Double) -> some View {
@@ -274,6 +286,20 @@ struct PatternsView: View {
         .panelSurface(cornerRadius: 22)
         .padding(.top, 8)
         .accessibilityIdentifier("patterns.library")
+    }
+}
+
+struct ShowsMoreEachFrame: View {
+    let showMore: () -> Void
+
+    var body: some View {
+        Color.clear.frame(height: 0)
+            .task {
+                while !Task.isCancelled {
+                    showMore()
+                    try? await Task.sleep(for: .milliseconds(16))
+                }
+            }
     }
 }
 
@@ -420,27 +446,46 @@ struct PatternImpactBar: View {
     let early: Bool
     var showsRange = false
 
+    var body: some View {
+        ZStack {
+            ticks(.track).fill(Color.primary.opacity(0.1))
+            if showsRange { ticks(.likely).fill(impact.tint.opacity(0.22)) }
+            ticks(.lit).fill(impact.tint.opacity(early ? 0.55 : 1))
+            ticks(.center).fill(impact.isNeutral ? HealthTheme.color(for: .neutral) : Color.primary.opacity(0.55))
+        }
+        .frame(height: PatternTicks.height)
+        .accessibilityHidden(true)
+    }
+
+    private func ticks(_ kind: PatternTicks.Kind) -> PatternTicks {
+        PatternTicks(kind: kind, impact: impact, reach: reach, showsRange: showsRange)
+    }
+}
+
+struct PatternTicks: Shape {
+    enum Kind { case center, lit, likely, track }
+
+    let kind: Kind
+    let impact: PatternImpact
+    let reach: Double
+    let showsRange: Bool
+
+    static let height: CGFloat = 16
     private static let tickWidth: CGFloat = 3
     private static let pitch: CGFloat = 7
-    private static let height: CGFloat = 16
 
-    var body: some View {
-        Canvas { context, size in
-            let sides = max(Int((size.width / 2 - Self.tickWidth) / Self.pitch), 4)
-            let middle = size.width / 2
-            let filled = steps(impact.scaled(impact.percent), sides: sides)
-            let range = showsRange ? rangeSteps(sides: sides) : nil
-            for offset in -sides...sides {
-                let x = middle + CGFloat(offset) * Self.pitch - Self.tickWidth / 2
-                let center = offset == 0
-                let tall = center ? Self.height : Self.height * 0.7
-                let rect = CGRect(x: x, y: (Self.height - tall) / 2, width: Self.tickWidth, height: tall)
-                context.fill(Path(roundedRect: rect, cornerRadius: Self.tickWidth / 2),
-                             with: .color(color(offset: offset, filled: filled, range: range)))
-            }
+    func path(in rect: CGRect) -> Path {
+        let sides = max(Int((rect.width / 2 - Self.tickWidth) / Self.pitch), 4)
+        let filled = steps(impact.scaled(impact.percent), sides: sides)
+        let range = showsRange ? rangeSteps(sides: sides) : nil
+        let height = kind == .center ? Self.height : Self.height * 0.7
+        var path = Path()
+        for offset in -sides...sides where kind == self.kind(offset: offset, filled: filled, range: range) {
+            let tick = CGRect(x: rect.midX + CGFloat(offset) * Self.pitch - Self.tickWidth / 2,
+                              y: rect.minY + (Self.height - height) / 2, width: Self.tickWidth, height: height)
+            path.addPath(Path(roundedRect: tick, cornerRadius: Self.tickWidth / 2))
         }
-        .frame(height: Self.height)
-        .accessibilityHidden(true)
+        return path
     }
 
     private func steps(_ value: Double, sides: Int) -> Int {
@@ -459,12 +504,11 @@ struct PatternImpactBar: View {
         return edges[0]...edges[1]
     }
 
-    private func color(offset: Int, filled: Int, range: ClosedRange<Int>?) -> Color {
-        if offset == 0 { return impact.isNeutral ? HealthTheme.color(for: .neutral) : Color.primary.opacity(0.55) }
+    private func kind(offset: Int, filled: Int, range: ClosedRange<Int>?) -> Kind {
+        if offset == 0 { return .center }
         let lit = filled > 0 ? (offset > 0 && offset <= filled) : (offset < 0 && offset >= filled)
-        if lit { return impact.tint.opacity(early ? 0.55 : 1) }
-        if let range, range.contains(offset) { return impact.tint.opacity(0.22) }
-        return Color.primary.opacity(0.1)
+        if lit { return .lit }
+        return range?.contains(offset) == true ? .likely : .track
     }
 }
 

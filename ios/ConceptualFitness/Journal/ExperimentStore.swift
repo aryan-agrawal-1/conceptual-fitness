@@ -23,10 +23,18 @@ final class ExperimentStore: ObservableObject {
     private let authStore: AuthStore
     private let dataEpoch: Int
     private let perform: @MainActor (URLRequest) async throws -> Data
+    private let cache: ResponseCache
+    private let currentUserID: @MainActor () -> String?
+    private var isLoading = false
+    private var revision = 0
+    private static let path = "/insights/experiment"
     private let logger = Logger(subsystem: "ConceptualFitness", category: "Experiments")
 
-    init(authStore: AuthStore, perform: (@MainActor (URLRequest) async throws -> Data)? = nil) {
+    init(authStore: AuthStore, cache: ResponseCache? = nil, currentUserID: (@MainActor () -> String?)? = nil,
+         perform: (@MainActor (URLRequest) async throws -> Data)? = nil) {
         self.authStore = authStore
+        self.cache = cache ?? .shared
+        self.currentUserID = currentUserID ?? { authStore.connectedSession?.user.id }
         self.perform = perform ?? { try await authStore.authenticatedData(for: $0) }
         dataEpoch = authStore.localDataEpoch
     }
@@ -39,18 +47,21 @@ final class ExperimentStore: ObservableObject {
     }
 
     func load() async {
-        guard authStore.localDataEpoch == dataEpoch, phase != .loading else { return }
-        phase = .loading
+        guard authStore.localDataEpoch == dataEpoch, !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        showLastResponse()
+        if phase != .loaded { phase = .loading }
+        let startedRevision = revision
         do {
             let next = try await send(URLRequest(url: url("insights/experiment")))
-            guard authStore.localDataEpoch == dataEpoch else { return }
-            experiment = next.experiment
-            phase = .loaded
+            guard authStore.localDataEpoch == dataEpoch, startedRevision == revision else { return }
+            show(next)
             logger.info("Experiment loaded; present=\(next.experiment != nil)")
         } catch where error is CancellationError || (error as? URLError)?.code == .cancelled {
-            phase = experiment == nil ? .idle : .loaded
+            enter(experiment == nil ? .idle : .loaded)
         } catch {
-            phase = experiment == nil ? .failed : .loaded
+            enter(experiment == nil ? .failed : .loaded)
             logger.error("Experiment load failed; status=\(Self.status(error)); reason=request_failure")
         }
     }
@@ -62,7 +73,7 @@ final class ExperimentStore: ObservableObject {
                                  URLQueryItem(name: "stratum", value: finding.stratum)]
         guard let address = components.url else { throw URLError(.badURL) }
         let data = try await perform(URLRequest(url: address))
-        return try JournalCoding.decoder().decode(ExperimentSetupResponse.self, from: data).setup
+        return try await JournalCoding.decodeInBackground(ExperimentSetupResponse.self, from: data).setup
     }
 
     @discardableResult
@@ -103,8 +114,8 @@ final class ExperimentStore: ObservableObject {
         do {
             let next = try await send(request)
             guard authStore.localDataEpoch == dataEpoch else { return false }
-            experiment = next.experiment
-            phase = .loaded
+            revision += 1
+            show(next)
             action = .idle
             logger.info("Experiment \(name, privacy: .public) succeeded")
             return true
@@ -119,11 +130,36 @@ final class ExperimentStore: ObservableObject {
 
     private func reload() async {
         phase = .idle
+        isLoading = false
+        revision += 1
         await load()
     }
 
     private func send(_ request: URLRequest) async throws -> ExperimentResponse {
-        try JournalCoding.decoder().decode(ExperimentResponse.self, from: try await perform(request))
+        let userID = currentUserID()
+        let startedRevision = revision
+        let data = try await perform(request)
+        let response = try await JournalCoding.decodeInBackground(ExperimentResponse.self, from: data)
+        if let userID, startedRevision == revision, authStore.localDataEpoch == dataEpoch, currentUserID() == userID {
+            cache.store(data, decoded: response, for: Self.path, userID: userID)
+        }
+        return response
+    }
+
+    private func showLastResponse() {
+        guard phase == .idle, experiment == nil, let userID = currentUserID(),
+              let last: ExperimentResponse = cache.value(for: Self.path, userID: userID, decoder: JournalCoding.decoder())
+        else { return }
+        show(last)
+    }
+
+    private func show(_ response: ExperimentResponse) {
+        if experiment != response.experiment { experiment = response.experiment }
+        enter(.loaded)
+    }
+
+    private func enter(_ next: Phase) {
+        if phase != next { phase = next }
     }
 
     private func url(_ path: String) -> URL { authStore.baseURL.appendingPathComponent(path) }

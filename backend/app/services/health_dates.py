@@ -5,9 +5,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.util import identity_key
 
 from app.core.security import utcnow
-from app.models import UserProfile
+from app.models import User, UserProfile
 
 
 DEFAULT_TIMEZONE = "UTC"
@@ -15,6 +16,9 @@ DEFAULT_SLEEP_TARGET_MINUTES = 480
 
 
 def get_or_create_profile(session: Session, user_id: str) -> UserProfile:
+    user = session.identity_map.get(identity_key(User, user_id))
+    if user is not None and user.__dict__.get("profile") is not None:
+        return user.profile
     profile = session.scalar(select(UserProfile).where(UserProfile.user_id == user_id))
     if profile is not None:
         return profile

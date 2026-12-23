@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from statistics import mean
@@ -15,16 +16,38 @@ from app.models import (
     DailyBaseline,
     DailyScore,
     DailySummary,
-    MetricDailyRollup,
     MetricInterval,
-    MetricMinuteRollup,
     MetricSample,
-    RawHealthRecord,
     SleepSession,
     UserProfile,
     Workout,
 )
-from app.services.interval_totals import interval_totals_by_date
+from app.services.detail_metrics import (
+    DailyMetricReads,
+    activity_hours_by_metric,
+    heart_rate_minutes,
+    latest_heart_rate_minutes,
+    load_daily_metrics,
+)
+from app.services.detail_scores import (
+    DETAIL_SCORE_FIELDS,
+    daily_scores,
+    score_values_by_type,
+    sleep_sessions as sleep_session_rows,
+    sleep_targets_by_date,
+)
+from app.services.detail_workouts import (
+    HeartRateStats,
+    activity_totals_by_workout,
+    completed_workouts,
+    heart_rate_samples_by_workout,
+    heart_rate_stats,
+    heart_rate_stats_by_workout,
+    overlap_seconds,
+    resting_heart_rates_by_date,
+    strain_loads_by_workout,
+    zone_intervals_by_workout,
+)
 from app.services.health_dates import (
     estimated_max_heart_rate,
     get_or_create_profile,
@@ -32,21 +55,15 @@ from app.services.health_dates import (
     local_week_start,
     timezone_for_profile,
 )
-from app.services.scores import BASELINE_VERSION, SLEEP_SCORE_VERSION, _adjusted_sleep_need_minutes
 from app.services.metric_rollups import (
     ACTIVITY_HOURLY_RETENTION_DAYS,
     HEART_RATE_MINUTE_RETENTION_DAYS,
     HIGH_VOLUME_METRICS,
-    RollupPoint,
-    SUM_METRICS,
-    daily_rollup_values,
-    hourly_rollup_points_for_metric,
     rollup_points_for_metric,
 )
 
 
 router = APIRouter(tags=["metrics"])
-_ONE_MINUTE = timedelta(minutes=1)
 
 
 @dataclass(frozen=True)
@@ -150,6 +167,7 @@ def metric_detail(
     config = METRIC_DETAIL_CONFIGS.get(metric)
     if config is None:
         raise HTTPException(status_code=404, detail="Unknown metric")
+    profile = None
     if selected_date is not None or timeframe is not None or start is None or end is None:
         profile = get_or_create_profile(session, user.id)
         anchor = selected_date or local_date_for_profile(profile)
@@ -169,6 +187,7 @@ def metric_detail(
         start=start,
         end=end,
         timeframe=selected_timeframe,
+        profile=profile,
     )
 
 
@@ -181,22 +200,23 @@ def _metric_detail_payload(
     start: date,
     end: date,
     timeframe: str | None = None,
+    profile: UserProfile | None = None,
 ) -> dict[str, object]:
-    summaries = _daily_summaries_by_date(session, user_id, start, end)
-    points = _daily_metric_points(session, user_id, config, start, end, summaries)
-    baselines = _baselines_by_date(session, user_id, config, start, end)
-    previous_points: list[dict[str, object]] = []
-    if timeframe is not None:
-        previous_start, previous_end = _previous_metric_detail_window(start, end, timeframe)
-        previous_summaries = _daily_summaries_by_date(session, user_id, previous_start, previous_end)
-        previous_points = _daily_metric_points(
-            session,
-            user_id,
-            config,
-            previous_start,
-            previous_end,
-            previous_summaries,
-        )
+    previous_start, previous_end = (
+        _previous_metric_detail_window(start, end, timeframe) if timeframe is not None else (start, start)
+    )
+    reads = load_daily_metrics(session, user_id, [(config, previous_start, end)])
+    points = _daily_metric_points(config, start, end, reads)
+    baselines = reads.baselines.get(config.baseline_metric, {})
+    previous_values = (
+        [
+            _rounded(value)
+            for _, _, value, _ in _daily_metric_values(config, previous_start, previous_end, reads)
+            if value is not None
+        ]
+        if timeframe is not None
+        else []
+    )
     populated = [point for point in points if point["value"] is not None]
     current = populated[-1] if populated else None
     previous = populated[-2] if len(populated) >= 2 else None
@@ -213,7 +233,7 @@ def _metric_detail_payload(
         "baseline": _baseline_payload(current, _baseline_for_point(current, baselines)),
         "data_quality": current["data_quality"] if current else "missing",
         "higher_is_better": config.higher_is_better,
-        "summary": _metric_detail_summary(config, timeframe, points, previous_points, baselines, start, end),
+        "summary": _metric_detail_summary(config, timeframe, points, previous_values, baselines, start, end),
         "chart": {
             "kind": _metric_chart_kind(config, timeframe),
             "points": series,
@@ -223,7 +243,7 @@ def _metric_detail_payload(
         "series": series,
     }
     if metric == "heart_rate":
-        profile = get_or_create_profile(session, user_id)
+        profile = profile or get_or_create_profile(session, user_id)
         payload.update(_heart_rate_detail_extras(session, user_id, profile, start, end, timeframe))
     if metric in {"steps", "total_calories", "distance"}:
         payload.update(_activity_detail_extras(session, user_id, metric, start, end, timeframe))
@@ -266,7 +286,7 @@ def _metric_detail_summary(
     config: MetricDetailConfig,
     timeframe: str | None,
     points: list[dict[str, object]],
-    previous_points: list[dict[str, object]],
+    previous_values: list[float],
     baselines: dict[date, DailyBaseline],
     start: date,
     end: date,
@@ -276,7 +296,6 @@ def _metric_detail_summary(
     latest = populated[-1] if populated else None
     latest_value = float(latest["value"]) if latest and latest["value"] is not None else None
     current_average = mean(values) if values else None
-    previous_values = [float(point["value"]) for point in previous_points if point["value"] is not None]
     previous_average = mean(previous_values) if previous_values else None
     absolute_change = (
         _rounded(current_average - previous_average)
@@ -463,7 +482,9 @@ def _heart_rate_detail_extras(
     timeframe: str | None,
 ) -> dict[str, object]:
     intraday_points = _heart_rate_intraday_points(session, user_id, start, end, timeframe)
-    workouts = _heart_rate_workouts(session, user_id, profile, start, end)
+    workouts = _workout_summary_payloads(
+        session, user_id, profile, completed_workouts(session, user_id, start, end, limit=12)
+    )
     return {
         "intraday": {
             "available": bool(intraday_points),
@@ -492,43 +513,15 @@ def _heart_rate_intraday_points(
         return []
     return [
         {
-            "observed_at": point.observed_at,
+            "observed_at": point.bucket_start,
             "date": point.civil_date,
-            "value": _rounded(point.value),
+            "value": _rounded(point.avg_value),
             "unit": point.unit,
             "source_platform": point.source_platform,
             "source_device": point.source_device,
         }
-        for point in rollup_points_for_metric(
-            session,
-            user_id=user_id,
-            metric="heart_rate",
-            start=start,
-            end=end,
-        )
+        for point in heart_rate_minutes(session, user_id, start, end)
     ]
-
-
-def _heart_rate_workouts(
-    session: DbSession,
-    user_id: str,
-    profile: UserProfile,
-    start: date,
-    end: date,
-) -> list[dict[str, object]]:
-    workouts = session.scalars(
-        select(Workout)
-        .where(
-            Workout.user_id == user_id,
-            Workout.civil_date >= start,
-            Workout.civil_date <= end,
-            Workout.status == "completed",
-            Workout.deleted_at.is_(None),
-        )
-        .order_by(Workout.start_time.desc())
-        .limit(12)
-    ).all()
-    return [_workout_summary_payload(session, user_id, profile, workout) for workout in workouts]
 
 
 def _activity_detail_extras(
@@ -560,22 +553,21 @@ def _activity_intraday_points(
 ) -> list[dict[str, object]]:
     if timeframe != "day" or start != end:
         return []
+    hours = activity_hours_by_metric(session, user_id, [metric], start)
+    return _activity_hour_payloads(hours.get(metric, []))
+
+
+def _activity_hour_payloads(hours: list[Any]) -> list[dict[str, object]]:
     return [
         {
-            "bucket_start": point.observed_at,
-            "date": point.civil_date,
-            "value": _rounded(point.value),
-            "unit": point.unit,
-            "source_platform": point.source_platform,
-            "source_device": point.source_device,
+            "bucket_start": hour.bucket_start,
+            "date": hour.civil_date,
+            "value": _rounded(hour.sum_value),
+            "unit": hour.unit,
+            "source_platform": hour.source_platform,
+            "source_device": hour.source_device,
         }
-        for point in hourly_rollup_points_for_metric(
-            session,
-            user_id=user_id,
-            metric=metric,
-            start=start,
-            end=end,
-        )
+        for hour in hours
     ]
 
 
@@ -612,15 +604,12 @@ def _heart_rate_sleep_driver(
     start: date,
     end: date,
 ) -> dict[str, object]:
-    sessions = _sleep_sessions_for_range(session, user_id, start, end)
-    main_by_date = _main_sleeps_by_date(sessions)
-    stats = _sleep_period_stats(session, user_id, profile, start, end, main_by_date)
-    scores_by_date = _sleep_scores_by_date(session, user_id, start, end)
-    score_values = [
-        float(score.value)
-        for score in scores_by_date.values()
-        if score.value is not None
-    ]
+    main_by_date = _main_sleeps_by_date(sleep_session_rows(session, user_id, start, end))
+    values = score_values_by_type(session, user_id, ("sleep", "strain"), start - timedelta(days=1), end)
+    targets = sleep_targets_by_date(session, user_id, profile, values["strain"], start, end)
+    stats = _sleep_period_stats(profile, targets, start, end, main_by_date)
+    scores_by_date = {day: value for day, value in values["sleep"].items() if day >= start}
+    score_values = [float(value) for value in scores_by_date.values() if value is not None]
     latest_sleep = next(
         (main_by_date[day] for day in reversed(_date_range(start, end)) if day in main_by_date),
         None,
@@ -633,7 +622,7 @@ def _heart_rate_sleep_driver(
     for day, sleep in main_by_date.items():
         if sleep.minutes_asleep is None:
             continue
-        if sleep.minutes_asleep < _sleep_target_for_day(session, user_id, profile, day):
+        if sleep.minutes_asleep < targets[day]:
             short_sleep_nights += 1
 
     return {
@@ -645,10 +634,12 @@ def _heart_rate_sleep_driver(
         "short_sleep_nights": short_sleep_nights,
         "slept_nights": stats["slept_nights"],
         "period_days": (end - start).days + 1,
-        "latest_score": _rounded(latest_score.value) if latest_score and latest_score.value is not None else None,
+        "latest_score": _rounded(latest_score),
         "average_score": _rounded(mean(score_values)) if score_values else None,
     }
 
+
+ACTIVITY_HOUR_METRICS = ("steps", "total_calories", "distance")
 
 DEFAULT_DASHBOARD_METRICS = (
     "heart_rate_variability",
@@ -679,6 +670,13 @@ def metrics_dashboard_summary(
     profile = get_or_create_profile(session, user.id)
     end = date or datetime.now(timezone_for_profile(profile)).date()
     metric_names = _parse_dashboard_metric_names(metrics)
+    reads = dashboard_metric_reads(
+        session,
+        user_id=user.id,
+        metric_names=metric_names,
+        end=end,
+        window_days=window_days,
+    )
     return {
         "user_id": user.id,
         "date": end,
@@ -689,8 +687,32 @@ def metrics_dashboard_summary(
             metric_names=metric_names,
             end=end,
             window_days=window_days,
+            reads=reads,
         ),
     }
+
+
+def dashboard_metric_reads(
+    session: DbSession,
+    *,
+    user_id: str,
+    metric_names: list[str],
+    end: date,
+    window_days: int,
+    preview_style: str = "window",
+) -> DailyMetricReads:
+    windows = []
+    for metric_name in metric_names:
+        if metric_name == "sleep":
+            continue
+        config = METRIC_DETAIL_CONFIGS.get(metric_name)
+        if config is None:
+            raise HTTPException(status_code=404, detail=f"Unknown metric: {metric_name}")
+        window_start, window_end = _dashboard_summary_window(metric_name, end, window_days, preview_style)
+        if preview_style == "detail_default":
+            window_start = min(window_start, end - timedelta(days=6))
+        windows.append((config, window_start, window_end))
+    return load_daily_metrics(session, user_id, windows)
 
 
 def dashboard_metric_summaries(
@@ -700,10 +722,17 @@ def dashboard_metric_summaries(
     metric_names: list[str],
     end: date,
     window_days: int,
+    reads: DailyMetricReads,
     preview_style: str = "window",
 ) -> dict[str, object]:
     start = date.fromordinal(end.toordinal() - window_days + 1)
-    summaries = _daily_summaries_by_date(session, user_id, start, end)
+    configs = {name: METRIC_DETAIL_CONFIGS[name] for name in metric_names if name != "sleep"}
+    is_detail_default = preview_style == "detail_default"
+    activity_hours = (
+        activity_hours_by_metric(session, user_id, [name for name in ACTIVITY_HOUR_METRICS if name in configs], end)
+        if is_detail_default
+        else {}
+    )
     payload: dict[str, object] = {}
     for metric_name in metric_names:
         if metric_name == "sleep":
@@ -721,33 +750,19 @@ def dashboard_metric_summaries(
                 user_id=user_id,
                 start=start,
                 end=end,
-                summaries=summaries,
+                reads=reads,
                 preview_style=preview_style,
             )
             continue
 
-        config = METRIC_DETAIL_CONFIGS.get(metric_name)
-        if config is None:
-            raise HTTPException(status_code=404, detail=f"Unknown metric: {metric_name}")
-        summary_start, summary_end = _dashboard_summary_window(metric_name, end, window_days, preview_style)
-        window_summaries = summaries
-        if summary_start != start or summary_end != end:
-            window_summaries = _daily_summaries_by_date(session, user_id, summary_start, summary_end)
-        points = _daily_metric_points(session, user_id, config, summary_start, summary_end, window_summaries)
-        baselines = _baselines_by_date(session, user_id, config, summary_start, summary_end)
+        config = configs[metric_name]
+        summary_window = _dashboard_summary_window(metric_name, end, window_days, preview_style)
+        points = _daily_metric_points(config, *summary_window, reads)
+        baselines = reads.baselines.get(config.baseline_metric, {})
         populated = [point for point in points if point["value"] is not None]
         current = populated[-1] if populated else None
         previous = populated[-2] if len(populated) >= 2 else None
         series = [_series_point_payload(point, baselines) for point in points]
-        preview_points = _dashboard_metric_preview_points(
-            session,
-            user_id=user_id,
-            metric_name=metric_name,
-            config=config,
-            end=end,
-            series=series,
-            preview_style=preview_style,
-        )
         payload[metric_name] = {
             "metric": metric_name,
             "unit": config.unit,
@@ -757,36 +772,22 @@ def dashboard_metric_summaries(
             "baseline": _baseline_payload(current, _baseline_for_point(current, baselines)),
             "data_quality": current["data_quality"] if current else "missing",
             "higher_is_better": config.higher_is_better,
-            "preview_points": preview_points,
+            "preview_points": _dashboard_metric_preview_points(
+                metric_name=metric_name,
+                end=end,
+                series=series,
+                activity_hours=activity_hours,
+                preview_style=preview_style,
+            ),
         }
-    if preview_style == "detail_default":
-        for metric_name in metric_names:
-            payload[metric_name]["week_points"] = _dashboard_week_points(session, user_id, metric_name, end)
+    if is_detail_default:
+        for metric_name, config in configs.items():
+            points = _daily_metric_points(config, end - timedelta(days=6), end, reads)
+            baselines = reads.baselines.get(config.baseline_metric, {})
+            payload[metric_name]["week_points"] = _dashboard_preview_points(
+                [_series_point_payload(point, baselines) for point in points], limit=7
+            )
     return payload
-
-
-def _dashboard_week_points(
-    session: DbSession,
-    user_id: str,
-    metric_name: str,
-    end: date,
-) -> list[dict[str, object]]:
-    start = end - timedelta(days=6)
-    if metric_name == "sleep":
-        main_by_date = _main_sleeps_by_date(_sleep_sessions_for_range(session, user_id, start, end))
-        return [
-            {
-                "date": day,
-                "value": main_by_date[day].minutes_asleep if day in main_by_date else None,
-                "unit": "minutes",
-            }
-            for day in _date_range(start, end)
-        ]
-    config = METRIC_DETAIL_CONFIGS[metric_name]
-    summaries = _daily_summaries_by_date(session, user_id, start, end)
-    points = _daily_metric_points(session, user_id, config, start, end, summaries)
-    baselines = _baselines_by_date(session, user_id, config, start, end)
-    return _dashboard_preview_points([_series_point_payload(point, baselines) for point in points], limit=7)
 
 
 def _dashboard_summary_window(
@@ -795,7 +796,7 @@ def _dashboard_summary_window(
     window_days: int,
     preview_style: str,
 ) -> tuple[date, date]:
-    if preview_style != "detail_default":
+    if preview_style != "detail_default" or metric_name == "heart_rate":
         return date.fromordinal(end.toordinal() - window_days + 1), end
     timeframe = _dashboard_default_timeframe(metric_name)
     return _metric_detail_window(end, timeframe)
@@ -810,20 +811,18 @@ def _dashboard_default_timeframe(metric_name: str) -> str:
 
 
 def _dashboard_metric_preview_points(
-    session: DbSession,
     *,
-    user_id: str,
     metric_name: str,
-    config: MetricDetailConfig,
     end: date,
     series: list[dict[str, object]],
+    activity_hours: dict[str, list[Any]],
     preview_style: str,
 ) -> list[dict[str, object]]:
     if preview_style != "detail_default":
         return _dashboard_preview_points(series)
-    if metric_name in {"steps", "total_calories", "distance"}:
+    if metric_name in ACTIVITY_HOUR_METRICS:
         return _dashboard_preview_points(
-            _activity_intraday_points(session, user_id, metric_name, end, end, "day"),
+            _activity_hour_payloads(activity_hours.get(metric_name, [])),
             limit=24,
         )
     if _dashboard_default_timeframe(metric_name) == "year":
@@ -842,23 +841,43 @@ def _latest_heart_rate_dashboard_summary(
     user_id: str,
     start: date,
     end: date,
-    summaries: dict[date, DailySummary],
+    reads: DailyMetricReads,
     preview_style: str = "window",
 ) -> dict[str, object]:
     config = METRIC_DETAIL_CONFIGS["heart_rate"]
-    points = _latest_heart_rate_points(session, user_id=user_id, start=start, end=end, summaries=summaries)
-    if not points:
-        points = _daily_metric_points(session, user_id, config, start, end, summaries)
+    minutes = latest_heart_rate_minutes(session, user_id, start, end, limit=24)
+    points = (
+        [
+            {
+                "date": minute.bucket_start,
+                "value": _rounded(minute.avg_value),
+                "unit": minute.unit,
+                "data_quality": _point_quality(reads.summaries.get(minute.civil_date), minute.avg_value),
+            }
+            for minute in minutes[-14:]
+        ]
+        or _latest_heart_rate_samples(session, user_id=user_id, start=start, end=end, summaries=reads.summaries)
+        or _daily_metric_points(config, start, end, reads)
+    )
     populated = [point for point in points if point["value"] is not None]
     current = populated[-1] if populated else None
     previous = populated[-2] if len(populated) >= 2 else None
     preview_points = points
     preview_limit = 14
     if preview_style == "detail_default":
-        intraday_points = _heart_rate_intraday_points(session, user_id, end, end, "day")
-        if intraday_points:
-            preview_points = intraday_points
+        if any(minute.civil_date != end for minute in minutes):
+            minutes = latest_heart_rate_minutes(session, user_id, end, end, limit=24)
+        if minutes:
             preview_limit = 24
+            preview_points = [
+                {
+                    "observed_at": minute.bucket_start,
+                    "date": minute.civil_date,
+                    "value": _rounded(minute.avg_value),
+                    "unit": minute.unit,
+                }
+                for minute in minutes
+            ]
     return {
         "metric": "heart_rate",
         "unit": config.unit,
@@ -872,7 +891,7 @@ def _latest_heart_rate_dashboard_summary(
     }
 
 
-def _latest_heart_rate_points(
+def _latest_heart_rate_samples(
     session: DbSession,
     *,
     user_id: str,
@@ -880,33 +899,6 @@ def _latest_heart_rate_points(
     end: date,
     summaries: dict[date, DailySummary],
 ) -> list[dict[str, object]]:
-    rollups = [
-        row
-        for row in session.scalars(
-            select(MetricMinuteRollup)
-            .where(
-                MetricMinuteRollup.user_id == user_id,
-                MetricMinuteRollup.metric == "heart_rate",
-                MetricMinuteRollup.civil_date >= start,
-                MetricMinuteRollup.civil_date <= end,
-                MetricMinuteRollup.avg_value.is_not(None),
-            )
-            .order_by(MetricMinuteRollup.bucket_start.desc())
-            .limit(14)
-        ).all()
-        if row.avg_value is not None
-    ]
-    if rollups:
-        return [
-            {
-                "date": row.bucket_start,
-                "value": _rounded(row.avg_value),
-                "unit": row.unit,
-                "data_quality": _point_quality(summaries.get(row.civil_date), row.avg_value),
-            }
-            for row in reversed(rollups)
-        ]
-
     samples = session.scalars(
         select(MetricSample)
         .where(
@@ -944,9 +936,21 @@ def _sleep_dashboard_summary(
     *,
     preview_style: str = "window",
 ) -> dict[str, object]:
-    sessions = _sleep_sessions_for_range(session, user_id, start, end)
-    main_by_date = _main_sleeps_by_date(sessions)
-    scores = _sleep_scores_by_date(session, user_id, start, end)
+    is_detail_default = preview_style == "detail_default"
+    week_start = end - timedelta(days=6)
+    main_by_date = _main_sleeps_by_date(
+        sleep_session_rows(
+            session,
+            user_id,
+            min(start, week_start) if is_detail_default else start,
+            end,
+            stages_from=end if is_detail_default else None,
+        )
+    )
+    scores = {
+        score.score_date: score
+        for score in daily_scores(session, user_id, "sleep", start, end, fields=("data_quality",))
+    }
     points = [
         {
             "date": day,
@@ -959,14 +963,7 @@ def _sleep_dashboard_summary(
     ]
     current = points[-1] if points else None
     previous = points[-2] if len(points) >= 2 else None
-    preview_points = _dashboard_preview_points(points)
-    if preview_style == "detail_default":
-        latest_sleep = main_by_date.get(end)
-        preview_points = _dashboard_preview_points(
-            _sleep_stages_summary(latest_sleep) if latest_sleep else [],
-            limit=8,
-        )
-    return {
+    payload = {
         "metric": "sleep",
         "unit": "minutes",
         "current": _compact_point(current),
@@ -975,8 +972,23 @@ def _sleep_dashboard_summary(
         "baseline": None,
         "data_quality": current["data_quality"] if current else "missing",
         "higher_is_better": True,
-        "preview_points": preview_points,
+        "preview_points": _dashboard_preview_points(points),
     }
+    if is_detail_default:
+        latest_sleep = main_by_date.get(end)
+        payload["preview_points"] = _dashboard_preview_points(
+            _sleep_stages_summary(latest_sleep) if latest_sleep else [],
+            limit=8,
+        )
+        payload["week_points"] = [
+            {
+                "date": day,
+                "value": main_by_date[day].minutes_asleep if day in main_by_date else None,
+                "unit": "minutes",
+            }
+            for day in _date_range(week_start, end)
+        ]
+    return payload
 
 
 @router.get("/metrics/{metric}")
@@ -1070,9 +1082,14 @@ def sleep_detail(
         raise HTTPException(status_code=422, detail="end must be on or after start")
 
     profile = get_or_create_profile(session, user.id)
-    sessions = _sleep_sessions_for_range(session, user.id, start, end)
+    sessions = sleep_session_rows(session, user.id, start, end, stages_from=start)
     main_by_date = _main_sleeps_by_date(sessions)
-    scores = _sleep_scores_by_date(session, user.id, start, end)
+    scores = {
+        score.score_date: score
+        for score in daily_scores(
+            session, user.id, "sleep", start, end, fields=(*DETAIL_SCORE_FIELDS, "value_unit", "inputs", "computed_at")
+        )
+    }
     main_sleeps = [main_by_date[day] for day in _date_range(start, end) if day in main_by_date]
     current = main_sleeps[-1] if main_sleeps else None
     previous = main_sleeps[-2] if len(main_sleeps) >= 2 else None
@@ -1103,10 +1120,18 @@ def _sleep_score_detail(
     start: date,
     end: date,
 ) -> dict[str, object]:
-    sessions = _sleep_sessions_for_range(session, user_id, start, end)
-    main_by_date = _main_sleeps_by_date(sessions)
-    scores_by_date = _sleep_scores_by_date(session, user_id, start, end)
-    scores = [scores_by_date[day] for day in _date_range(start, end) if day in scores_by_date]
+    context_start = start - timedelta(days=6) if timeframe == "day" else start
+    context_sessions = sleep_session_rows(session, user_id, context_start, end, stages_from=start)
+    context_main_by_date = _main_sleeps_by_date(context_sessions)
+    sessions = [item for item in context_sessions if item.civil_date >= start]
+    main_by_date = {day: sleep for day, sleep in context_main_by_date.items() if day >= start}
+    strain_values = score_values_by_type(
+        session, user_id, ("strain",), context_start - timedelta(days=1), end
+    )["strain"]
+    targets = sleep_targets_by_date(session, user_id, profile, strain_values, context_start, end)
+    stats = _sleep_period_stats(profile, targets, start, end, main_by_date)
+    scores = daily_scores(session, user_id, "sleep", start, end)
+    scores_by_date = {score.score_date: score for score in scores}
     main_sleeps = [main_by_date[day] for day in _date_range(start, end) if day in main_by_date]
     latest_sleep = main_sleeps[-1] if main_sleeps else None
     latest_score = _latest_sleep_score(scores)
@@ -1116,21 +1141,19 @@ def _sleep_score_detail(
         "start": start,
         "end": end,
         "summary": _sleep_detail_summary(
-            session,
-            user_id=user_id,
             profile=profile,
+            targets=targets,
+            stats=stats,
             timeframe=timeframe,
             start=start,
             end=end,
-            main_by_date=main_by_date,
             scores=scores,
             latest_sleep=latest_sleep,
             latest_score=latest_score,
         ),
         "chart": _sleep_detail_chart(
-            session,
-            user_id=user_id,
             profile=profile,
+            targets=targets,
             timeframe=timeframe,
             start=start,
             end=end,
@@ -1140,14 +1163,13 @@ def _sleep_score_detail(
         ),
         "components": _sleep_detail_components(scores),
         "context": _sleep_detail_context(
-            session,
-            user_id=user_id,
             profile=profile,
+            targets=targets,
+            stats=stats,
+            context_stats=_sleep_period_stats(profile, targets, context_start, end, context_main_by_date),
             timeframe=timeframe,
             start=start,
             end=end,
-            main_by_date=main_by_date,
-            scores=scores,
             latest_sleep=latest_sleep,
             latest_score=latest_score,
         ),
@@ -1176,19 +1198,17 @@ def _sleep_detail_window(anchor: date, timeframe: str) -> tuple[date, date]:
 
 
 def _sleep_detail_summary(
-    session: DbSession,
     *,
-    user_id: str,
     profile: UserProfile,
+    targets: dict[date, int],
+    stats: dict[str, object],
     timeframe: str,
     start: date,
     end: date,
-    main_by_date: dict[date, SleepSession],
     scores: list[DailyScore],
     latest_sleep: SleepSession | None,
     latest_score: DailyScore | None,
 ) -> dict[str, object]:
-    stats = _sleep_period_stats(session, user_id, profile, start, end, main_by_date)
     score_values = [float(score.value) for score in scores if score.value is not None]
     average_score = round(mean(score_values), 1) if score_values else None
     primary = latest_score.value if timeframe == "day" and latest_score else average_score
@@ -1215,11 +1235,10 @@ def _sleep_detail_summary(
         "sleep_debt_minutes": stats["sleep_debt_minutes"],
     }
     if timeframe == "day":
-        target = _sleep_target_for_day(session, user_id, profile, start)
         summary.update(
             {
                 "sleep_minutes": latest_sleep.minutes_asleep if latest_sleep else None,
-                "target_sleep_minutes": target,
+                "target_sleep_minutes": targets[start],
                 "bedtime": _local_clock_time(profile, latest_sleep.start_time) if latest_sleep else None,
                 "wake_time": _local_clock_time(profile, latest_sleep.end_time) if latest_sleep else None,
                 "data_quality": latest_score.data_quality if latest_score else "missing",
@@ -1229,10 +1248,9 @@ def _sleep_detail_summary(
 
 
 def _sleep_detail_chart(
-    session: DbSession,
     *,
-    user_id: str,
     profile: UserProfile,
+    targets: dict[date, int],
     timeframe: str,
     start: date,
     end: date,
@@ -1249,9 +1267,8 @@ def _sleep_detail_chart(
     if timeframe in {"week", "month"}:
         points = [
             _sleep_daily_chart_point(
-                session,
-                user_id=user_id,
                 profile=profile,
+                target=targets[day],
                 day=day,
                 sleep=main_by_date.get(day),
                 score=scores_by_date.get(day),
@@ -1279,9 +1296,8 @@ def _sleep_detail_chart(
             else date(month.year, month.month + 1, 1) - timedelta(days=1)
         )
         stats = _sleep_period_stats(
-            session,
-            user_id,
             profile,
+            targets,
             month,
             min(month_end, end),
             sleeps_by_month.get(month, {}),
@@ -1303,15 +1319,13 @@ def _sleep_detail_chart(
 
 
 def _sleep_daily_chart_point(
-    session: DbSession,
     *,
-    user_id: str,
     profile: UserProfile,
+    target: int,
     day: date,
     sleep: SleepSession | None,
     score: DailyScore | None,
 ) -> dict[str, object]:
-    target = _sleep_target_for_day(session, user_id, profile, day)
     minutes = sleep.minutes_asleep if sleep else None
     return {
         "date": day,
@@ -1375,10 +1389,12 @@ def _sleep_detail_components(scores: list[DailyScore]) -> dict[str, object]:
     latest_items = _sleep_component_items(latest)
     averages: dict[str, list[float]] = defaultdict(list)
     for score in valid_scores:
-        for item in _sleep_component_items(score):
-            component_score = item.get("score")
+        components = score.components or {}
+        for key in _SLEEP_COMPONENT_LABELS:
+            component = components.get(key)
+            component_score = component.get("score") if isinstance(component, dict) else None
             if isinstance(component_score, int | float):
-                averages[str(item["key"])].append(float(component_score))
+                averages[key].append(round(float(component_score), 1))
     return {
         "items": latest_items,
         "average_items": [
@@ -1449,37 +1465,23 @@ def _sleep_component_message(key: str, component: dict[str, Any]) -> str | None:
 
 
 def _sleep_detail_context(
-    session: DbSession,
     *,
-    user_id: str,
     profile: UserProfile,
+    targets: dict[date, int],
+    stats: dict[str, object],
+    context_stats: dict[str, object],
     timeframe: str,
     start: date,
     end: date,
-    main_by_date: dict[date, SleepSession],
-    scores: list[DailyScore],
     latest_sleep: SleepSession | None,
     latest_score: DailyScore | None,
 ) -> dict[str, object]:
-    stats = _sleep_period_stats(session, user_id, profile, start, end, main_by_date)
-    context_stats = stats
-    if timeframe == "day":
-        debt_start = start - timedelta(days=6)
-        debt_sessions = _sleep_sessions_for_range(session, user_id, debt_start, start)
-        context_stats = _sleep_period_stats(
-            session,
-            user_id,
-            profile,
-            debt_start,
-            start,
-            _main_sleeps_by_date(debt_sessions),
-        )
     latest_components = latest_score.components if latest_score and latest_score.components else {}
     physiology = latest_components.get("physiology") if isinstance(latest_components.get("physiology"), dict) else {}
     base_need = _base_sleep_need_minutes(profile)
     return {
         "sleep_target_minutes": profile.sleep_target_minutes,
-        "adjusted_sleep_need_minutes": _sleep_target_for_day(session, user_id, profile, start)
+        "adjusted_sleep_need_minutes": targets[start]
         if timeframe == "day"
         else stats["average_target_minutes"],
         "base_sleep_need_minutes": base_need,
@@ -1496,9 +1498,8 @@ def _sleep_detail_context(
 
 
 def _sleep_period_stats(
-    session: DbSession,
-    user_id: str,
     profile: UserProfile,
+    targets_by_date: dict[date, int],
     start: date,
     end: date,
     main_by_date: dict[date, SleepSession],
@@ -1513,7 +1514,7 @@ def _sleep_period_stats(
         sleep = main_by_date.get(day)
         if sleep is None or sleep.minutes_asleep is None:
             continue
-        target = _sleep_target_for_day(session, user_id, profile, day)
+        target = targets_by_date[day]
         targets.append(target)
         slept_minutes.append(sleep.minutes_asleep)
         if sleep.minutes_asleep >= target:
@@ -1572,15 +1573,6 @@ def _sleep_detail_data_quality(scores: list[DailyScore], start: date, end: date)
 
 def _latest_sleep_score(scores: list[DailyScore]) -> DailyScore | None:
     return next((score for score in reversed(scores) if score.value is not None), scores[-1] if scores else None)
-
-
-def _sleep_target_for_day(
-    session: DbSession,
-    user_id: str,
-    profile: UserProfile,
-    day: date,
-) -> int:
-    return _adjusted_sleep_need_minutes(session, user_id, profile, day)
 
 
 def _base_sleep_need_minutes(profile: UserProfile) -> int:
@@ -1679,23 +1671,6 @@ def sleep_sessions(
     ]
 
 
-def _sleep_sessions_for_range(
-    session: DbSession,
-    user_id: str,
-    start: date,
-    end: date,
-) -> list[SleepSession]:
-    return session.scalars(
-        select(SleepSession)
-        .where(
-            SleepSession.user_id == user_id,
-            SleepSession.civil_date >= start,
-            SleepSession.civil_date <= end,
-        )
-        .order_by(SleepSession.start_time)
-    ).all()
-
-
 def _main_sleeps_by_date(sessions: list[SleepSession]) -> dict[date, SleepSession]:
     grouped: dict[date, list[SleepSession]] = defaultdict(list)
     for item in sessions:
@@ -1712,24 +1687,6 @@ def _main_sleep_from_sessions(sessions: list[SleepSession]) -> SleepSession:
 
 def _sleep_selection_minutes(sleep: SleepSession) -> int:
     return sleep.minutes_asleep or _time_in_bed_minutes(sleep) or 0
-
-
-def _sleep_scores_by_date(
-    session: DbSession,
-    user_id: str,
-    start: date,
-    end: date,
-) -> dict[date, DailyScore]:
-    scores = session.scalars(
-        select(DailyScore).where(
-            DailyScore.user_id == user_id,
-            DailyScore.score_type == "sleep",
-            DailyScore.algorithm_version == SLEEP_SCORE_VERSION,
-            DailyScore.score_date >= start,
-            DailyScore.score_date <= end,
-        )
-    ).all()
-    return {score.score_date: score for score in scores}
 
 
 def _sleep_session_payload(
@@ -1878,17 +1835,17 @@ SLEEP_STAGE_ORDER = ("AWAKE", "LIGHT", "DEEP", "REM")
 
 
 def _sleep_stages_summary(sleep: SleepSession) -> list[dict[str, object]]:
-    from_timeline = _stage_summary_from_timeline(sleep)
-    if from_timeline:
-        return from_timeline
+    covered_minutes, totals, counts = _stage_timeline_totals(sleep.stages)
+    if totals and _stage_timeline_has_usable_coverage(sleep, covered_minutes):
+        return _stage_summary_payloads(totals, counts)
     return _deduped_provider_stage_summary(sleep.stages_summary)
 
 
-def _stage_summary_from_timeline(sleep: SleepSession) -> list[dict[str, object]]:
+def _stage_timeline_totals(stages: list[Any]) -> tuple[float, dict[str, float], dict[str, int]]:
     totals: dict[str, float] = defaultdict(float)
     counts: dict[str, int] = defaultdict(int)
     covered_minutes = 0.0
-    for stage in sleep.stages:
+    for stage in stages:
         stage_type = stage.get("type") or stage.get("stage")
         start_time = _parse_stage_datetime(stage.get("startTime"))
         end_time = _parse_stage_datetime(stage.get("endTime"))
@@ -1901,9 +1858,7 @@ def _stage_summary_from_timeline(sleep: SleepSession) -> list[dict[str, object]]
         covered_minutes += minutes
         totals[key] += minutes
         counts[key] += 1
-    if not _stage_timeline_has_usable_coverage(sleep, covered_minutes):
-        return []
-    return _stage_summary_payloads(totals, counts)
+    return covered_minutes, totals, counts
 
 
 def _stage_timeline_has_usable_coverage(sleep: SleepSession, covered_minutes: float) -> bool:
@@ -1953,7 +1908,7 @@ def _parse_stage_datetime(value: object) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return datetime.fromisoformat(value)
     except ValueError:
         return None
 
@@ -1974,193 +1929,58 @@ def _local_clock_time(profile: UserProfile, value: datetime) -> str:
 
 
 def _date_range(start: date, end: date) -> list[date]:
-    days: list[date] = []
-    current = start
-    while current <= end:
-        days.append(current)
-        current = date.fromordinal(current.toordinal() + 1)
-    return days
+    return [date.fromordinal(ordinal) for ordinal in range(start.toordinal(), end.toordinal() + 1)]
 
 
-def _daily_summaries_by_date(
-    session: DbSession,
-    user_id: str,
-    start: date,
-    end: date,
-) -> dict[date, DailySummary]:
-    summaries = session.scalars(
-        select(DailySummary).where(
-            DailySummary.user_id == user_id,
-            DailySummary.summary_date >= start,
-            DailySummary.summary_date <= end,
-        )
-    ).all()
-    return {summary.summary_date: summary for summary in summaries}
-
-
-def _daily_metric_points(
-    session: DbSession,
-    user_id: str,
+def _daily_metric_values(
     config: MetricDetailConfig,
     start: date,
     end: date,
-    summaries: dict[date, DailySummary],
-) -> list[dict[str, object]]:
-    sample_values = _sample_values_by_date(session, user_id, config.sample_metric, start, end)
-    interval_totals = _interval_totals_by_date(session, user_id, config.interval_metric, start, end)
-    sample_mins = (
-        daily_rollup_values(
-            session,
-            user_id=user_id,
-            metric=config.sample_metric,
-            start=start,
-            end=end,
-            value_kind="min",
-        )
-        if config.sample_metric in HIGH_VOLUME_METRICS
-        else {}
-    )
-    sample_maxes = (
-        daily_rollup_values(
-            session,
-            user_id=user_id,
-            metric=config.sample_metric,
-            start=start,
-            end=end,
-            value_kind="max",
-        )
-        if config.sample_metric in HIGH_VOLUME_METRICS
-        else {}
-    )
-    sample_counts = (
-        _daily_rollup_sample_counts(session, user_id, config.sample_metric, start, end)
-        if config.sample_metric in HIGH_VOLUME_METRICS
-        else {}
-    )
-    points: list[dict[str, object]] = []
-    current = start
-    while current <= end:
-        value = _summary_value(summaries.get(current), config.summary_field)
-        if value is None and current in sample_values:
-            value = mean(sample_values[current])
-        if value is None and current in interval_totals:
-            value = interval_totals[current]
-        samples = sample_values.get(current, [])
-        point: dict[str, object] = {
-            "date": current,
-            "value": _rounded(value),
-            "unit": config.unit,
-            "data_quality": _point_quality(summaries.get(current), value),
-        }
-        if config.metric == "heart_rate":
-            point["min_value"] = _rounded(sample_mins.get(current) or (min(samples) if samples else None))
-            point["max_value"] = _rounded(sample_maxes.get(current) or (max(samples) if samples else None))
-            point["sample_count"] = sample_counts.get(current, len(samples))
-        points.append(point)
-        current = date.fromordinal(current.toordinal() + 1)
-    return points
-
-
-def _daily_rollup_sample_counts(
-    session: DbSession,
-    user_id: str,
-    metric: str | None,
-    start: date,
-    end: date,
-) -> dict[date, int]:
-    if metric is None:
-        return {}
-    rows = session.scalars(
-        select(MetricDailyRollup).where(
-            MetricDailyRollup.user_id == user_id,
-            MetricDailyRollup.metric == metric,
-            MetricDailyRollup.civil_date >= start,
-            MetricDailyRollup.civil_date <= end,
-        )
-    ).all()
-    return {row.civil_date: row.sample_count for row in rows}
-
-
-def _sample_values_by_date(
-    session: DbSession,
-    user_id: str,
-    sample_metric: str | None,
-    start: date,
-    end: date,
-) -> dict[date, list[float]]:
-    if sample_metric is None:
-        return {}
-    if sample_metric in HIGH_VOLUME_METRICS:
-        rollup_values = {
-            day: [value]
-            for day, value in daily_rollup_values(
-                session,
-                user_id=user_id,
-                metric=sample_metric,
-                start=start,
-                end=end,
-                value_kind="avg",
-            ).items()
-        }
-        if rollup_values:
-            return rollup_values
-    samples = session.scalars(
-        select(MetricSample).where(
-            MetricSample.user_id == user_id,
-            MetricSample.metric == sample_metric,
-            MetricSample.civil_date >= start,
-            MetricSample.civil_date <= end,
-        )
-    ).all()
-    values: dict[date, list[float]] = defaultdict(list)
-    for sample in samples:
-        if sample.civil_date:
-            values[sample.civil_date].append(sample.value)
+    reads: DailyMetricReads,
+) -> list[tuple[date, Any, float | None, list[float]]]:
+    days = _date_range(start, end)
+    rollups = reads.rollups.get(config.sample_metric, {})
+    sample_values = {
+        day: [rollups[day].avg_value]
+        for day in days
+        if day in rollups and rollups[day].avg_value is not None
+    } or reads.samples.get(config.sample_metric, {})
+    interval_totals = reads.interval_totals.get(config.interval_metric, {})
+    values = []
+    for day in days:
+        summary = reads.summaries.get(day)
+        samples = sample_values.get(day, [])
+        value = _summary_value(summary, config.summary_field)
+        if value is None and samples:
+            value = samples[0] if len(samples) == 1 else mean(samples)
+        if value is None:
+            value = interval_totals.get(day)
+        values.append((day, summary, value, samples))
     return values
 
 
-def _interval_totals_by_date(
-    session: DbSession,
-    user_id: str,
-    interval_metric: str | None,
-    start: date,
-    end: date,
-) -> dict[date, float]:
-    if interval_metric is None:
-        return {}
-    totals = interval_totals_by_date(
-        session,
-        user_id=user_id,
-        metrics={interval_metric},
-        start=start,
-        end=end,
-    )
-    return {
-        day: metric_totals[interval_metric]
-        for day, metric_totals in totals.items()
-        if interval_metric in metric_totals
-    }
-
-
-def _baselines_by_date(
-    session: DbSession,
-    user_id: str,
+def _daily_metric_points(
     config: MetricDetailConfig,
     start: date,
     end: date,
-) -> dict[date, DailyBaseline]:
-    if config.baseline_metric is None:
-        return {}
-    baselines = session.scalars(
-        select(DailyBaseline).where(
-            DailyBaseline.user_id == user_id,
-            DailyBaseline.metric == config.baseline_metric,
-            DailyBaseline.algorithm_version == BASELINE_VERSION,
-            DailyBaseline.baseline_date >= start,
-            DailyBaseline.baseline_date <= end,
-        )
-    ).all()
-    return {baseline.baseline_date: baseline for baseline in baselines}
+    reads: DailyMetricReads,
+) -> list[dict[str, object]]:
+    rollups = reads.rollups.get(config.sample_metric, {})
+    points: list[dict[str, object]] = []
+    for day, summary, value, samples in _daily_metric_values(config, start, end, reads):
+        point: dict[str, object] = {
+            "date": day,
+            "value": _rounded(value),
+            "unit": config.unit,
+            "data_quality": _point_quality(summary, value),
+        }
+        if config.metric == "heart_rate":
+            rollup = rollups.get(day)
+            point["min_value"] = _rounded((rollup and rollup.min_value) or (min(samples) if samples else None))
+            point["max_value"] = _rounded((rollup and rollup.max_value) or (max(samples) if samples else None))
+            point["sample_count"] = rollup.sample_count if rollup else len(samples)
+        points.append(point)
+    return points
 
 
 def _summary_value(summary: DailySummary | None, field: str | None) -> float | None:
@@ -2342,22 +2162,9 @@ def workouts(
     start: date = Query(...),
     end: date = Query(...),
 ) -> list[dict[str, object]]:
-    items = session.scalars(
-        select(Workout)
-        .where(
-            Workout.user_id == user.id,
-            Workout.civil_date >= start,
-            Workout.civil_date <= end,
-            Workout.status == "completed",
-            Workout.deleted_at.is_(None),
-        )
-        .order_by(Workout.start_time)
-    ).all()
+    items = completed_workouts(session, user.id, start, end)[::-1]
     profile = get_or_create_profile(session, user.id)
-    return [
-        _workout_summary_payload(session, user.id, profile, item)
-        for item in items
-    ]
+    return _workout_summary_payloads(session, user.id, profile, items)
 
 
 @router.get("/workouts/{workout_id}")
@@ -2369,8 +2176,11 @@ def workout_detail(
     workout = _user_workout(session, user.id, workout_id)
 
     profile = get_or_create_profile(session, user.id)
-    samples = _workout_heart_rate_samples(session, user.id, workout)
-    payload = _workout_summary_payload(session, user.id, profile, workout, samples=samples)
+    samples_by_workout = heart_rate_samples_by_workout(session, user.id, [workout])
+    samples = samples_by_workout.get(workout.id, [])
+    payload = _workout_summary_payloads(
+        session, user.id, profile, [workout], samples_by_workout={workout.id: samples}
+    )[0]
     payload["heart_rate_samples"] = [
         {
             "observed_at": sample.observed_at,
@@ -2400,78 +2210,70 @@ def workout_detail(
     return payload
 
 
-def _workout_summary_payload(
+def _workout_summary_payloads(
     session: DbSession,
     user_id: str,
     profile: UserProfile,
-    workout: Workout,
+    workouts: list[Workout],
     *,
-    samples: list[MetricSample] | None = None,
-) -> dict[str, object]:
-    hr_samples = (
-        samples
-        if samples is not None
-        else _workout_heart_rate_samples(session, user_id, workout)
+    samples_by_workout: dict[str, list[Any]] | None = None,
+    known_strain_loads: Collection[str] = (),
+) -> list[dict[str, object]]:
+    if not workouts:
+        return []
+    zones = _workout_zones(session, user_id, profile, workouts, samples_by_workout)
+    stats = (
+        {workout_id: heart_rate_stats(samples) for workout_id, samples in samples_by_workout.items()}
+        if samples_by_workout is not None
+        else heart_rate_stats_by_workout(session, user_id, workouts)
     )
-    hr_values = [sample.value for sample in hr_samples]
-    zones, zone_source = _workout_zones(session, user_id, profile, workout, hr_samples)
-    distance = _workout_distance_from_raw(workout.raw_summary)
-    active_calories = _workout_calories_from_raw(workout.raw_summary)
-    if distance is None:
-        distance = _workout_metric_total(session, user_id, workout, "distance")
-    if active_calories is None:
-        active_calories = _workout_metric_total(session, user_id, workout, "active_calories")
-
-    payload = {
-        "id": workout.id,
-        "workout_type": workout.workout_type,
-        "start_time": workout.start_time,
-        "end_time": workout.end_time,
-        "date": workout.civil_date,
-        "duration_seconds": workout.duration_seconds,
-        "title": workout.title,
-        "status": workout.status,
-        "origin": workout.origin,
-        "awaiting_wearable": workout.awaiting_wearable,
-        "distance_meters": _rounded(distance),
-        "active_calories": _rounded(active_calories),
-        "heart_rate": {
-            "average_bpm": _rounded(mean(hr_values)) if hr_values else None,
-            "min_bpm": _rounded(min(hr_values)) if hr_values else None,
-            "max_bpm": _rounded(max(hr_values)) if hr_values else None,
-            "sample_count": len(hr_values),
-        },
-        "heart_rate_zones": zones,
-        "zone_source": zone_source,
-        "intensity": _workout_intensity(zones),
-    }
-    strain_load_points = _workout_strain_load_points(session, user_id, workout)
-    if strain_load_points is not None:
-        payload["strain_load_points"] = strain_load_points
-    return payload
-
-
-def _workout_strain_load_points(
-    session: DbSession,
-    user_id: str,
-    workout: Workout,
-) -> float | None:
-    score = session.scalar(
-        select(DailyScore).where(
-            DailyScore.user_id == user_id,
-            DailyScore.score_type == "strain",
-            DailyScore.score_date == workout.civil_date,
+    raw_totals = {workout.id: _numeric_fields(workout.raw_summary, WORKOUT_TOTAL_KEYS) for workout in workouts}
+    distances = {workout_id: _workout_distance_from_raw(fields) for workout_id, fields in raw_totals.items()}
+    calories = {workout_id: _workout_calories_from_raw(fields) for workout_id, fields in raw_totals.items()}
+    distances.update(
+        activity_totals_by_workout(
+            session, user_id, [workout for workout in workouts if distances[workout.id] is None], "distance"
         )
     )
-    if score is None or not isinstance(score.components, dict):
-        return None
-    for item in score.components.get("workout_contributions") or []:
-        if not isinstance(item, dict) or item.get("workout_id") != workout.id:
-            continue
-        load = item.get("load_points")
-        if isinstance(load, int | float):
-            return round(float(load), 2)
-    return None
+    calories.update(
+        activity_totals_by_workout(
+            session, user_id, [workout for workout in workouts if calories[workout.id] is None], "active_calories"
+        )
+    )
+    strain_loads = strain_loads_by_workout(
+        session, user_id, [workout for workout in workouts if workout.id not in known_strain_loads]
+    )
+    payloads = []
+    for workout in workouts:
+        heart_rate = stats.get(workout.id, HeartRateStats())
+        workout_zones, zone_source = zones[workout.id]
+        payload = {
+            "id": workout.id,
+            "workout_type": workout.workout_type,
+            "start_time": workout.start_time,
+            "end_time": workout.end_time,
+            "date": workout.civil_date,
+            "duration_seconds": workout.duration_seconds,
+            "title": workout.title,
+            "status": workout.status,
+            "origin": workout.origin,
+            "awaiting_wearable": workout.awaiting_wearable,
+            "distance_meters": _rounded(distances[workout.id]),
+            "active_calories": _rounded(calories[workout.id]),
+            "heart_rate": {
+                "average_bpm": _rounded(heart_rate.average),
+                "min_bpm": _rounded(heart_rate.minimum),
+                "max_bpm": _rounded(heart_rate.maximum),
+                "sample_count": heart_rate.count,
+            },
+            "heart_rate_zones": workout_zones,
+            "zone_source": zone_source,
+            "intensity": _workout_intensity(workout_zones),
+        }
+        if workout.id in strain_loads:
+            payload["strain_load_points"] = strain_loads[workout.id]
+        payloads.append(payload)
+    return payloads
 
 
 WORKOUT_DISTANCE_KEYS = {
@@ -2493,6 +2295,7 @@ WORKOUT_CALORIE_KEYS = {
     "kilocalories",
     "kcal",
 }
+WORKOUT_TOTAL_KEYS = WORKOUT_DISTANCE_KEYS | WORKOUT_DISTANCE_MILLIMETER_KEYS | WORKOUT_CALORIE_KEYS
 
 ZONE_ORDER = ("zone_1", "zone_2", "zone_3", "zone_4")
 SOURCE_ZONE_MAP = {
@@ -2508,118 +2311,44 @@ SOURCE_ZONE_MAP = {
 }
 
 
-def _workout_heart_rate_samples(
-    session: DbSession,
-    user_id: str,
-    workout: Workout,
-) -> list[object]:
-    rollups = [
-        row
-        for row in session.scalars(
-            select(MetricMinuteRollup)
-            .where(
-                MetricMinuteRollup.user_id == user_id,
-                MetricMinuteRollup.metric == "heart_rate",
-                MetricMinuteRollup.bucket_start >= workout.start_time,
-                MetricMinuteRollup.bucket_start <= workout.end_time,
-            )
-            .order_by(MetricMinuteRollup.bucket_start)
-        ).all()
-        if row.avg_value is not None
-    ]
-    if rollups:
-        return [
-            RollupPoint(
-                observed_at=row.bucket_start,
-                civil_date=row.civil_date,
-                value=row.avg_value,
-                unit=row.unit,
-                source_platform=row.source_platform,
-                source_device=row.source_device,
-            )
-            for row in rollups
-        ]
-    return session.scalars(
-        select(MetricSample)
-        .where(
-            MetricSample.user_id == user_id,
-            MetricSample.metric == "heart_rate",
-            MetricSample.observed_at >= workout.start_time,
-            MetricSample.observed_at <= workout.end_time,
-        )
-        .order_by(MetricSample.observed_at)
-    ).all()
-
-
-def _workout_metric_total(
-    session: DbSession,
-    user_id: str,
-    workout: Workout,
-    metric: str,
-) -> float | None:
-    if metric in SUM_METRICS:
-        rollups = session.scalars(
-            select(MetricMinuteRollup).where(
-                MetricMinuteRollup.user_id == user_id,
-                MetricMinuteRollup.metric == metric,
-                MetricMinuteRollup.bucket_start < workout.end_time,
-                MetricMinuteRollup.bucket_start >= workout.start_time - _ONE_MINUTE,
-            )
-        ).all()
-        total = 0.0
-        for row in rollups:
-            if row.sum_value is None:
-                continue
-            bucket_end = row.bucket_start + _ONE_MINUTE
-            overlap = _overlap_seconds(row.bucket_start, bucket_end, workout.start_time, workout.end_time)
-            if overlap > 0:
-                total += row.sum_value * min(1.0, overlap / 60)
-        if total > 0:
-            return total
-
-    intervals = session.scalars(
-        select(MetricInterval).where(
-            MetricInterval.user_id == user_id,
-            MetricInterval.metric == metric,
-            MetricInterval.end_time > workout.start_time,
-            MetricInterval.start_time < workout.end_time,
-        )
-    ).all()
-    total = 0.0
-    for interval in intervals:
-        overlap = _overlap_seconds(
-            interval.start_time,
-            interval.end_time,
-            workout.start_time,
-            workout.end_time,
-        )
-        interval_seconds = max(0.0, (interval.end_time - interval.start_time).total_seconds())
-        if overlap <= 0 or interval_seconds <= 0:
-            continue
-        total += interval.value * min(1.0, overlap / interval_seconds)
-    return total if total > 0 else None
-
-
 def _workout_zones(
     session: DbSession,
     user_id: str,
     profile: UserProfile,
-    workout: Workout,
-    samples: list[MetricSample],
-) -> tuple[list[dict[str, object]], str]:
-    provider_zones = _provider_zone_payloads(workout.raw_summary)
-    if provider_zones:
-        return provider_zones, "provider_workout_summary"
+    workouts: list[Workout],
+    samples_by_workout: dict[str, list[Any]] | None,
+) -> dict[str, tuple[list[dict[str, object]], str]]:
+    zones = {}
+    for workout in workouts:
+        provider_zones = _provider_zone_payloads(workout.raw_summary)
+        if provider_zones:
+            zones[workout.id] = provider_zones, "provider_workout_summary"
 
-    interval_zones = _zone_interval_payloads(session, user_id, workout)
-    if interval_zones:
-        return interval_zones, "time_in_heart_rate_zone"
+    unzoned = [workout for workout in workouts if workout.id not in zones]
+    intervals = zone_intervals_by_workout(session, user_id, unzoned)
+    for workout in unzoned:
+        interval_zones = _zone_interval_payloads(workout, intervals.get(workout.id, []))
+        if interval_zones:
+            zones[workout.id] = interval_zones, "time_in_heart_rate_zone"
 
-    inferred_zones = _inferred_zone_payloads(session, user_id, profile, workout, samples)
-    if inferred_zones:
-        return inferred_zones, "heart_rate_reserve_inferred"
+    unzoned = [workout for workout in unzoned if workout.id not in zones]
+    if samples_by_workout is None:
+        samples_by_workout = heart_rate_samples_by_workout(session, user_id, unzoned)
+    inferable = [workout for workout in unzoned if len(samples_by_workout.get(workout.id, [])) >= 2]
+    resting_heart_rates = resting_heart_rates_by_date(
+        session, user_id, {workout.civil_date for workout in inferable if workout.civil_date is not None}
+    )
+    for workout in inferable:
+        inferred_zones = _inferred_zone_payloads(
+            profile, workout, samples_by_workout[workout.id], resting_heart_rates.get(workout.civil_date)
+        )
+        if inferred_zones:
+            zones[workout.id] = inferred_zones, "heart_rate_reserve_inferred"
 
-    return _empty_zone_payloads("missing"), "missing"
+    return {
+        workout.id: zones.get(workout.id) or (_empty_zone_payloads("missing"), "missing")
+        for workout in workouts
+    }
 
 
 def _provider_zone_payloads(raw_summary: dict[str, Any]) -> list[dict[str, object]]:
@@ -2637,32 +2366,17 @@ def _provider_zone_payloads(raw_summary: dict[str, Any]) -> list[dict[str, objec
     return _zone_payloads_from_totals(totals, "provider_workout_summary", sources)
 
 
-def _zone_interval_payloads(
-    session: DbSession,
-    user_id: str,
-    workout: Workout,
-) -> list[dict[str, object]]:
-    rows = session.execute(
-        select(MetricInterval, RawHealthRecord)
-        .join(RawHealthRecord, MetricInterval.raw_record_id == RawHealthRecord.id)
-        .where(
-            MetricInterval.user_id == user_id,
-            MetricInterval.metric == "time_in_heart_rate_zone",
-            MetricInterval.end_time > workout.start_time,
-            MetricInterval.start_time < workout.end_time,
-        )
-    ).all()
+def _zone_interval_payloads(workout: Workout, intervals: list[Any]) -> list[dict[str, object]]:
     totals = _empty_zone_totals()
     sources: dict[str, set[str]] = defaultdict(set)
-    for interval, raw_record in rows:
-        payload = raw_record.raw_json.get("timeInHeartRateZone") or {}
-        if not isinstance(payload, dict):
+    for interval in intervals:
+        if not isinstance(interval.zone, dict):
             continue
-        source_zone = str(payload.get("heartRateZoneType") or "")
+        source_zone = str(interval.zone.get("heartRateZoneType") or "")
         app_zone = _app_zone_from_source(source_zone)
         if app_zone is None:
             continue
-        overlap = _overlap_seconds(
+        overlap = overlap_seconds(
             interval.start_time,
             interval.end_time,
             workout.start_time,
@@ -2676,15 +2390,11 @@ def _zone_interval_payloads(
 
 
 def _inferred_zone_payloads(
-    session: DbSession,
-    user_id: str,
     profile: UserProfile,
     workout: Workout,
-    samples: list[MetricSample],
+    samples: list[Any],
+    resting_hr: float | None,
 ) -> list[dict[str, object]]:
-    if len(samples) < 2:
-        return []
-    resting_hr = _resting_heart_rate_for_day(session, user_id, workout.civil_date)
     max_hr, max_hr_source = estimated_max_heart_rate(profile, workout.civil_date or date.today())
     if resting_hr is None or max_hr is None or max_hr <= resting_hr:
         return []
@@ -2709,33 +2419,6 @@ def _inferred_zone_payloads(
         payload["max_heart_rate_source"] = max_hr_source
         payload["resting_heart_rate"] = _rounded(resting_hr)
     return payloads
-
-
-def _resting_heart_rate_for_day(
-    session: DbSession,
-    user_id: str,
-    day: date | None,
-) -> float | None:
-    if day is None:
-        return None
-    summary = session.scalar(
-        select(DailySummary).where(
-            DailySummary.user_id == user_id,
-            DailySummary.summary_date == day,
-        )
-    )
-    if summary and summary.resting_heart_rate is not None:
-        return float(summary.resting_heart_rate)
-    samples = session.scalars(
-        select(MetricSample).where(
-            MetricSample.user_id == user_id,
-            MetricSample.metric == "resting_heart_rate",
-            MetricSample.civil_date == day,
-        )
-    ).all()
-    if samples:
-        return mean(sample.value for sample in samples)
-    return None
 
 
 def _zone_from_hrr_fraction(value: float) -> str:
@@ -2807,20 +2490,12 @@ def _workout_intensity(zones: list[dict[str, object]]) -> str:
     }[dominant]
 
 
-def _overlap_seconds(
-    start_a: datetime,
-    end_a: datetime,
-    start_b: datetime,
-    end_b: datetime,
-) -> float:
-    return max(0.0, (min(end_a, end_b) - max(start_a, start_b)).total_seconds())
-
-
 def _extract_zone_summaries(payload: Any) -> list[dict[str, Any]]:
     if isinstance(payload, list):
         zones: list[dict[str, Any]] = []
         for item in payload:
-            zones.extend(_extract_zone_summaries(item))
+            if isinstance(item, (dict, list)):
+                zones.extend(_extract_zone_summaries(item))
         return zones
     if not isinstance(payload, dict):
         return []
@@ -2833,7 +2508,8 @@ def _extract_zone_summaries(payload: Any) -> list[dict[str, Any]]:
             return value
     zones = []
     for value in payload.values():
-        zones.extend(_extract_zone_summaries(value))
+        if isinstance(value, (dict, list)):
+            zones.extend(_extract_zone_summaries(value))
     return zones
 
 
@@ -2884,36 +2560,37 @@ def _app_zone_from_source(source_zone: str) -> str | None:
     return SOURCE_ZONE_MAP.get(normalized)
 
 
-def _workout_distance_from_raw(payload: dict[str, Any]) -> float | None:
-    meters = _first_numeric(payload, WORKOUT_DISTANCE_KEYS)
+def _workout_distance_from_raw(fields: list[tuple[str, float]]) -> float | None:
+    meters = _first_numeric(fields, WORKOUT_DISTANCE_KEYS)
     if meters is not None:
         return meters
-    millimeters = _first_numeric(payload, WORKOUT_DISTANCE_MILLIMETER_KEYS)
+    millimeters = _first_numeric(fields, WORKOUT_DISTANCE_MILLIMETER_KEYS)
     return None if millimeters is None else millimeters / 1000
 
 
-def _workout_calories_from_raw(payload: dict[str, Any]) -> float | None:
-    return _first_numeric(payload, WORKOUT_CALORIE_KEYS)
+def _workout_calories_from_raw(fields: list[tuple[str, float]]) -> float | None:
+    return _first_numeric(fields, WORKOUT_CALORIE_KEYS)
 
 
-def _first_numeric(payload: Any, keys: set[str]) -> float | None:
+def _first_numeric(fields: list[tuple[str, float]], keys: set[str]) -> float | None:
+    return next((value for key, value in fields if key in keys), None)
+
+
+def _numeric_fields(payload: Any, keys: set[str]) -> list[tuple[str, float]]:
+    fields = []
     if isinstance(payload, list):
         for item in payload:
-            value = _first_numeric(item, keys)
-            if value is not None:
-                return value
-        return None
-    if not isinstance(payload, dict):
-        return None
-    for key, value in payload.items():
-        if key in keys:
-            parsed = _to_float(value)
-            if parsed is not None:
-                return parsed
-        parsed = _first_numeric(value, keys)
-        if parsed is not None:
-            return parsed
-    return None
+            if isinstance(item, (dict, list)):
+                fields.extend(_numeric_fields(item, keys))
+    elif isinstance(payload, dict):
+        for key, value in payload.items():
+            if key in keys:
+                parsed = _to_float(value)
+                if parsed is not None:
+                    fields.append((key, parsed))
+            if isinstance(value, (dict, list)):
+                fields.extend(_numeric_fields(value, keys))
+    return fields
 
 
 def _to_float(value: Any) -> float | None:

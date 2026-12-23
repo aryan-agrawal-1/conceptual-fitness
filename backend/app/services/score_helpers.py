@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from math import atan2, cos, log, pi, sin
 from statistics import mean, median
 from typing import Any
@@ -11,34 +11,22 @@ from app.core.security import utcnow
 from app.models import (
     DailyBaseline,
     DailyScore,
-    DailySummary,
-    MetricSample,
-    RawHealthRecord,
     ScoreStatus,
     SleepSession,
     StrainTarget,
     UserProfile,
-    Workout,
 )
 from app.services.health_dates import (
     timezone_for_profile,
 )
-from app.services.metric_rollups import RollupPoint, rollup_points_for_metric
-
-
-BASELINE_VERSION = "baseline_v2"
-
-SLEEP_SCORE_VERSION = "sleep_score_v3"
-
-READINESS_SCORE_VERSION = "readiness_score_v3"
-
-STRAIN_LOAD_VERSION = "strain_load_v3"
-
-SCORE_VERSIONS = {
-    "sleep": SLEEP_SCORE_VERSION,
-    "readiness": READINESS_SCORE_VERSION,
-    "strain": STRAIN_LOAD_VERSION,
-}
+from app.services.score_data import (
+    BASELINE_VERSION,
+    READINESS_SCORE_VERSION as READINESS_SCORE_VERSION,
+    STRAIN_LOAD_VERSION,
+    active_score_data,
+    cached_during_rebuild,
+    score_data,
+)
 
 
 def _get_or_create_score(
@@ -59,7 +47,11 @@ def _get_or_create_score(
         value_unit="score_0_100" if score_type != "strain" else "load_points",
     )
     session.add(score)
-    session.flush()
+    data = active_score_data(session)
+    if data is None:
+        session.flush()
+    else:
+        data.scores[score_date, score_type] = score
     return score
 
 
@@ -69,15 +61,9 @@ def _get_or_create_baseline(
     baseline_date: date,
     metric: str,
 ) -> DailyBaseline:
-    baseline = session.scalar(
-        select(DailyBaseline).where(
-            DailyBaseline.user_id == user_id,
-            DailyBaseline.baseline_date == baseline_date,
-            DailyBaseline.metric == metric,
-            DailyBaseline.algorithm_version == BASELINE_VERSION,
-        )
-    )
-    if baseline:
+    data = score_data(session, user_id, baseline_date)
+    baseline = data.baselines.get((baseline_date, metric))
+    if baseline is not None:
         return baseline
     baseline = DailyBaseline(
         user_id=user_id,
@@ -87,19 +73,13 @@ def _get_or_create_baseline(
         window_days=28,
     )
     session.add(baseline)
-    session.flush()
+    data.baselines[baseline_date, metric] = baseline
     return baseline
 
 
 def _get_or_create_strain_target(session: Session, user_id: str, week_start: date) -> StrainTarget:
-    target = session.scalar(
-        select(StrainTarget).where(
-            StrainTarget.user_id == user_id,
-            StrainTarget.week_start_date == week_start,
-            StrainTarget.algorithm_version == STRAIN_LOAD_VERSION,
-        )
-    )
-    if target:
+    target = score_data(session, user_id, week_start).strain_targets.get(week_start)
+    if target is not None:
         return target
     target = StrainTarget(
         user_id=user_id,
@@ -107,7 +87,6 @@ def _get_or_create_strain_target(session: Session, user_id: str, week_start: dat
         algorithm_version=STRAIN_LOAD_VERSION,
     )
     session.add(target)
-    session.flush()
     return target
 
 
@@ -163,6 +142,9 @@ def _score_for_day(
     score_type: str,
     algorithm_version: str,
 ) -> DailyScore | None:
+    data = active_score_data(session)
+    if data is not None:
+        return data.scores.get((score_date, score_type))
     return session.scalar(
         select(DailyScore).where(
             DailyScore.user_id == user_id,
@@ -173,93 +155,43 @@ def _score_for_day(
     )
 
 
-def _summary_for_day(session: Session, user_id: str, day: date) -> DailySummary | None:
-    return session.scalar(
-        select(DailySummary).where(
-            DailySummary.user_id == user_id,
-            DailySummary.summary_date == day,
-        )
-    )
+def _summary_for_day(session: Session, user_id: str, day: date) -> Any:
+    return score_data(session, user_id, day).summaries.get(day)
 
 
+@cached_during_rebuild
 def _main_sleep(session: Session, user_id: str, day: date) -> SleepSession | None:
-    sleeps = session.scalars(
-        select(SleepSession).where(
-            SleepSession.user_id == user_id,
-            SleepSession.civil_date == day,
-        )
-    ).all()
-    if not sleeps:
-        return None
+    return _longest_main_sleep(score_data(session, user_id, day).sleeps.get(day, []))
+
+
+def _longest_main_sleep(sleeps: list[SleepSession]) -> SleepSession | None:
     mains = [sleep for sleep in sleeps if sleep.is_main_sleep]
-    candidates = mains or sleeps
     return max(
-        candidates,
+        mains or sleeps,
         key=lambda sleep: sleep.minutes_asleep
         or int((sleep.end_time - sleep.start_time).total_seconds() / 60),
+        default=None,
     )
 
 
 def _sleep_source_signature(session: Session, sleep: SleepSession) -> tuple[str, str] | None:
-    if not sleep.raw_record_id:
+    data = score_data(session, sleep.user_id, sleep.civil_date)
+    record = data.record_sources.get(sleep.raw_record_id)
+    if record is None:
         return None
-    raw = session.get(RawHealthRecord, sleep.raw_record_id)
-    if raw is None:
-        return None
-    source = ":".join(filter(None, (raw.source_platform, raw.source_device))) or "google_health"
-    return raw.connection_id, source
-
-
-def _heart_rate_samples(session: Session, user_id: str, day: date) -> list[MetricSample | RollupPoint]:
-    rollups = rollup_points_for_metric(
-        session,
-        user_id=user_id,
-        metric="heart_rate",
-        start=day,
-        end=day,
-    )
-    if rollups:
-        return rollups
-    return session.scalars(
-        select(MetricSample)
-        .where(
-            MetricSample.user_id == user_id,
-            MetricSample.metric == "heart_rate",
-            MetricSample.civil_date == day,
-        )
-        .order_by(MetricSample.observed_at)
-    ).all()
-
-
-def _workouts_for_day(session: Session, user_id: str, day: date) -> list[Workout]:
-    return session.scalars(
-        select(Workout)
-        .where(
-            Workout.user_id == user_id,
-            Workout.civil_date == day,
-            Workout.status == "completed",
-            Workout.deleted_at.is_(None),
-        )
-        .order_by(Workout.start_time)
-    ).all()
+    connection_id, platform, device = record
+    return connection_id, ":".join(filter(None, (platform, device))) or "google_health"
 
 
 def _strain_loads(session: Session, user_id: str, start: date, end: date) -> list[tuple[date, float]]:
     if end < start:
         return []
-    scores = session.scalars(
-        select(DailyScore)
-        .where(
-            DailyScore.user_id == user_id,
-            DailyScore.score_type == "strain",
-            DailyScore.algorithm_version == STRAIN_LOAD_VERSION,
-            DailyScore.score_date >= start,
-            DailyScore.score_date <= end,
-            DailyScore.value.is_not(None),
-        )
-        .order_by(DailyScore.score_date)
-    ).all()
-    return [(score.score_date, float(score.value or 0)) for score in scores]
+    scores = score_data(session, user_id, end).scores
+    return [
+        (day, float(score.value))
+        for day in _date_range(start, end)
+        if (score := scores.get((day, "strain"))) is not None and score.value is not None
+    ]
 
 
 def _strain_channel_load(
@@ -294,6 +226,7 @@ def _strain_channel_load(
     return float(value) if isinstance(value, (int, float)) else None
 
 
+@cached_during_rebuild
 def _residual_load_exposure(
     session: Session,
     user_id: str,
@@ -320,6 +253,9 @@ def _baseline_for_metric(
     day: date,
     metric: str,
 ) -> DailyBaseline | None:
+    data = active_score_data(session)
+    if data is not None:
+        return data.baselines.get((day, metric))
     return session.scalar(
         select(DailyBaseline).where(
             DailyBaseline.user_id == user_id,
@@ -469,6 +405,12 @@ def _local_minute(profile: UserProfile, value: datetime) -> int:
     if value.tzinfo is not None:
         value = value.astimezone(timezone_for_profile(profile))
     return value.hour * 60 + value.minute
+
+
+def _comparable_datetime(value: datetime) -> datetime:
+    if value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    return value
 
 
 def _circular_minutes_diff(a: float, b: float) -> float:

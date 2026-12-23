@@ -15,30 +15,46 @@ struct CaloriesBurnedDetailView: View {
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .day,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                client.cachedDetail(.totalCalories, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 try await client.loadCaloriesBurnedDetail(date: date, timeframe: timeframe)
-            }
-        ) { detail, timeframe in
+            },
+            prepare: CaloriesChartData.init
+        ) { detail, chartData, timeframe in
             VStack(alignment: .leading, spacing: 18) {
-                CaloriesSummaryPanel(detail: detail, timeframe: timeframe, dailyGoal: dailyGoal)
-                CaloriesChartPanel(detail: detail, timeframe: timeframe, dailyGoal: dailyGoal)
-                CaloriesPatternPanel(detail: detail, timeframe: timeframe, dailyGoal: dailyGoal)
+                CaloriesSummaryPanel(detail: detail, chartData: chartData, timeframe: timeframe, dailyGoal: dailyGoal)
+                CaloriesChartPanel(detail: detail, chartData: chartData, timeframe: timeframe, dailyGoal: dailyGoal)
+                CaloriesPatternPanel(detail: detail, chartData: chartData, timeframe: timeframe, dailyGoal: dailyGoal)
                 if timeframe != .day {
-                    CaloriesConsistencyPanel(detail: detail, timeframe: timeframe, dailyGoal: dailyGoal)
+                    CaloriesConsistencyPanel(detail: detail, chartData: chartData, timeframe: timeframe, dailyGoal: dailyGoal)
                 }
             }
         }
     }
 }
 
+private struct CaloriesChartData {
+    let dailyValues: [Double]
+    let dailyPoints: [CaloriesDailyPoint]
+    let hourlyPoints: [CaloriesHourlyPoint]
+
+    init(detail: CaloriesBurnedDetail, timeframe: ScoreTimeframe) {
+        let elapsedPoints = detail.chart.points.elapsedByDate()
+        dailyValues = caloriesValues(from: detail.chart.points)
+        dailyPoints = CaloriesDailyPoint.points(from: elapsedPoints, timeframe: timeframe)
+        hourlyPoints = timeframe == .day ? CaloriesHourlyPoint.points(from: detail.intraday.points) : []
+    }
+}
+
 private struct CaloriesSummaryPanel: View {
     let detail: CaloriesBurnedDetail
+    let chartData: CaloriesChartData
     let timeframe: ScoreTimeframe
     let dailyGoal: Double
 
-    private var rawDailyValues: [Double] {
-        caloriesValues(from: detail.chart.points)
-    }
+    private var rawDailyValues: [Double] { chartData.dailyValues }
 
     private var periodTotal: Double {
         rawDailyValues.reduce(0, +)
@@ -132,17 +148,13 @@ private struct CaloriesSummaryPanel: View {
 
 private struct CaloriesChartPanel: View {
     let detail: CaloriesBurnedDetail
+    let chartData: CaloriesChartData
     let timeframe: ScoreTimeframe
     let dailyGoal: Double
     @State private var selectedID: String?
 
-    private var dailyPoints: [CaloriesDailyPoint] {
-        CaloriesDailyPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
-
-    private var hourlyPoints: [CaloriesHourlyPoint] {
-        CaloriesHourlyPoint.points(from: detail.intraday.points)
-    }
+    private var dailyPoints: [CaloriesDailyPoint] { chartData.dailyPoints }
+    private var hourlyPoints: [CaloriesHourlyPoint] { chartData.hourlyPoints }
 
     private var selectedDailyPoint: CaloriesDailyPoint? {
         if let selectedID, let point = dailyPoints.first(where: { $0.id == selectedID }) {
@@ -223,10 +235,6 @@ private struct CaloriesHourlyBarChart: View {
         return points.max { ($0.value ?? 0) < ($1.value ?? 0) }
     }
 
-    private var maxValue: Double {
-        max(points.compactMap(\.value).max() ?? 0, 100)
-    }
-
     var body: some View {
         GeometryReader { proxy in
             let yAxisWidth: CGFloat = 38
@@ -239,38 +247,10 @@ private struct CaloriesHourlyBarChart: View {
             )
             let count = max(points.count, 1)
             let step = plot.width / CGFloat(count)
-            let barWidth = max(4, min(14, step * 0.62))
+            let selectedPoint = self.selectedPoint
 
             ZStack(alignment: .topLeading) {
-                ForEach(tickValues, id: \.self) { tick in
-                    let y = plot.minY + plot.height - CGFloat(tick / maxValue) * plot.height
-                    Text(compactCaloriesText(tick))
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: yAxisWidth - 6, alignment: .trailing)
-                        .position(x: (yAxisWidth - 6) / 2, y: y)
-                    if tick > 0 {
-                        Rectangle()
-                            .fill(Color.primary.opacity(0.08))
-                            .frame(width: plot.width, height: 1)
-                            .position(x: plot.midX, y: y)
-                    }
-                }
-
-                ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                    let value = point.value ?? 0
-                    let height = max(value > 0 ? 3 : 0, CGFloat(value / maxValue) * plot.height)
-                    let x = plot.minX + CGFloat(index) * step + step / 2
-                    let y = plot.maxY - height / 2
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color.orange.opacity(0.78).gradient)
-                        .frame(width: barWidth, height: height)
-                        .position(x: x, y: y)
-                        .accessibilityLabel("\(point.readoutLabel), \(caloriesText(point.value))")
-                }
+                CaloriesHourlyBars(points: points, plot: plot)
 
                 if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
                     let x = plot.minX + CGFloat(selectedIndex) * step + step / 2
@@ -278,18 +258,6 @@ private struct CaloriesHourlyBarChart: View {
                         .fill(Color.primary.opacity(0.13))
                         .frame(width: 1, height: plot.height)
                         .position(x: x, y: plot.midY)
-                }
-
-                ForEach(hourTickIndexes, id: \.self) { index in
-                    Text(points[index].axisLabel)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .frame(width: 36)
-                        .position(
-                            x: plot.minX + CGFloat(index) * step + step / 2,
-                            y: plot.maxY + 18
-                        )
                 }
             }
             .contentShape(Rectangle())
@@ -302,19 +270,81 @@ private struct CaloriesHourlyBarChart: View {
         }
     }
 
-    private var hourTickIndexes: [Int] {
-        [0, 6, 12, 18, 23].filter { $0 < points.count }
+    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
+        guard let index = SharedChartGeometry.nearestBucketIndex(to: x, width: width, count: points.count) else {
+            return nil
+        }
+        return points[index].id
+    }
+}
+
+private struct CaloriesHourlyBars: View {
+    let points: [CaloriesHourlyPoint]
+    let plot: CGRect
+
+    private var yAxisWidth: CGFloat { plot.minX }
+
+    private var maxValue: Double {
+        max(points.compactMap(\.value).max() ?? 0, 100)
     }
 
     private var tickValues: [Double] {
         [maxValue, maxValue / 2, 0]
     }
 
-    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
-        guard let index = SharedChartGeometry.nearestBucketIndex(to: x, width: width, count: points.count) else {
-            return nil
+    var body: some View {
+        let maxValue = self.maxValue
+        let count = max(points.count, 1)
+        let step = plot.width / CGFloat(count)
+        let barWidth = max(4, min(14, step * 0.62))
+
+        ZStack(alignment: .topLeading) {
+            ForEach(tickValues, id: \.self) { tick in
+                let y = plot.minY + plot.height - CGFloat(tick / maxValue) * plot.height
+                Text(compactCaloriesText(tick))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: yAxisWidth - 6, alignment: .trailing)
+                    .position(x: (yAxisWidth - 6) / 2, y: y)
+                if tick > 0 {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: plot.width, height: 1)
+                        .position(x: plot.midX, y: y)
+                }
+            }
+
+            ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
+                let value = point.value ?? 0
+                let height = max(value > 0 ? 3 : 0, CGFloat(value / maxValue) * plot.height)
+                let x = plot.minX + CGFloat(index) * step + step / 2
+                let y = plot.maxY - height / 2
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(Color.orange.opacity(0.78).gradient)
+                    .frame(width: barWidth, height: height)
+                    .position(x: x, y: y)
+                    .accessibilityLabel("\(point.readoutLabel), \(caloriesText(point.value))")
+            }
+
+            ForEach(hourTickIndexes, id: \.self) { index in
+                Text(points[index].axisLabel)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .frame(width: 36)
+                    .position(
+                        x: plot.minX + CGFloat(index) * step + step / 2,
+                        y: plot.maxY + 18
+                    )
+            }
         }
-        return points[index].id
+    }
+
+    private var hourTickIndexes: [Int] {
+        [0, 6, 12, 18, 23].filter { $0 < points.count }
     }
 }
 
@@ -330,6 +360,57 @@ private struct CaloriesDailyBarChart: View {
         }
         return points.last(where: { $0.value != nil })
     }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let yAxisWidth: CGFloat = 40
+            let xAxisHeight: CGFloat = 28
+            let plot = CGRect(
+                x: yAxisWidth,
+                y: 8,
+                width: max(proxy.size.width - yAxisWidth, 1),
+                height: max(proxy.size.height - xAxisHeight - 10, 120)
+            )
+            let count = max(points.count, 1)
+            let step = plot.width / CGFloat(count)
+            let selectedPoint = self.selectedPoint
+
+            ZStack(alignment: .topLeading) {
+                CaloriesDailyBars(points: points, timeframe: timeframe, dailyGoal: dailyGoal, plot: plot)
+
+                if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
+                    let x = plot.minX + CGFloat(selectedIndex) * step + step / 2
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.13))
+                        .frame(width: 1, height: plot.height)
+                        .position(x: x, y: plot.midY)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        selectedID = nearestPointID(to: value.location.x - plot.minX, width: plot.width)
+                    }
+            )
+        }
+    }
+
+    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
+        guard let index = SharedChartGeometry.nearestBucketIndex(to: x, width: width, count: points.count) else {
+            return nil
+        }
+        return points[index].id
+    }
+}
+
+private struct CaloriesDailyBars: View {
+    let points: [CaloriesDailyPoint]
+    let timeframe: ScoreTimeframe
+    let dailyGoal: Double
+    let plot: CGRect
+
+    private var yAxisWidth: CGFloat { plot.minX }
 
     private var rawMaxValue: Double {
         max(points.compactMap(\.value).max() ?? 0, dailyGoal, 100)
@@ -349,79 +430,55 @@ private struct CaloriesDailyBarChart: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let yAxisWidth: CGFloat = 40
-            let xAxisHeight: CGFloat = 28
-            let plot = CGRect(
-                x: yAxisWidth,
-                y: 8,
-                width: max(proxy.size.width - yAxisWidth, 1),
-                height: max(proxy.size.height - xAxisHeight - 10, 120)
-            )
-            let count = max(points.count, 1)
-            let step = plot.width / CGFloat(count)
-            let barWidth = max(5, min(timeframe == .year ? 18 : 16, step * 0.62))
+        let maxValue = self.maxValue
+        let count = max(points.count, 1)
+        let step = plot.width / CGFloat(count)
+        let barWidth = max(5, min(timeframe == .year ? 18 : 16, step * 0.62))
 
-            ZStack(alignment: .topLeading) {
-                ForEach(tickValues, id: \.self) { tick in
-                    let y = plot.maxY - CGFloat(tick / maxValue) * plot.height
-                    Text(compactCaloriesText(tick))
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: yAxisWidth - 6, alignment: .trailing)
-                        .position(x: (yAxisWidth - 6) / 2, y: y)
-                    if tick > 0 {
-                        Rectangle()
-                            .fill(tick == dailyGoal ? Color.green.opacity(0.3) : Color.primary.opacity(0.08))
-                            .frame(width: plot.width, height: tick == dailyGoal ? 1.5 : 1)
-                            .position(x: plot.midX, y: y)
-                    }
-                }
-
-                ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                    let value = point.value ?? 0
-                    let height = max(value > 0 ? 3 : 0, CGFloat(value / maxValue) * plot.height)
-                    let x = plot.minX + CGFloat(index) * step + step / 2
-                    let y = plot.maxY - height / 2
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(barColor(for: value).gradient)
-                        .frame(width: barWidth, height: height)
-                        .position(x: x, y: y)
-                        .accessibilityLabel("\(point.readoutLabel(for: timeframe)), \(caloriesText(point.value))")
-                }
-
-                if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
-                    let x = plot.minX + CGFloat(selectedIndex) * step + step / 2
+        ZStack(alignment: .topLeading) {
+            ForEach(tickValues, id: \.self) { tick in
+                let y = plot.maxY - CGFloat(tick / maxValue) * plot.height
+                Text(compactCaloriesText(tick))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: yAxisWidth - 6, alignment: .trailing)
+                    .position(x: (yAxisWidth - 6) / 2, y: y)
+                if tick > 0 {
                     Rectangle()
-                        .fill(Color.primary.opacity(0.13))
-                        .frame(width: 1, height: plot.height)
-                        .position(x: x, y: plot.midY)
-                }
-
-                ForEach(xTickIndexes, id: \.self) { index in
-                    Text(points[index].axisLabel(for: timeframe))
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: timeframe == .year ? 30 : 36)
-                        .position(
-                            x: plot.minX + CGFloat(index) * step + step / 2,
-                            y: plot.maxY + 18
-                        )
+                        .fill(tick == dailyGoal ? Color.green.opacity(0.3) : Color.primary.opacity(0.08))
+                        .frame(width: plot.width, height: tick == dailyGoal ? 1.5 : 1)
+                        .position(x: plot.midX, y: y)
                 }
             }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        selectedID = nearestPointID(to: value.location.x - plot.minX, width: plot.width)
-                    }
-            )
+
+            ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
+                let value = point.value ?? 0
+                let height = max(value > 0 ? 3 : 0, CGFloat(value / maxValue) * plot.height)
+                let x = plot.minX + CGFloat(index) * step + step / 2
+                let y = plot.maxY - height / 2
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(barColor(for: value).gradient)
+                    .frame(width: barWidth, height: height)
+                    .position(x: x, y: y)
+                    .accessibilityLabel("\(point.readoutLabel(for: timeframe)), \(caloriesText(point.value))")
+            }
+
+            ForEach(xTickIndexes, id: \.self) { index in
+                Text(points[index].axisLabel(for: timeframe))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: timeframe == .year ? 30 : 36)
+                    .position(
+                        x: plot.minX + CGFloat(index) * step + step / 2,
+                        y: plot.maxY + 18
+                    )
+            }
         }
     }
 
@@ -442,27 +499,16 @@ private struct CaloriesDailyBarChart: View {
     private func barColor(for value: Double) -> Color {
         value >= dailyGoal ? .green : .orange
     }
-
-    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
-        guard let index = SharedChartGeometry.nearestBucketIndex(to: x, width: width, count: points.count) else {
-            return nil
-        }
-        return points[index].id
-    }
 }
 
 private struct CaloriesPatternPanel: View {
     let detail: CaloriesBurnedDetail
+    let chartData: CaloriesChartData
     let timeframe: ScoreTimeframe
     let dailyGoal: Double
 
-    private var dailyPoints: [CaloriesDailyPoint] {
-        CaloriesDailyPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
-
-    private var hourlyPoints: [CaloriesHourlyPoint] {
-        CaloriesHourlyPoint.points(from: detail.intraday.points)
-    }
+    private var dailyPoints: [CaloriesDailyPoint] { chartData.dailyPoints }
+    private var hourlyPoints: [CaloriesHourlyPoint] { chartData.hourlyPoints }
 
     var body: some View {
         CaloriesSection(title: title, systemImage: "square.grid.3x3.fill") {
@@ -637,16 +683,12 @@ private struct CaloriesGoalLegend: View {
 
 private struct CaloriesConsistencyPanel: View {
     let detail: CaloriesBurnedDetail
+    let chartData: CaloriesChartData
     let timeframe: ScoreTimeframe
     let dailyGoal: Double
 
-    private var dailyPoints: [CaloriesDailyPoint] {
-        CaloriesDailyPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
-
-    private var rawDailyValues: [Double] {
-        caloriesValues(from: detail.chart.points)
-    }
+    private var dailyPoints: [CaloriesDailyPoint] { chartData.dailyPoints }
+    private var rawDailyValues: [Double] { chartData.dailyValues }
 
     private var periodTotal: Double {
         rawDailyValues.reduce(0, +)
@@ -767,37 +809,23 @@ private struct CaloriesDailyPoint: Identifiable {
             : ScoreDateFormatters.compactDate.string(from: date)
     }
 
-    static func points(from rawPoints: [BaselineMetricChartPoint], timeframe: ScoreTimeframe) -> [CaloriesDailyPoint] {
-        let today = ScoreDateFormatters.calendar.startOfDay(for: Date())
-        let daily = rawPoints.compactMap { point -> CaloriesDailyPoint? in
-            guard let date = ScoreDateFormatters.apiDate.date(from: point.date ?? "") else { return nil }
-            guard ScoreDateFormatters.calendar.startOfDay(for: date) <= today else { return nil }
-            return CaloriesDailyPoint(
-                id: point.date ?? point.id,
-                date: date,
-                monthStartDate: nil,
-                value: point.value
-            )
-        }
-        guard timeframe == .year else { return daily }
-
-        let calendar = ScoreDateFormatters.calendar
-        let grouped = Dictionary(grouping: daily.compactMap { point -> CaloriesDailyPoint? in
-            guard let date = point.date else { return nil }
-            let components = calendar.dateComponents([.year, .month], from: date)
-            guard let month = calendar.date(from: components) else { return nil }
-            return CaloriesDailyPoint(
-                id: point.id,
-                date: point.date,
-                monthStartDate: month,
-                value: point.value
-            )
-        }) { point in
-            point.monthStartDate ?? point.date ?? Date.distantPast
+    static func points(
+        from elapsedPoints: [(date: Date, item: BaselineMetricChartPoint)],
+        timeframe: ScoreTimeframe
+    ) -> [CaloriesDailyPoint] {
+        guard timeframe == .year else {
+            return elapsedPoints.map { date, point in
+                CaloriesDailyPoint(
+                    id: point.date ?? point.id,
+                    date: date,
+                    monthStartDate: nil,
+                    value: point.value
+                )
+            }
         }
 
-        return grouped.keys.sorted().map { month in
-            let values = (grouped[month] ?? []).compactMap(\.value)
+        return ScoreDateFormatters.groupedByMonth(elapsedPoints).map { month, points in
+            let values = points.compactMap(\.value)
             return CaloriesDailyPoint(
                 id: ScoreDateFormatters.apiDate.string(from: month),
                 date: nil,
@@ -811,13 +839,13 @@ private struct CaloriesDailyPoint: Identifiable {
 private let caloriesMissingColor = Color.primary.opacity(0.2)
 
 private func caloriesValues(from points: [BaselineMetricChartPoint]) -> [Double] {
-    let today = ScoreDateFormatters.calendar.startOfDay(for: Date())
+    let tomorrow = ScoreDateFormatters.startOfTomorrow()
     return points.compactMap { point in
         guard let value = point.value else { return nil }
-        guard let rawDate = point.date, let date = ScoreDateFormatters.apiDate.date(from: rawDate) else {
+        guard let rawDate = point.date, let date = ScoreDateFormatters.date(fromDay: rawDate) else {
             return value
         }
-        return ScoreDateFormatters.calendar.startOfDay(for: date) <= today ? value : nil
+        return date < tomorrow ? value : nil
     }
 }
 

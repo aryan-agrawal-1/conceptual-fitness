@@ -11,16 +11,22 @@ struct OxygenSaturationDetailView: View {
             timeframes: [.week, .month, .year],
             initialTimeframe: .week,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                client.cachedDetail(.oxygenSaturation, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 try await client.loadOxygenSaturationDetail(date: date, timeframe: timeframe)
+            },
+            prepare: { detail, timeframe in
+                SpO2DisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
             }
-        ) { detail, timeframe in
+        ) { detail, displayPoints, timeframe in
             VStack(alignment: .leading, spacing: 18) {
-                SpO2SummaryPanel(detail: detail, timeframe: timeframe)
-                SpO2ChartPanel(detail: detail, timeframe: timeframe)
+                SpO2SummaryPanel(detail: detail, displayPoints: displayPoints, timeframe: timeframe)
+                SpO2ChartPanel(displayPoints: displayPoints, timeframe: timeframe)
                 SpO2ExplanationPanel()
-                SpO2PatternPanel(detail: detail, timeframe: timeframe)
-                SpO2ContextPanel(detail: detail, timeframe: timeframe)
+                SpO2PatternPanel(displayPoints: displayPoints, timeframe: timeframe)
+                SpO2ContextPanel(detail: detail, displayPoints: displayPoints, timeframe: timeframe)
             }
         }
     }
@@ -28,11 +34,8 @@ struct OxygenSaturationDetailView: View {
 
 private struct SpO2SummaryPanel: View {
     let detail: OxygenSaturationDetail
+    let displayPoints: [SpO2DisplayPoint]
     let timeframe: ScoreTimeframe
-
-    private var displayPoints: [SpO2DisplayPoint] {
-        SpO2DisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     var body: some View {
         MetricHeroPanel(
@@ -92,13 +95,9 @@ private struct SpO2ExplanationPanel: View {
 }
 
 private struct SpO2ChartPanel: View {
-    let detail: OxygenSaturationDetail
+    let displayPoints: [SpO2DisplayPoint]
     let timeframe: ScoreTimeframe
     @State private var selectedID: String?
-
-    private var displayPoints: [SpO2DisplayPoint] {
-        SpO2DisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     private var selectedPoint: SpO2DisplayPoint? {
         if let selectedID, let point = displayPoints.first(where: { $0.id == selectedID }) {
@@ -174,12 +173,6 @@ private struct SpO2BaselineChart: View {
         return lower...upper
     }
 
-    private var tickValues: [Double] {
-        let bounds = valueBounds
-        return [bounds.upperBound, spo2NormalThreshold, spo2LowThreshold, bounds.lowerBound]
-            .filter { bounds.contains($0) }
-    }
-
     private var selectedPoint: SpO2DisplayPoint? {
         if let selectedID, let point = points.first(where: { $0.id == selectedID }) {
             return point
@@ -198,40 +191,10 @@ private struct SpO2BaselineChart: View {
                 height: max(proxy.size.height - xAxisHeight - 10, 120)
             )
             let bounds = valueBounds
+            let selectedPoint = self.selectedPoint
 
             ZStack(alignment: .topLeading) {
-                lowRegion(in: plot, bounds: bounds)
-
-                ForEach(tickValues, id: \.self) { tick in
-                    let y = spo2YPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
-                    Text("\(spo2ValueText(tick) ?? "--")")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: yAxisWidth - 6, alignment: .trailing)
-                        .position(x: (yAxisWidth - 6) / 2, y: y)
-                    Rectangle()
-                        .fill(thresholdLineColor(tick).opacity(thresholdLineOpacity(tick)))
-                        .frame(width: plot.width, height: thresholdLineHeight(tick))
-                        .position(x: plot.midX, y: y)
-                }
-
-                SpO2BaselineBandShape(points: points, bounds: bounds)
-                    .fill(Color.cyan.opacity(0.14))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
-
-                SpO2LineShape(points: points, bounds: bounds, valueKind: .baseline, connectsGaps: true)
-                    .stroke(Color.cyan.opacity(0.42), style: StrokeStyle(lineWidth: 1.4, dash: [5, 5]))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
-
-                SpO2LineShape(points: points, bounds: bounds, valueKind: .oxygenSaturation, connectsGaps: false)
-                    .stroke(Color.cyan.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                    .frame(width: plot.width, height: plot.height)
-                    .offset(x: plot.minX, y: plot.minY)
+                SpO2ChartScale(points: points, timeframe: timeframe, plot: plot, bounds: bounds)
 
                 if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
                     let x = spo2XPosition(index: selectedIndex, count: points.count, width: plot.width) + plot.minX
@@ -264,20 +227,6 @@ private struct SpO2BaselineChart: View {
                         }
                     }
                 }
-
-                ForEach(xTickItems) { item in
-                    Text(item.label)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: item.width)
-                        .position(
-                            x: spo2XPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
-                            y: plot.maxY + 18
-                        )
-                }
             }
             .contentShape(Rectangle())
             .gesture(
@@ -286,6 +235,78 @@ private struct SpO2BaselineChart: View {
                         selectedID = nearestPointID(to: value.location.x - plot.minX, width: plot.width)
                     }
             )
+        }
+    }
+
+    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
+        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
+            return nil
+        }
+        return points[index].id
+    }
+}
+
+private struct SpO2ChartScale: View {
+    let points: [SpO2DisplayPoint]
+    let timeframe: ScoreTimeframe
+    let plot: CGRect
+    let bounds: ClosedRange<Double>
+
+    private var yAxisWidth: CGFloat { plot.minX }
+
+    private var tickValues: [Double] {
+        [bounds.upperBound, spo2NormalThreshold, spo2LowThreshold, bounds.lowerBound]
+            .filter { bounds.contains($0) }
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            lowRegion(in: plot, bounds: bounds)
+
+            ForEach(tickValues, id: \.self) { tick in
+                let y = spo2YPosition(value: tick, bounds: bounds, height: plot.height) + plot.minY
+                Text("\(spo2ValueText(tick) ?? "--")")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: yAxisWidth - 6, alignment: .trailing)
+                    .position(x: (yAxisWidth - 6) / 2, y: y)
+                Rectangle()
+                    .fill(thresholdLineColor(tick).opacity(thresholdLineOpacity(tick)))
+                    .frame(width: plot.width, height: thresholdLineHeight(tick))
+                    .position(x: plot.midX, y: y)
+            }
+
+            SpO2BaselineBandShape(points: points, bounds: bounds)
+                .fill(Color.cyan.opacity(0.14))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            SpO2LineShape(points: points, bounds: bounds, valueKind: .baseline, connectsGaps: true)
+                .stroke(Color.cyan.opacity(0.42), style: StrokeStyle(lineWidth: 1.4, dash: [5, 5]))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            SpO2LineShape(points: points, bounds: bounds, valueKind: .oxygenSaturation, connectsGaps: false)
+                .stroke(Color.cyan.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                .frame(width: plot.width, height: plot.height)
+                .offset(x: plot.minX, y: plot.minY)
+
+            ForEach(xTickItems) { item in
+                Text(item.label)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: item.width)
+                    .position(
+                        x: spo2XPosition(index: item.index, count: points.count, width: plot.width) + plot.minX,
+                        y: plot.maxY + 18
+                    )
+            }
         }
     }
 
@@ -322,13 +343,6 @@ private struct SpO2BaselineChart: View {
         }
     }
 
-    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
-        guard let index = SharedChartGeometry.nearestIndex(to: x, width: width, count: points.count) else {
-            return nil
-        }
-        return points[index].id
-    }
-
     private func thresholdLineColor(_ value: Double) -> Color {
         value <= spo2LowThreshold ? .orange : .primary
     }
@@ -343,12 +357,8 @@ private struct SpO2BaselineChart: View {
 }
 
 private struct SpO2PatternPanel: View {
-    let detail: OxygenSaturationDetail
+    let displayPoints: [SpO2DisplayPoint]
     let timeframe: ScoreTimeframe
-
-    private var displayPoints: [SpO2DisplayPoint] {
-        SpO2DisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -410,11 +420,8 @@ private struct SpO2PatternPanel: View {
 
 private struct SpO2ContextPanel: View {
     let detail: OxygenSaturationDetail
+    let displayPoints: [SpO2DisplayPoint]
     let timeframe: ScoreTimeframe
-
-    private var displayPoints: [SpO2DisplayPoint] {
-        SpO2DisplayPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
 
     var body: some View {
         SpO2Section(title: "Breathing context", systemImage: "lungs.fill") {
@@ -619,7 +626,7 @@ private struct SpO2DisplayPoint: Identifiable {
         case .week:
             return ScoreDateFormatters.weekdayLabel(from: date)
         case .month:
-            guard let parsedDate = ScoreDateFormatters.apiDate.date(from: date) else { return date }
+            guard let parsedDate = ScoreDateFormatters.date(fromDay: date) else { return date }
             return String(ScoreDateFormatters.calendar.component(.day, from: parsedDate))
         case .year:
             return ScoreDateFormatters.monthLabel(from: date)

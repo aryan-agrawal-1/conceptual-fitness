@@ -11,13 +11,17 @@ struct HeartRateDetailView: View {
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .day,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                client.cachedDetail(.heartRate, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 try await client.loadHeartRateDetail(date: date, timeframe: timeframe)
-            }
-        ) { detail, timeframe in
+            },
+            prepare: HeartRateChartData.init
+        ) { detail, chartData, timeframe in
             VStack(alignment: .leading, spacing: 18) {
                 HeartRateSummaryPanel(detail: detail, timeframe: timeframe)
-                HeartRateChartPanel(detail: detail, timeframe: timeframe)
+                HeartRateChartPanel(intraday: detail.intraday, chartData: chartData, timeframe: timeframe)
                 HeartRateZonesExplanationPanel()
                 HeartRateZonesPanel(zones: detail.zones)
                 HeartRateDriversPanel(detail: detail, timeframe: timeframe)
@@ -64,17 +68,51 @@ private struct HeartRateSummaryPanel: View {
         guard let point = latestPoint, let min = point.minValue, let max = point.maxValue else { return nil }
         return "\(min.clean)-\(max.clean) bpm"
     }
+}
 
+private struct HeartRateChartData {
+    let dailyPoints: [HeartRateDisplayPoint]
+    let intradayPlot: HeartRatePlot?
+
+    init(detail: HeartRateDetail, timeframe: ScoreTimeframe) {
+        dailyPoints = HeartRateDisplayPoint.points(from: detail.series, timeframe: timeframe)
+        intradayPlot = timeframe == .day && detail.intraday.available
+            ? Self.intradayPlot(from: detail.intraday.points)
+            : nil
+    }
+
+    private static func intradayPlot(from points: [HeartRateIntradayPoint]) -> HeartRatePlot {
+        let samples = points.compactMap { point -> (date: Date, value: Double)? in
+            guard let value = point.value, let date = DashboardFormatters.parseBackendDateTime(point.observedAt) else { return nil }
+            return (date, value)
+        }
+        let first = samples.first?.date ?? .distantPast
+        let duration = max(1, samples.last?.date.timeIntervalSince(first) ?? 1)
+        let bounds = heartRateBounds(samples.map(\.value))
+        return HeartRatePlot(
+            points: samples.enumerated().map { index, sample in
+                HeartRatePlotPoint(
+                    index: index,
+                    date: sample.date,
+                    value: sample.value,
+                    progress: duration > 1
+                        ? sample.date.timeIntervalSince(first) / duration
+                        : Double(index) / Double(max(1, samples.count - 1))
+                )
+            },
+            bounds: bounds,
+            bands: HeartRateZoneBand.equalBands(in: bounds)
+        )
+    }
 }
 
 private struct HeartRateChartPanel: View {
-    let detail: HeartRateDetail
+    let intraday: HeartRateIntraday
+    let chartData: HeartRateChartData
     let timeframe: ScoreTimeframe
     @State private var selectedDailyID: String?
 
-    private var dailyPoints: [HeartRateDisplayPoint] {
-        HeartRateDisplayPoint.points(from: detail.series, timeframe: timeframe)
-    }
+    private var dailyPoints: [HeartRateDisplayPoint] { chartData.dailyPoints }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -82,21 +120,21 @@ private struct HeartRateChartPanel: View {
                 Label(chartTitle, systemImage: "chart.xyaxis.line")
                     .font(.headline)
                 Spacer()
-                if timeframe == .day, !detail.intraday.available {
+                if timeframe == .day, !intraday.available {
                     Text("Daily summary")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.secondary)
                 }
             }
 
-            if timeframe == .day, detail.intraday.available {
-                HeartRateIntradayChart(points: detail.intraday.points)
+            if let intradayPlot = chartData.intradayPlot {
+                HeartRateIntradayChart(plot: intradayPlot)
                     .frame(height: 236)
             } else if dailyPoints.contains(where: { $0.value != nil || $0.minValue != nil || $0.maxValue != nil }) {
                 HeartRateRangeChart(points: dailyPoints, timeframe: timeframe, selectedID: $selectedDailyID)
                     .frame(height: 236)
                 if timeframe == .day {
-                    Text("Minute-level heart rate is retained for \(detail.intraday.retentionDays ?? 14) days. Older days use durable daily averages and ranges.")
+                    Text("Minute-level heart rate is retained for \(intraday.retentionDays ?? 14) days. Older days use durable daily averages and ranges.")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
@@ -114,7 +152,7 @@ private struct HeartRateChartPanel: View {
 
     private var chartTitle: String {
         if timeframe == .day {
-            return detail.intraday.available ? "Intraday Heart Rate" : "Daily Heart Rate"
+            return intraday.available ? "Intraday Heart Rate" : "Daily Heart Rate"
         }
         switch timeframe {
         case .week: return "Average Heart Rate"
@@ -126,120 +164,30 @@ private struct HeartRateChartPanel: View {
 }
 
 private struct HeartRateIntradayChart: View {
-    let points: [HeartRateIntradayPoint]
+    let plot: HeartRatePlot
     @State private var selectedProgress: Double?
 
-    private var plotPoints: [HeartRateIntradayPlotPoint] {
-        let values = points.compactMap { point -> (HeartRateIntradayPoint, Date, Double)? in
-            guard let value = point.value, let date = DashboardFormatters.parseBackendDateTime(point.observedAt) else { return nil }
-            return (point, date, value)
-        }
-        guard let first = values.first?.1, let last = values.last?.1 else { return [] }
-        let duration = max(1, last.timeIntervalSince(first))
-        return values.enumerated().map { index, item in
-            HeartRateIntradayPlotPoint(
-                id: "\(item.0.id)-\(index)",
-                value: item.2,
-                progress: duration > 1 ? item.1.timeIntervalSince(first) / duration : Double(index) / Double(max(1, values.count - 1)),
-                timeLabel: DashboardFormatters.workoutTime.string(from: item.1)
-            )
-        }
-    }
-
-    private var selectedPoint: HeartRateIntradayPlotPoint? {
-        if let selectedProgress {
-            return plotPoints.min { left, right in
-                abs(left.progress - selectedProgress) < abs(right.progress - selectedProgress)
-            }
-        }
-        return plotPoints.last
-    }
-
     var body: some View {
+        let selectedPoint = selectedProgress.map(plot.nearestPoint) ?? plot.points.last
         VStack(alignment: .leading, spacing: 12) {
-            selectedReadout
+            readout(for: selectedPoint)
 
             GeometryReader { proxy in
-                let samples = plotPoints
-                let topPadding: CGFloat = 12
-                let bottomPadding: CGFloat = 28
-                let labelGutter: CGFloat = 34
-                let plotWidth = max(1, proxy.size.width - labelGutter)
-                let plotHeight = max(1, proxy.size.height - topPadding - bottomPadding)
-                let bounds = heartRateBounds(samples.map(\.value))
-                let bands = zoneBands(bounds: bounds)
+                let frame = HeartRatePlotFrame(size: proxy.size, topPadding: 12)
 
                 ZStack(alignment: .topLeading) {
-                    ForEach(bands) { band in
-                        heartRateZoneBand(
-                            band,
-                            bounds: bounds,
-                            plotWidth: plotWidth,
-                            labelGutter: labelGutter,
-                            plotHeight: plotHeight,
-                            topPadding: topPadding
-                        )
-                    }
-
-                    ForEach(lineSegments(for: samples, bands: bands)) { segment in
-                        Path { path in
-                            path.move(to: location(
-                                for: segment.start,
-                                bounds: bounds,
-                                plotWidth: plotWidth,
-                                plotHeight: plotHeight,
-                                topPadding: topPadding
-                            ))
-                            path.addLine(to: location(
-                                for: segment.end,
-                                bounds: bounds,
-                                plotWidth: plotWidth,
-                                plotHeight: plotHeight,
-                                topPadding: topPadding
-                            ))
-                        }
-                        .stroke(heartRateZoneColor(segment.zone), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                    }
-
+                    HeartRateIntradayBands(plot: plot, frame: frame)
+                    HeartRatePlotLine(plot: plot, frame: frame, lineWidth: 2)
                     if let selectedPoint {
-                        let selectedLocation = location(
-                            for: selectedPoint,
-                            bounds: bounds,
-                            plotWidth: plotWidth,
-                            plotHeight: plotHeight,
-                            topPadding: topPadding
-                        )
-                        Path { path in
-                            path.move(to: CGPoint(x: selectedLocation.x, y: topPadding))
-                            path.addLine(to: CGPoint(x: selectedLocation.x, y: topPadding + plotHeight))
-                        }
-                        .stroke(.primary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                        Circle()
-                            .fill(heartRateZoneColor(zone(for: selectedPoint.value, in: bands)))
-                            .overlay { Circle().stroke(.white, lineWidth: 2) }
-                            .frame(width: 12, height: 12)
-                            .position(selectedLocation)
+                        HeartRatePlotMarker(point: selectedPoint, plot: plot, frame: frame)
                     }
-
-                    if let first = samples.first {
-                        Text(first.timeLabel)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.secondary)
-                            .position(x: 0, y: topPadding + plotHeight + 18)
-                    }
-                    if let last = samples.last {
-                        Text(last.timeLabel)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.secondary)
-                            .position(x: plotWidth, y: topPadding + plotHeight + 18)
-                    }
+                    HeartRatePlotAxis(plot: plot, frame: frame)
                 }
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            selectedProgress = min(1, max(0, value.location.x / plotWidth))
+                            selectedProgress = min(1, max(0, value.location.x / frame.plotWidth))
                         }
                 )
             }
@@ -247,7 +195,7 @@ private struct HeartRateIntradayChart: View {
     }
 
     @ViewBuilder
-    private var selectedReadout: some View {
+    private func readout(for selectedPoint: HeartRatePlotPoint?) -> some View {
         if let selectedPoint {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("\(selectedPoint.value.clean) bpm")
@@ -263,39 +211,29 @@ private struct HeartRateIntradayChart: View {
                 .foregroundStyle(.secondary)
         }
     }
+}
 
-    private func location(
-        for point: HeartRateIntradayPlotPoint,
-        bounds: ClosedRange<Double>,
-        plotWidth: CGFloat,
-        plotHeight: CGFloat,
-        topPadding: CGFloat
-    ) -> CGPoint {
-        CGPoint(
-            x: plotWidth * CGFloat(point.progress),
-            y: yPosition(for: point.value, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
-        )
-    }
+private struct HeartRateIntradayBands: View {
+    let plot: HeartRatePlot
+    let frame: HeartRatePlotFrame
 
-    private func lineSegments(
-        for samples: [HeartRateIntradayPlotPoint],
-        bands: [HeartRateZoneBand]
-    ) -> [HeartRateLineSegment] {
-        zip(samples, samples.dropFirst()).enumerated().map { index, pair in
-            let midpoint = (pair.0.value + pair.1.value) / 2
-            return HeartRateLineSegment(
-                id: "\(pair.0.id)-\(pair.1.id)-\(index)",
-                start: pair.0,
-                end: pair.1,
-                zone: zone(for: midpoint, in: bands)
-            )
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(plot.bands) { band in
+                let top = frame.y(for: band.upperBound, in: plot.bounds)
+                let bottom = frame.y(for: band.lowerBound, in: plot.bounds)
+                let height = max(1, bottom - top)
+                Rectangle()
+                    .fill(heartRateZoneColor(band.zone).opacity(0.08))
+                    .frame(width: frame.plotWidth, height: height)
+                    .position(x: frame.plotWidth / 2, y: top + height / 2)
+
+                Text(heartRateZoneShortLabel(band.zone))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(heartRateZoneColor(band.zone))
+                    .position(x: frame.plotWidth + frame.labelGutter / 2, y: top + height / 2)
+            }
         }
-    }
-
-    private func zone(for value: Double, in bands: [HeartRateZoneBand]) -> String {
-        bands.first { value >= $0.lowerBound && value <= $0.upperBound }?.id
-            ?? bands.last?.id
-            ?? "zone_1"
     }
 }
 
@@ -340,63 +278,28 @@ private struct HeartRateRangeChart: View {
                 let plotHeight = max(1, proxy.size.height - topPadding - bottomPadding)
                 let plotWidth = max(1, proxy.size.width - 36)
                 let bounds = heartRateBounds(points.compactMap(\.value)).roundedOutward(to: 5)
-                let guides = [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
-                let plottable = points.enumerated().compactMap { index, point -> HeartRateAveragePlotPoint? in
-                    guard let value = point.value else { return nil }
-                    return HeartRateAveragePlotPoint(index: index, point: point, value: value)
-                }
+                let selectedID = selectedPoint?.id
 
                 ZStack(alignment: .topLeading) {
-                    ForEach(guides, id: \.self) { guide in
-                        let y = yPosition(for: guide, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
-                        Rectangle()
-                            .fill(HealthTheme.hairline)
-                            .frame(width: plotWidth, height: 1)
-                            .position(x: plotWidth / 2, y: y)
-                        Text(guide.clean)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(HealthTheme.secondaryInk)
-                            .monospacedDigit()
-                            .frame(width: 30, alignment: .trailing)
-                            .position(x: proxy.size.width - 15, y: y)
-                    }
+                    HeartRateRangeGrid(
+                        points: points,
+                        timeframe: timeframe,
+                        bounds: bounds,
+                        size: proxy.size,
+                        plotWidth: plotWidth,
+                        plotHeight: plotHeight,
+                        topPadding: topPadding
+                    )
 
-                    Path { path in
-                        for (offset, item) in plottable.enumerated() {
-                            let location = CGPoint(
-                                x: xPosition(index: item.index, count: points.count, width: plotWidth),
-                                y: yPosition(for: item.value, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
-                            )
-                            if offset == 0 {
-                                path.move(to: location)
-                            } else {
-                                path.addLine(to: location)
-                            }
-                        }
-                    }
-                    .stroke(.pink, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-
-                    ForEach(plottable) { item in
-                        let isSelected = selectedPoint?.id == item.point.id
-                        Circle()
-                            .fill(isSelected ? .pink : .primary.opacity(0.45))
-                            .frame(width: isSelected ? 9 : 5, height: isSelected ? 9 : 5)
-                            .position(
-                                x: xPosition(index: item.index, count: points.count, width: plotWidth),
-                                y: yPosition(for: item.value, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
-                            )
-                    }
-
-                    ForEach(axisTicks) { tick in
-                        if tick.index < points.count {
-                            Text(tick.label)
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: tick.width)
-                                .position(
-                                    x: xPosition(index: tick.index, count: points.count, width: plotWidth),
-                                    y: topPadding + plotHeight + 18
+                    ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
+                        if let value = point.value {
+                            HeartRateAverageDot(
+                                isSelected: selectedID == point.id,
+                                position: CGPoint(
+                                    x: xPosition(index: index, count: points.count, width: plotWidth),
+                                    y: yPosition(for: value, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
                                 )
+                            )
                         }
                     }
                 }
@@ -405,9 +308,76 @@ private struct HeartRateRangeChart: View {
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             let index = nearestIndex(x: value.location.x, width: plotWidth, count: points.count)
-                            selectedID = points.indices.contains(index) ? points[index].id : selectedID
+                            self.selectedID = points.indices.contains(index) ? points[index].id : self.selectedID
                         }
                 )
+            }
+        }
+    }
+}
+
+private struct HeartRateAverageDot: View {
+    let isSelected: Bool
+    let position: CGPoint
+
+    var body: some View {
+        Circle()
+            .fill(isSelected ? .pink : .primary.opacity(0.45))
+            .frame(width: isSelected ? 9 : 5, height: isSelected ? 9 : 5)
+            .position(position)
+    }
+}
+
+private struct HeartRateRangeGrid: View {
+    let points: [HeartRateDisplayPoint]
+    let timeframe: ScoreTimeframe
+    let bounds: ClosedRange<Double>
+    let size: CGSize
+    let plotWidth: CGFloat
+    let plotHeight: CGFloat
+    let topPadding: CGFloat
+
+    var body: some View {
+        let guides = [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
+
+        ZStack(alignment: .topLeading) {
+            ForEach(guides, id: \.self) { guide in
+                let y = yPosition(for: guide, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
+                Rectangle()
+                    .fill(HealthTheme.hairline)
+                    .frame(width: plotWidth, height: 1)
+                    .position(x: plotWidth / 2, y: y)
+                Text(guide.clean)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(HealthTheme.secondaryInk)
+                    .monospacedDigit()
+                    .frame(width: 30, alignment: .trailing)
+                    .position(x: size.width - 15, y: y)
+            }
+
+            Path { path in
+                path.addLines(points.enumerated().compactMap { index, point in
+                    point.value.map { value in
+                        CGPoint(
+                            x: xPosition(index: index, count: points.count, width: plotWidth),
+                            y: yPosition(for: value, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
+                        )
+                    }
+                })
+            }
+            .stroke(.pink, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+
+            ForEach(axisTicks) { tick in
+                if tick.index < points.count {
+                    Text(tick.label)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: tick.width)
+                        .position(
+                            x: xPosition(index: tick.index, count: points.count, width: plotWidth),
+                            y: topPadding + plotHeight + 18
+                        )
+                }
             }
         }
     }
@@ -587,7 +557,6 @@ private struct HeartRateSleepDriverCard: View {
         guard let minutes = sleep.sleepDebtMinutes else { return "--" }
         return compactDurationText(minutes: minutes)
     }
-
 }
 
 private struct HeartRateDriverStat: View {
@@ -732,40 +701,12 @@ private struct HeartRateZoneRow: View {
     }
 }
 
-private struct HeartRateIntradayPlotPoint: Identifiable {
-    let id: String
-    let value: Double
-    let progress: Double
-    let timeLabel: String
-}
-
-private struct HeartRateLineSegment: Identifiable {
-    let id: String
-    let start: HeartRateIntradayPlotPoint
-    let end: HeartRateIntradayPlotPoint
-    let zone: String
-}
-
-private struct HeartRateAveragePlotPoint: Identifiable {
-    let index: Int
-    let point: HeartRateDisplayPoint
-    let value: Double
-
-    var id: String { point.id }
-}
-
 private struct HeartRateAxisTick: Identifiable {
     let index: Int
     let label: String
     let width: CGFloat
 
     var id: Int { index }
-}
-
-private struct HeartRateZoneBand: Identifiable {
-    let id: String
-    let lowerBound: Double
-    let upperBound: Double
 }
 
 private struct HeartRateDisplayPoint: Identifiable {
@@ -811,7 +752,7 @@ private struct HeartRateDisplayPoint: Identifiable {
 
     static func points(from rawPoints: [HeartRateChartPoint], timeframe: ScoreTimeframe) -> [HeartRateDisplayPoint] {
         let daily = rawPoints.map { point in
-            let date = ScoreDateFormatters.apiDate.date(from: point.date ?? "")
+            let date = ScoreDateFormatters.date(fromDay: point.date ?? "")
             return HeartRateDisplayPoint(
                 id: point.date ?? point.id,
                 date: date,
@@ -824,26 +765,8 @@ private struct HeartRateDisplayPoint: Identifiable {
         }
         guard timeframe == .year else { return daily }
 
-        let calendar = ScoreDateFormatters.calendar
-        let grouped = Dictionary(grouping: daily.compactMap { point -> HeartRateDisplayPoint? in
-            guard let date = point.date else { return nil }
-            let components = calendar.dateComponents([.year, .month], from: date)
-            guard let month = calendar.date(from: components) else { return nil }
-            return HeartRateDisplayPoint(
-                id: point.id,
-                date: point.date,
-                monthStartDate: month,
-                value: point.value,
-                minValue: point.minValue,
-                maxValue: point.maxValue,
-                sampleCount: point.sampleCount
-            )
-        }) { point in
-            point.monthStartDate ?? point.date ?? Date.distantPast
-        }
-
-        return grouped.keys.sorted().map { month in
-            let points = grouped[month] ?? []
+        let datedPoints = daily.compactMap { point in point.date.map { (date: $0, item: point) } }
+        return ScoreDateFormatters.groupedByMonth(datedPoints).map { month, points in
             let values = points.compactMap(\.value)
             let mins = points.compactMap(\.minValue)
             let maxes = points.compactMap(\.maxValue)
@@ -891,42 +814,6 @@ private func heartRateBounds(_ values: [Double]) -> ClosedRange<Double> {
     let lower = max(35, minValue - 8)
     let upper = max(maxValue + 8, lower + 20)
     return lower...upper
-}
-
-private func zoneBands(bounds: ClosedRange<Double>) -> [HeartRateZoneBand] {
-    let span = max(1, bounds.upperBound - bounds.lowerBound)
-    return ["zone_1", "zone_2", "zone_3", "zone_4"].enumerated().map { index, zone in
-        HeartRateZoneBand(
-            id: zone,
-            lowerBound: bounds.lowerBound + span * Double(index) / 4,
-            upperBound: bounds.lowerBound + span * Double(index + 1) / 4
-        )
-    }
-}
-
-@ViewBuilder
-private func heartRateZoneBand(
-    _ band: HeartRateZoneBand,
-    bounds: ClosedRange<Double>,
-    plotWidth: CGFloat,
-    labelGutter: CGFloat,
-    plotHeight: CGFloat,
-    topPadding: CGFloat
-) -> some View {
-    let top = yPosition(for: band.upperBound, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
-    let bottom = yPosition(for: band.lowerBound, bounds: bounds, plotHeight: plotHeight, topPadding: topPadding)
-    let height = max(1, bottom - top)
-    ZStack(alignment: .topLeading) {
-        Rectangle()
-            .fill(heartRateZoneColor(band.id).opacity(0.08))
-            .frame(width: plotWidth, height: height)
-            .position(x: plotWidth / 2, y: top + height / 2)
-
-        Text(heartRateZoneShortLabel(band.id))
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(heartRateZoneColor(band.id))
-            .position(x: plotWidth + labelGutter / 2, y: top + height / 2)
-    }
 }
 
 private func yPosition(

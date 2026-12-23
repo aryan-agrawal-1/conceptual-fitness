@@ -13,38 +13,54 @@ struct DistanceDetailView: View {
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .day,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                client.cachedDetail(.distance, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 try await client.loadDistanceDetail(date: date, timeframe: timeframe)
-            }
-        ) { detail, timeframe in
+            },
+            prepare: DistanceChartData.init
+        ) { detail, chartData, timeframe in
             VStack(alignment: .leading, spacing: 18) {
-                DistanceSummaryPanel(detail: detail, timeframe: timeframe)
-                DistanceChartPanel(detail: detail, timeframe: timeframe)
-                DistancePatternPanel(detail: detail, timeframe: timeframe)
+                DistanceSummaryPanel(detail: detail, chartData: chartData, timeframe: timeframe)
+                DistanceChartPanel(detail: detail, chartData: chartData, timeframe: timeframe)
+                DistancePatternPanel(detail: detail, chartData: chartData, timeframe: timeframe)
                 if timeframe != .day {
-                    DistanceConsistencyPanel(detail: detail, timeframe: timeframe)
+                    DistanceConsistencyPanel(detail: detail, chartData: chartData, timeframe: timeframe)
                 }
             }
         }
     }
 }
 
+private struct DistanceChartData {
+    let dailyValues: [Double]
+    let dailyPoints: [DistancePeriodPoint]
+    let averageDailyPoint: Double?
+    let hourlyPoints: [DistanceHourlyPoint]
+    let barPoints: [DistanceBarPoint]
+
+    init(detail: DistanceDetail, timeframe: ScoreTimeframe) {
+        let elapsedPoints = detail.chart.points.elapsedByDate()
+        dailyValues = elapsedPoints.compactMap(\.item.value)
+        dailyPoints = DistancePeriodPoint.points(from: elapsedPoints, timeframe: timeframe)
+        averageDailyPoint = distanceAverage(dailyPoints.compactMap(\.value))
+        hourlyPoints = timeframe == .day ? DistanceHourlyPoint.points(from: detail.intraday.points) : []
+        barPoints = timeframe == .day
+            ? hourlyPoints.map(\.barPoint)
+            : dailyPoints.map { $0.barPoint(for: timeframe) }
+    }
+}
+
 private struct DistanceSummaryPanel: View {
     @Environment(\.profileUnits) private var units
     let detail: DistanceDetail
+    let chartData: DistanceChartData
     let timeframe: ScoreTimeframe
 
-    private var dailyValues: [Double] {
-        distanceValues(from: detail.chart.points)
-    }
-
-    private var displayPoints: [DistancePeriodPoint] {
-        DistancePeriodPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
-
-    private var hourlyPoints: [DistanceHourlyPoint] {
-        DistanceHourlyPoint.points(from: detail.intraday.points)
-    }
+    private var displayPoints: [DistancePeriodPoint] { chartData.dailyPoints }
+    private var hourlyPoints: [DistanceHourlyPoint] { chartData.hourlyPoints }
+    private var dailyValues: [Double] { chartData.dailyValues }
 
     private var periodTotal: Double {
         dailyValues.reduce(0, +)
@@ -126,16 +142,12 @@ private struct DistanceSummaryPanel: View {
 private struct DistanceChartPanel: View {
     @Environment(\.profileUnits) private var units
     let detail: DistanceDetail
+    let chartData: DistanceChartData
     let timeframe: ScoreTimeframe
     @State private var selectedID: String?
 
-    private var periodPoints: [DistancePeriodPoint] {
-        DistancePeriodPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
-
-    private var hourlyPoints: [DistanceHourlyPoint] {
-        DistanceHourlyPoint.points(from: detail.intraday.points)
-    }
+    private var periodPoints: [DistancePeriodPoint] { chartData.dailyPoints }
+    private var hourlyPoints: [DistanceHourlyPoint] { chartData.hourlyPoints }
 
     private var selectedPeriodPoint: DistancePeriodPoint? {
         if let selectedID, let point = periodPoints.first(where: { $0.id == selectedID }) {
@@ -156,7 +168,7 @@ private struct DistanceChartPanel: View {
             if timeframe == .day {
                 if detail.intraday.available, hourlyPoints.contains(where: { ($0.value ?? 0) > 0 }) {
                     DistanceBarChart(
-                        points: hourlyPoints.map(\.barPoint),
+                        points: chartData.barPoints,
                         timeframe: timeframe,
                         selectedID: $selectedID
                     )
@@ -173,7 +185,7 @@ private struct DistanceChartPanel: View {
                 }
             } else if periodPoints.contains(where: { $0.value != nil }) {
                 DistanceBarChart(
-                    points: periodPoints.map { $0.barPoint(for: timeframe) },
+                    points: chartData.barPoints,
                     timeframe: timeframe,
                     selectedID: $selectedID
                 )
@@ -226,7 +238,6 @@ private struct DistanceChartPanel: View {
 }
 
 private struct DistanceBarChart: View {
-    @Environment(\.profileUnits) private var units
     let points: [DistanceBarPoint]
     let timeframe: ScoreTimeframe
     @Binding var selectedID: String?
@@ -244,6 +255,7 @@ private struct DistanceBarChart: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let maxValue = self.maxValue
             let yAxisWidth: CGFloat = 46
             let xAxisHeight: CGFloat = 28
             let plot = CGRect(
@@ -255,36 +267,24 @@ private struct DistanceBarChart: View {
             let count = max(points.count, 1)
             let step = plot.width / CGFloat(count)
             let barWidth = max(4, min(timeframe == .year ? 18 : 16, step * 0.62))
+            let selectedPoint = self.selectedPoint
 
             ZStack(alignment: .topLeading) {
-                ForEach(tickValues, id: \.self) { tick in
-                    let y = plot.maxY - CGFloat(tick / maxValue) * plot.height
-                    Text(units.distanceText(tick, compact: true))
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: yAxisWidth - 6, alignment: .trailing)
-                        .position(x: (yAxisWidth - 6) / 2, y: y)
-                    if tick > 0 {
-                        Rectangle()
-                            .fill(Color.primary.opacity(0.08))
-                            .frame(width: plot.width, height: 1)
-                            .position(x: plot.midX, y: y)
-                    }
-                }
+                DistanceBarScale(points: points, timeframe: timeframe, plot: plot, maxValue: maxValue)
 
                 ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
                     let value = point.value ?? 0
                     let height = max(value > 0 ? 3 : 0, CGFloat(value / maxValue) * plot.height)
-                    let x = plot.minX + CGFloat(index) * step + step / 2
-                    let y = plot.maxY - height / 2
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(barColor(for: point, value: value).gradient)
-                        .frame(width: barWidth, height: height)
-                        .position(x: x, y: y)
-                        .accessibilityLabel("\(point.readoutLabel), \(units.distanceText(point.value))")
+                    DistanceBar(
+                        color: barColor(for: point, value: value, selectedID: selectedPoint?.id),
+                        size: CGSize(width: barWidth, height: height),
+                        position: CGPoint(
+                            x: plot.minX + CGFloat(index) * step + step / 2,
+                            y: plot.maxY - height / 2
+                        ),
+                        readoutLabel: point.readoutLabel,
+                        value: point.value
+                    )
                 }
 
                 if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
@@ -293,20 +293,6 @@ private struct DistanceBarChart: View {
                         .fill(Color.primary.opacity(0.13))
                         .frame(width: 1, height: plot.height)
                         .position(x: x, y: plot.midY)
-                }
-
-                ForEach(xTickIndexes, id: \.self) { index in
-                    Text(points[index].axisLabel)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: timeframe == .year ? 30 : 36)
-                        .position(
-                            x: plot.minX + CGFloat(index) * step + step / 2,
-                            y: plot.maxY + 18
-                        )
                 }
             }
             .contentShape(Rectangle())
@@ -319,8 +305,72 @@ private struct DistanceBarChart: View {
         }
     }
 
+    private func barColor(for point: DistanceBarPoint, value: Double, selectedID: String?) -> Color {
+        guard value > 0 else { return distanceMissingColor }
+        if point.id == selectedID {
+            return .green
+        }
+        return .mint
+    }
+
+    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
+        guard let index = SharedChartGeometry.nearestBucketIndex(to: x, width: width, count: points.count) else {
+            return nil
+        }
+        return points[index].id
+    }
+}
+
+private struct DistanceBarScale: View {
+    @Environment(\.profileUnits) private var units
+    let points: [DistanceBarPoint]
+    let timeframe: ScoreTimeframe
+    let plot: CGRect
+    let maxValue: Double
+
+    private var yAxisWidth: CGFloat { plot.minX }
+
     private var tickValues: [Double] {
         [maxValue, maxValue / 2, 0]
+    }
+
+    var body: some View {
+        let count = max(points.count, 1)
+        let step = plot.width / CGFloat(count)
+
+        ZStack(alignment: .topLeading) {
+            ForEach(tickValues, id: \.self) { tick in
+                let y = plot.maxY - CGFloat(tick / maxValue) * plot.height
+                Text(units.distanceText(tick, compact: true))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: yAxisWidth - 6, alignment: .trailing)
+                    .position(x: (yAxisWidth - 6) / 2, y: y)
+                if tick > 0 {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: plot.width, height: 1)
+                        .position(x: plot.midX, y: y)
+                }
+            }
+
+            ForEach(xTickIndexes, id: \.self) { index in
+                Text(points[index].axisLabel)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(width: timeframe == .year ? 30 : 36)
+                    .position(
+                        x: plot.minX + CGFloat(index) * step + step / 2,
+                        y: plot.maxY + 18
+                    )
+            }
+        }
     }
 
     private var xTickIndexes: [Int] {
@@ -336,34 +386,32 @@ private struct DistanceBarChart: View {
             return Array(points.indices)
         }
     }
+}
 
-    private func barColor(for point: DistanceBarPoint, value: Double) -> Color {
-        guard value > 0 else { return distanceMissingColor }
-        if point.id == selectedPoint?.id {
-            return .green
-        }
-        return .mint
-    }
+private struct DistanceBar: View {
+    @Environment(\.profileUnits) private var units
+    let color: Color
+    let size: CGSize
+    let position: CGPoint
+    let readoutLabel: String
+    let value: Double?
 
-    private func nearestPointID(to x: CGFloat, width: CGFloat) -> String? {
-        guard let index = SharedChartGeometry.nearestBucketIndex(to: x, width: width, count: points.count) else {
-            return nil
-        }
-        return points[index].id
+    var body: some View {
+        RoundedRectangle(cornerRadius: 4, style: .continuous)
+            .fill(color.gradient)
+            .frame(width: size.width, height: size.height)
+            .position(position)
+            .accessibilityLabel("\(readoutLabel), \(units.distanceText(value))")
     }
 }
 
 private struct DistancePatternPanel: View {
     let detail: DistanceDetail
+    let chartData: DistanceChartData
     let timeframe: ScoreTimeframe
 
-    private var periodPoints: [DistancePeriodPoint] {
-        DistancePeriodPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
-
-    private var hourlyPoints: [DistanceHourlyPoint] {
-        DistanceHourlyPoint.points(from: detail.intraday.points)
-    }
+    private var periodPoints: [DistancePeriodPoint] { chartData.dailyPoints }
+    private var hourlyPoints: [DistanceHourlyPoint] { chartData.hourlyPoints }
 
     var body: some View {
         DistanceSection(title: title, systemImage: "square.grid.3x3.fill") {
@@ -381,7 +429,7 @@ private struct DistancePatternPanel: View {
             case .week:
                 HStack(spacing: 9) {
                     ForEach(periodPoints) { point in
-                        DistancePatternDot(point: point, timeframe: timeframe, averageValue: averageValue)
+                        DistancePatternDot(point: point, timeframe: timeframe, averageValue: chartData.averageDailyPoint)
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -389,14 +437,14 @@ private struct DistancePatternPanel: View {
             case .month:
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 7), spacing: 10) {
                     ForEach(periodPoints) { point in
-                        DistancePatternDot(point: point, timeframe: timeframe, averageValue: averageValue)
+                        DistancePatternDot(point: point, timeframe: timeframe, averageValue: chartData.averageDailyPoint)
                     }
                 }
                 DistancePatternLegend()
             case .year:
                 HStack(spacing: 8) {
                     ForEach(periodPoints) { point in
-                        DistancePatternDot(point: point, timeframe: timeframe, averageValue: averageValue)
+                        DistancePatternDot(point: point, timeframe: timeframe, averageValue: chartData.averageDailyPoint)
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -412,10 +460,6 @@ private struct DistancePatternPanel: View {
         case .month: return "Month Pattern"
         case .year: return "Seasonality"
         }
-    }
-
-    private var averageValue: Double? {
-        distanceAverage(periodPoints.compactMap(\.value))
     }
 
     private var daySegments: [DistanceDistributionItem] {
@@ -448,15 +492,11 @@ private struct DistancePatternPanel: View {
 private struct DistanceConsistencyPanel: View {
     @Environment(\.profileUnits) private var units
     let detail: DistanceDetail
+    let chartData: DistanceChartData
     let timeframe: ScoreTimeframe
 
-    private var periodPoints: [DistancePeriodPoint] {
-        DistancePeriodPoint.points(from: detail.chart.points, timeframe: timeframe)
-    }
-
-    private var dailyValues: [Double] {
-        distanceValues(from: detail.chart.points)
-    }
+    private var periodPoints: [DistancePeriodPoint] { chartData.dailyPoints }
+    private var dailyValues: [Double] { chartData.dailyValues }
 
     private var periodTotal: Double {
         dailyValues.reduce(0, +)
@@ -715,37 +755,23 @@ private struct DistancePeriodPoint: Identifiable {
         )
     }
 
-    static func points(from rawPoints: [BaselineMetricChartPoint], timeframe: ScoreTimeframe) -> [DistancePeriodPoint] {
-        let today = ScoreDateFormatters.calendar.startOfDay(for: Date())
-        let daily = rawPoints.compactMap { point -> DistancePeriodPoint? in
-            guard let date = ScoreDateFormatters.apiDate.date(from: point.date ?? "") else { return nil }
-            guard ScoreDateFormatters.calendar.startOfDay(for: date) <= today else { return nil }
-            return DistancePeriodPoint(
-                id: point.date ?? point.id,
-                date: date,
-                monthStartDate: nil,
-                value: point.value
-            )
-        }
-        guard timeframe == .year else { return daily }
-
-        let calendar = ScoreDateFormatters.calendar
-        let grouped = Dictionary(grouping: daily.compactMap { point -> DistancePeriodPoint? in
-            guard let date = point.date else { return nil }
-            let components = calendar.dateComponents([.year, .month], from: date)
-            guard let month = calendar.date(from: components) else { return nil }
-            return DistancePeriodPoint(
-                id: point.id,
-                date: point.date,
-                monthStartDate: month,
-                value: point.value
-            )
-        }) { point in
-            point.monthStartDate ?? point.date ?? Date.distantPast
+    static func points(
+        from elapsedPoints: [(date: Date, item: BaselineMetricChartPoint)],
+        timeframe: ScoreTimeframe
+    ) -> [DistancePeriodPoint] {
+        guard timeframe == .year else {
+            return elapsedPoints.map { date, point in
+                DistancePeriodPoint(
+                    id: point.date ?? point.id,
+                    date: date,
+                    monthStartDate: nil,
+                    value: point.value
+                )
+            }
         }
 
-        return grouped.keys.sorted().map { month in
-            let values = (grouped[month] ?? []).compactMap(\.value)
+        return ScoreDateFormatters.groupedByMonth(elapsedPoints).map { month, points in
+            let values = points.compactMap(\.value)
             return DistancePeriodPoint(
                 id: ScoreDateFormatters.apiDate.string(from: month),
                 date: nil,
@@ -761,17 +787,6 @@ private struct DistanceBarPoint: Identifiable {
     let axisLabel: String
     let readoutLabel: String
     let value: Double?
-}
-
-private func distanceValues(from rawPoints: [BaselineMetricChartPoint]) -> [Double] {
-    let today = ScoreDateFormatters.calendar.startOfDay(for: Date())
-    return rawPoints.compactMap { point in
-        guard let value = point.value else { return nil }
-        guard let rawDate = point.date, let date = ScoreDateFormatters.apiDate.date(from: rawDate) else {
-            return nil
-        }
-        return ScoreDateFormatters.calendar.startOfDay(for: date) <= today ? value : nil
-    }
 }
 
 private func distanceAverage(_ values: [Double]) -> Double? {

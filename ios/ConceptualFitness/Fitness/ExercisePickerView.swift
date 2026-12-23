@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -7,17 +8,25 @@ struct ExercisePickerView: View {
     let onSelect: (FitnessExercise) -> Void
 
     @State private var query = ""
-    @State private var results: [FitnessExercise] = []
-    @State private var isLoading = false
+    @State private var results: [FitnessExercise]
+    @State private var isLoading: Bool
     @State private var errorMessage: String?
     @State private var customExerciseEditor: CustomExerciseEditor?
+
+    init(client: FitnessAPIClient, onSelect: @escaping (FitnessExercise) -> Void) {
+        self.client = client
+        self.onSelect = onSelect
+        let exercises = client.cachedDefaultExercises()
+        _results = State(initialValue: exercises ?? [])
+        _isLoading = State(initialValue: exercises == nil)
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 AppBackground()
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         if isLoading && results.isEmpty {
                             RoundedRectangle(cornerRadius: 22, style: .continuous)
                                 .fill(HealthTheme.track)
@@ -32,11 +41,12 @@ struct ExercisePickerView: View {
                         } else {
                             let favorites = query.isEmpty ? results.filter(\.isFavorite) : []
                             if !favorites.isEmpty {
-                                section("Favorites", exercises: favorites)
+                                section("Favorites", exercises: favorites, isFirst: true)
                             }
                             section(
                                 query.isEmpty ? "Popular exercises" : "Results",
-                                exercises: results.filter { query.isEmpty ? !$0.isFavorite : true }
+                                exercises: results.filter { query.isEmpty ? !$0.isFavorite : true },
+                                isFirst: favorites.isEmpty
                             )
                         }
                     }
@@ -49,10 +59,13 @@ struct ExercisePickerView: View {
                 placement: .navigationBarDrawer(displayMode: .always),
                 prompt: "Exercise, muscle or equipment"
             )
-            .task { await search() }
             .task(id: query) {
-                try? await Task.sleep(for: .milliseconds(250))
-                guard !Task.isCancelled else { return }
+                if query.isEmpty {
+                    if let exercises = client.cachedDefaultExercises(), results != exercises { results = exercises }
+                } else {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard !Task.isCancelled else { return }
+                }
                 await search()
             }
             .navigationTitle("Add exercise")
@@ -72,6 +85,7 @@ struct ExercisePickerView: View {
         }
         .sheet(item: $customExerciseEditor) { editor in
             CustomExerciseSheet(client: client, exercise: editor.exercise) { exercise in
+                Task { _ = try? await client.searchExercises(query: "") }
                 if editor.exercise == nil {
                     select(exercise)
                 } else if let index = results.firstIndex(where: { $0.id == exercise.id }) {
@@ -82,16 +96,17 @@ struct ExercisePickerView: View {
     }
 
     @ViewBuilder
-    private func section(_ title: String, exercises: [FitnessExercise]) -> some View {
+    private func section(_ title: String, exercises: [FitnessExercise], isFirst: Bool) -> some View {
         if !exercises.isEmpty {
             Text(title)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(HealthTheme.secondaryInk)
                 .padding(.horizontal, 4)
-                .padding(.top, 8)
+                .padding(.top, isFirst ? 8 : 16)
+                .padding(.bottom, 8)
                 .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0) {
-                ForEach(Array(exercises.enumerated()), id: \.element.id) { index, exercise in
+            ForEach(Array(exercises.enumerated()), id: \.element.id) { index, exercise in
+                VStack(spacing: 0) {
                     if index > 0 {
                         Rectangle()
                             .fill(HealthTheme.hairline)
@@ -100,8 +115,8 @@ struct ExercisePickerView: View {
                     }
                     exerciseRow(exercise)
                 }
+                .panelSegment(cornerRadius: 22, isFirst: index == 0, isLast: index == exercises.count - 1)
             }
-            .panelSurface(cornerRadius: 22)
         }
     }
 
@@ -154,11 +169,7 @@ struct ExercisePickerView: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(HealthTheme.secondaryInk)
             if let media = exercise.media.first, let url = URL(string: media.url) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    }
-                }
+                ExerciseThumbnail(url: url).id(url)
             }
         }
         .frame(width: 64, height: 43)
@@ -196,12 +207,15 @@ struct ExercisePickerView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            results = try await client.searchExercises(
+            let found = try await client.searchExercises(
                 query: query.trimmingCharacters(in: .whitespacesAndNewlines),
                 includeLongTail: !query.isEmpty
             )
+            guard !Task.isCancelled else { return }
+            if results != found { results = found }
             errorMessage = nil
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = "Exercise search is unavailable while offline."
         }
     }
@@ -216,6 +230,87 @@ struct ExercisePickerView: View {
         let values = [exercise.primaryMuscles.first?.displayTitle, exercise.equipment?.capitalized]
             .compactMap { $0 }
         return values.isEmpty ? exercise.measurementSchema.displayTitle : values.joined(separator: " · ")
+    }
+}
+
+private struct ExerciseThumbnail: View {
+    let url: URL
+    @State private var image: UIImage?
+
+    init(url: URL) {
+        self.url = url
+        _image = State(initialValue: ExerciseThumbnailLoader.cached(url))
+    }
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                }
+            }
+            .task(id: url) {
+                guard image == nil else { return }
+                image = await ExerciseThumbnailLoader.load(url)
+            }
+    }
+}
+
+private enum ExerciseThumbnailLoader {
+    private static let images: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.countLimit = 150
+        return cache
+    }()
+    private static let largestSide = 300
+
+    static func cached(_ url: URL) -> UIImage? {
+        images.object(forKey: url as NSURL)
+    }
+
+    static func load(_ url: URL) async -> UIImage? {
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCacheImmediately: true,
+                  kCGImageSourceThumbnailMaxPixelSize: largestSide,
+              ] as CFDictionary)
+        else { return nil }
+        let image = UIImage(cgImage: thumbnail)
+        images.setObject(image, forKey: url as NSURL)
+        return image
+    }
+}
+
+extension View {
+    func panelSegment(cornerRadius: CGFloat, isFirst: Bool, isLast: Bool) -> some View {
+        modifier(PanelSegment(cornerRadius: cornerRadius, isFirst: isFirst, isLast: isLast))
+    }
+}
+
+private struct PanelSegment: ViewModifier {
+    let cornerRadius: CGFloat
+    let isFirst: Bool
+    let isLast: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .background { segment(shape.fill(HealthTheme.card)) }
+            .overlay { segment(shape.strokeBorder(HealthTheme.hairline, lineWidth: 1)) }
+    }
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    }
+
+    private func segment(_ panel: some View) -> some View {
+        panel
+            .padding(.top, isFirst ? 0 : -cornerRadius * 2)
+            .padding(.bottom, isLast ? 0 : -cornerRadius * 2)
+            .clipped()
+            .allowsHitTesting(false)
     }
 }
 
@@ -249,7 +344,7 @@ private struct CustomExerciseSheet: View {
     @State private var equipment: String
     @State private var selectedMuscles: Set<String>
     @State private var isUnilateral: Bool
-    @State private var options = FitnessExerciseOptions(equipment: [], muscles: [])
+    @State private var options: FitnessExerciseOptions
     @State private var isLoadingOptions = false
     @State private var isSaving = false
     @State private var errorMessage: String?
@@ -277,6 +372,9 @@ private struct CustomExerciseSheet: View {
         _equipment = State(initialValue: exercise?.equipment ?? "")
         _selectedMuscles = State(initialValue: Set(exercise?.primaryMuscles ?? []))
         _isUnilateral = State(initialValue: exercise?.isUnilateral ?? false)
+        _options = State(
+            initialValue: client.cachedExerciseOptions() ?? FitnessExerciseOptions(equipment: [], muscles: [])
+        )
     }
 
     var body: some View {
@@ -360,12 +458,14 @@ private struct CustomExerciseSheet: View {
     }
 
     private func loadOptions() async {
-        isLoadingOptions = true
+        isLoadingOptions = options.equipment.isEmpty && options.muscles.isEmpty
         defer { isLoadingOptions = false }
         do {
             options = try await client.loadExerciseOptions()
-        } catch {
+        } catch where isLoadingOptions {
             errorMessage = "Exercise options are unavailable while offline."
+        } catch {
+            return
         }
     }
 

@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from statistics import median
 from typing import Any
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.models import (
     DailyScore,
@@ -12,12 +11,13 @@ from app.models import (
     SleepSession,
     UserProfile,
 )
+from app.services.score_data import SLEEP_SCORE_VERSION, cached_during_rebuild, score_data
 from app.services.score_helpers import (
-    SLEEP_SCORE_VERSION,
     _baseline_for_metric,
     _circular_mean_minutes,
     _circular_midpoint,
     _circular_minutes_diff,
+    _comparable_datetime,
     _core_sleep_need_minutes,
     _date_range,
     _get_or_create_score,
@@ -627,12 +627,7 @@ def _parse_stage_datetime(value: Any) -> datetime | None:
         return None
 
 
-def _comparable_datetime(value: datetime) -> datetime:
-    if value.tzinfo is not None:
-        return value.astimezone(UTC).replace(tzinfo=None)
-    return value
-
-
+@cached_during_rebuild
 def _sleep_timing_reference(
     session: Session,
     user_id: str,
@@ -640,37 +635,42 @@ def _sleep_timing_reference(
     day: date,
 ) -> dict[str, Any] | None:
     day_type = "free_day" if day.weekday() >= 5 else "workday"
-    start = day - timedelta(days=60)
-    sleeps = session.scalars(
-        select(SleepSession).where(
-            SleepSession.user_id == user_id,
-            SleepSession.civil_date >= start,
-            SleepSession.civil_date < day,
-        )
-    ).all()
-    per_day: dict[date, SleepSession] = {}
-    for candidate in sleeps:
-        if candidate.civil_date is None:
-            continue
-        candidate_type = "free_day" if candidate.civil_date.weekday() >= 5 else "workday"
-        if candidate_type != day_type or not _valid_main_sleep(candidate):
-            continue
-        existing = per_day.get(candidate.civil_date)
-        if existing is None or (candidate.minutes_asleep or 0) > (existing.minutes_asleep or 0):
-            per_day[candidate.civil_date] = candidate
-    comparable = [per_day[key] for key in sorted(per_day)][-28:]
+    comparable = [
+        minutes
+        for candidate_day in _date_range(day - timedelta(days=60), day - timedelta(days=1))
+        if ("free_day" if candidate_day.weekday() >= 5 else "workday") == day_type
+        and (minutes := _longest_sleep_minutes(session, user_id, profile, candidate_day)) is not None
+    ][-28:]
     if not comparable:
         return None
     return {
         "start_minute": _circular_mean_minutes(
-            [_local_minute(profile, item.start_time) for item in comparable]
+            [start_minute for start_minute, _ in comparable]
         ),
         "end_minute": _circular_mean_minutes(
-            [_local_minute(profile, item.end_time) for item in comparable]
+            [end_minute for _, end_minute in comparable]
         ),
         "count": len(comparable),
         "day_type": day_type,
     }
+
+
+@cached_during_rebuild
+def _longest_sleep_minutes(
+    session: Session,
+    user_id: str,
+    profile: UserProfile,
+    day: date,
+) -> tuple[int, int] | None:
+    sleeps = score_data(session, user_id, day).sleeps.get(day, [])
+    longest = max(
+        filter(_valid_main_sleep, sleeps),
+        key=lambda sleep: sleep.minutes_asleep,
+        default=None,
+    )
+    if longest is None:
+        return None
+    return _local_minute(profile, longest.start_time), _local_minute(profile, longest.end_time)
 
 
 def _valid_main_sleep(sleep: SleepSession) -> bool:
@@ -694,15 +694,14 @@ def _valid_sleep_achieved_minutes(
 ) -> int:
     total = int(main_sleep.minutes_asleep or 0)
     accepted = [(main_sleep.start_time, main_sleep.end_time)]
-    candidates = session.scalars(
-        select(SleepSession)
-        .where(
-            SleepSession.user_id == user_id,
-            SleepSession.civil_date == day,
-            SleepSession.id != main_sleep.id,
-        )
-        .order_by(SleepSession.start_time)
-    ).all()
+    candidates = sorted(
+        (
+            sleep
+            for sleep in score_data(session, user_id, day).sleeps.get(day, [])
+            if sleep.id != main_sleep.id
+        ),
+        key=lambda sleep: sleep.start_time,
+    )
     for candidate in candidates:
         if not _valid_main_sleep(candidate):
             continue
@@ -762,12 +761,20 @@ def _stage_references(
             and _sleep_source_signature(session, sleep) != source_signature
         ):
             continue
-        totals, _ = _validated_stage_totals(sleep)
-        rem = totals.get("rem", 0)
-        deep = totals.get("deep", 0)
-        if rem > 0 and deep > 0:
-            references.append((rem / sleep.minutes_asleep, deep / sleep.minutes_asleep))
+        shares = _stage_shares(session, sleep)
+        if shares is not None:
+            references.append(shares)
     return references[-28:]
+
+
+@cached_during_rebuild
+def _stage_shares(session: Session, sleep: SleepSession) -> tuple[float, float] | None:
+    totals, _ = _validated_stage_totals(sleep)
+    rem = totals.get("rem", 0)
+    deep = totals.get("deep", 0)
+    if rem <= 0 or deep <= 0:
+        return None
+    return rem / sleep.minutes_asleep, deep / sleep.minutes_asleep
 
 
 def _spread_delta(value: float, reference: list[float]) -> float:

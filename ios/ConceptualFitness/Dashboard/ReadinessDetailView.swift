@@ -11,6 +11,9 @@ struct ReadinessDetailView: View {
             timeframes: ScoreTimeframe.allCases,
             initialTimeframe: .week,
             backendBaseURL: client.baseURL,
+            cached: { date, timeframe in
+                client.cachedDetail(.readiness, date: date, timeframe: timeframe)
+            },
             load: { date, timeframe in
                 try await client.loadReadinessDetail(date: date, timeframe: timeframe)
             }
@@ -188,6 +191,8 @@ private struct ReadinessLineChart: View {
 
             GeometryReader { proxy in
                 let plotPoints = plottablePoints
+                let axisPoints = labelPoints(plotPoints)
+                let selectedPoint = self.selectedPoint
                 let topPadding: CGFloat = 18
                 let bottomPadding: CGFloat = 36
                 let plotHeight = max(1, proxy.size.height - topPadding - bottomPadding)
@@ -231,30 +236,40 @@ private struct ReadinessLineChart: View {
                             height: plotHeight,
                             topPadding: topPadding
                         )
-                        Button {
-                            selectedID = point.id
-                        } label: {
-                            Circle()
-                                .fill(point.id == selectedPoint?.id ? readinessColor(point.readinessBand ?? "") : HealthTheme.card)
-                                .overlay {
-                                    Circle()
-                                        .stroke(readinessColor(point.readinessBand ?? ""), lineWidth: nodeStrokeWidth(for: point))
-                                }
-                                .frame(width: nodeSize(for: point), height: nodeSize(for: point))
+                        let isSelected = point.id == selectedPoint?.id
+                        ChartMark(key: ChartMarkKey(
+                            id: point.id,
+                            isSelected: isSelected,
+                            value: point.score,
+                            band: point.readinessBand,
+                            markCount: plotPoints.count,
+                            geometry: CGRect(origin: location, size: proxy.size)
+                        )) {
+                            Button {
+                                selectedID = point.id
+                            } label: {
+                                Circle()
+                                    .fill(isSelected ? readinessColor(point.readinessBand ?? "") : HealthTheme.card)
+                                    .overlay {
+                                        Circle()
+                                            .stroke(readinessColor(point.readinessBand ?? ""), lineWidth: nodeStrokeWidth(isSelected: isSelected))
+                                    }
+                                    .frame(width: nodeSize(isSelected: isSelected), height: nodeSize(isSelected: isSelected))
+                            }
+                            .buttonStyle(.plain)
+                            .position(location)
+                            .accessibilityLabel("\(point.label(for: timeframe)), readiness \(point.score?.clean ?? "--")")
                         }
-                        .buttonStyle(.plain)
-                        .position(location)
-                        .accessibilityLabel("\(point.label(for: timeframe)), readiness \(point.score?.clean ?? "--")")
                     }
 
-                    ForEach(Array(labelPoints(plotPoints).enumerated()), id: \.element.id) { index, point in
+                    ForEach(Array(axisPoints.enumerated()), id: \.element.id) { index, point in
                         Text(point.label(for: timeframe))
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.6)
                             .position(
-                                x: xPosition(for: index, count: labelPoints(plotPoints).count, width: plotWidth),
+                                x: xPosition(for: index, count: axisPoints.count, width: plotWidth),
                                 y: topPadding + plotHeight + 20
                             )
                     }
@@ -314,18 +329,18 @@ private struct ReadinessLineChart: View {
         }
     }
 
-    private func nodeSize(for point: ReadinessChartPoint) -> CGFloat {
+    private func nodeSize(isSelected: Bool) -> CGFloat {
         if timeframe == .month {
-            return point.id == selectedPoint?.id ? 9 : 6
+            return isSelected ? 9 : 6
         }
-        return point.id == selectedPoint?.id ? 12 : 8
+        return isSelected ? 12 : 8
     }
 
-    private func nodeStrokeWidth(for point: ReadinessChartPoint) -> CGFloat {
+    private func nodeStrokeWidth(isSelected: Bool) -> CGFloat {
         if timeframe == .month {
-            return point.id == selectedPoint?.id ? 2 : 1.25
+            return isSelected ? 2 : 1.25
         }
-        return point.id == selectedPoint?.id ? 2.5 : 1.75
+        return isSelected ? 2.5 : 1.75
     }
 
     private func location(
@@ -375,6 +390,7 @@ private struct MonthlyReadinessBars: View {
             selectedReadout
 
             GeometryReader { proxy in
+                let selectedPoint = self.selectedPoint
                 let chartHeight = max(1, proxy.size.height - 24)
                 ZStack(alignment: .bottomLeading) {
                     if let selectedPoint, let selectedIndex = points.firstIndex(where: { $0.id == selectedPoint.id }) {
@@ -383,31 +399,41 @@ private struct MonthlyReadinessBars: View {
 
                     HStack(alignment: .bottom, spacing: 6) {
                         ForEach(points) { point in
-                            VStack(spacing: 7) {
-                                Button {
-                                    selectedID = point.id
-                                } label: {
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(readinessColor(for: point.averageScore).gradient)
-                                        .opacity(point.averageScore == nil ? 0.22 : 1)
-                                        .overlay {
-                                            if point.id == selectedPoint?.id {
-                                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                    .stroke(.primary.opacity(0.35), lineWidth: 2)
+                            let barHeight = max(4, proxy.size.height * 0.68 * CGFloat((point.averageScore ?? 0) / 100))
+                            ChartMark(key: ChartMarkKey(
+                                id: point.id,
+                                isSelected: point.id == selectedPoint?.id,
+                                value: point.averageScore,
+                                band: nil,
+                                markCount: points.count,
+                                geometry: CGRect(x: 0, y: 0, width: proxy.size.width, height: barHeight)
+                            )) {
+                                VStack(spacing: 7) {
+                                    Button {
+                                        selectedID = point.id
+                                    } label: {
+                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            .fill(readinessColor(for: point.averageScore).gradient)
+                                            .opacity(point.averageScore == nil ? 0.22 : 1)
+                                            .overlay {
+                                                if point.id == selectedPoint?.id {
+                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                        .stroke(.primary.opacity(0.35), lineWidth: 2)
+                                                }
                                             }
-                                        }
-                                        .frame(height: max(4, proxy.size.height * 0.68 * CGFloat((point.averageScore ?? 0) / 100)))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("\(point.label(for: .year)), average readiness \(point.averageScore?.clean ?? "no data")")
+                                            .frame(height: barHeight)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("\(point.label(for: .year)), average readiness \(point.averageScore?.clean ?? "no data")")
 
-                                Text(point.label(for: .year))
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(point.id == selectedPoint?.id ? .primary : .secondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.6)
+                                    Text(point.label(for: .year))
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(point.id == selectedPoint?.id ? .primary : .secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.6)
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         }
                     }
                     .contentShape(Rectangle())
@@ -507,7 +533,6 @@ private struct ReadinessContextPanel: View {
             return "Sleep debt (year)"
         }
     }
-
 }
 
 private struct ReadinessReasonsPanel: View {

@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import ConceptualFitness
 
@@ -98,7 +99,7 @@ final class PatternsTests: XCTestCase {
     func testFailedRefreshKeepsTheLastResults() async {
         var fail = false
         let good = sample
-        let store = PatternsStore(authStore: AuthStore()) { _ in
+        let store = PatternsStore(authStore: .signedOut) { _ in
             if fail { throw HTTPResponseError(statusCode: 503, code: nil) }
             return good
         }
@@ -112,7 +113,7 @@ final class PatternsTests: XCTestCase {
     }
 
     func testFirstLoadFailureShowsTheErrorState() async {
-        let store = PatternsStore(authStore: AuthStore()) { _ in throw URLError(.notConnectedToInternet) }
+        let store = PatternsStore(authStore: .signedOut) { _ in throw URLError(.notConnectedToInternet) }
         await store.load()
         XCTAssertEqual(store.phase, .failed)
         XCTAssertNil(store.response)
@@ -121,7 +122,7 @@ final class PatternsTests: XCTestCase {
     func testSeeingAFindingReportsItOnceAndClearsTheBanner() async throws {
         var posted: [Data] = []
         let good = sample
-        let store = PatternsStore(authStore: AuthStore()) { request in
+        let store = PatternsStore(authStore: .signedOut) { request in
             if request.httpMethod == "POST" {
                 posted.append(request.httpBody ?? Data())
                 return Data(#"{"recorded": 1}"#.utf8)
@@ -142,7 +143,7 @@ final class PatternsTests: XCTestCase {
     func testFailedSeenReportIsRetriedLater() async throws {
         var attempts = 0
         let good = sample
-        let store = PatternsStore(authStore: AuthStore()) { request in
+        let store = PatternsStore(authStore: .signedOut) { request in
             guard request.httpMethod == "POST" else { return good }
             attempts += 1
             if attempts == 1 { throw URLError(.timedOut) }
@@ -201,5 +202,91 @@ final class PatternsTests: XCTestCase {
         XCTAssertEqual(PatternDates.updated("2026-11-07T03:00:00Z", today: today), "Updated yesterday")
         XCTAssertEqual(PatternDates.updated("2026-11-01T03:00:00Z", today: today), "Updated \(PatternDates.display("2026-11-01"))")
         XCTAssertEqual(PatternDates.updated(nil, today: today), "Not updated yet")
+    }
+
+    private func makeCache() -> ResponseCache {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return ResponseCache(directory: directory)
+    }
+
+    private func makeStore(_ cache: ResponseCache, user: String? = "user",
+                           perform: @escaping @MainActor (URLRequest) async throws -> Data) -> PatternsStore {
+        PatternsStore(authStore: .signedOut, cache: cache, currentUserID: { user }, perform: perform)
+    }
+
+    func testTheLastResponseIsShownAtOnceWithNothingMarkedNew() async throws {
+        let cache = makeCache()
+        let good = sample
+        await makeStore(cache) { _ in good }.load()
+
+        var requests = 0
+        let store = makeStore(cache) { _ in
+            requests += 1
+            return good
+        }
+        store.showLastResponse()
+        XCTAssertTrue(store.isShowingLastResponse)
+        XCTAssertEqual(store.phase, .loaded)
+        XCTAssertEqual(store.response?.stories.count, 4)
+        XCTAssertEqual(store.newFindings, 0)
+        await store.markSeen(try XCTUnwrap(store.response?.stories.first))
+        XCTAssertEqual(requests, 0)
+
+        await store.load()
+        XCTAssertFalse(store.isShowingLastResponse)
+        XCTAssertEqual(store.newFindings, 1)
+        await store.markSeen(try XCTUnwrap(store.response?.stories.first))
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(store.newFindings, 0)
+    }
+
+    func testTheLastResponseIsOnlyShownToItsOwnAccount() async {
+        let cache = makeCache()
+        let good = sample
+        await makeStore(cache) { _ in good }.load()
+        for user in ["someone-else", nil] {
+            let store = makeStore(cache, user: user) { _ in throw URLError(.notConnectedToInternet) }
+            await store.load()
+            XCTAssertNil(store.response)
+            XCTAssertEqual(store.phase, .failed)
+        }
+    }
+
+    func testTheLastResponseStaysWhenTheRefreshFails() async {
+        let cache = makeCache()
+        let good = sample
+        await makeStore(cache) { _ in good }.load()
+        let store = makeStore(cache) { _ in throw URLError(.notConnectedToInternet) }
+        await store.load()
+        XCTAssertEqual(store.response?.stories.count, 4)
+        XCTAssertEqual(store.phase, .loaded)
+        XCTAssertTrue(store.refreshFailed)
+        XCTAssertTrue(store.isShowingLastResponse)
+        XCTAssertEqual(store.newFindings, 0)
+    }
+
+    func testAnUnchangedRefreshPublishesNothing() async {
+        let good = sample
+        let store = PatternsStore(authStore: .signedOut) { _ in good }
+        await store.load()
+        var changes = 0
+        let subscription = store.objectWillChange.sink { changes += 1 }
+        await store.load()
+        XCTAssertEqual(changes, 0)
+        subscription.cancel()
+    }
+
+    func testBoardsFollowTheLatestResponse() async {
+        var data = sample
+        let store = PatternsStore(authStore: .signedOut) { _ in data }
+        XCTAssertTrue(store.board(for: .recovery).cards.isEmpty)
+        await store.load()
+        XCTAssertEqual(store.board(for: .recovery).cards.map(\.id), ["alcohol:all"])
+        XCTAssertEqual(store.preferredGroup, .recovery)
+        data = payload([])
+        await store.load()
+        XCTAssertTrue(store.board(for: .recovery).cards.isEmpty)
+        XCTAssertEqual(store.preferredGroup, .sleep)
     }
 }

@@ -1,4 +1,3 @@
-import AuthenticationServices
 import CryptoKit
 import Foundation
 import LocalAuthentication
@@ -171,10 +170,13 @@ final class AuthStore: ObservableObject {
     private let keychain: KeychainStore
     private let signingKeys: DeviceSigningKeyStore
     private let callbackScheme = "healthapp"
-    private var webSession: ASWebAuthenticationSession?
-    private let appleAuthorization = AppleAuthorizationRequester()
     private var accessToken: String?
     private var refreshTask: Task<TokenResponse, Error>?
+    private var bootstrapTask: Task<Void, Never>?
+    private var credentialRevision = 0
+    private var launchRevocationCheck: Task<Bool, Never>?
+    private var sessionRequests = 0
+    private var latestSessionRequest = 0
     private static let deletionDeadlineKey = "accountDeletion.scheduledFor"
     private static let deletionProviderKey = "accountDeletion.signInProvider"
 
@@ -202,9 +204,26 @@ final class AuthStore: ObservableObject {
             AppleHealthSync.shared.disable()
         }
         #endif
+        if UserDefaults.standard.object(forKey: Self.deletionDeadlineKey) == nil,
+           keychain.refreshToken != nil,
+           let cached = onboardedCachedSession {
+            state = .authenticated(cached)
+        }
+    }
+
+    private var onboardedCachedSession: AuthSession? {
+        guard let cached = keychain.cachedSession(baseURL: baseURL),
+              cached.profile.onboardingCompletedAt != nil else { return nil }
+        return cached
     }
 
     func bootstrap() async {
+        let task = bootstrapTask ?? Task { await verifySession() }
+        bootstrapTask = task
+        await task.value
+    }
+
+    private func verifySession() async {
         if let deadline = UserDefaults.standard.object(forKey: Self.deletionDeadlineKey) as? Date {
             state = .deletionScheduled(deadline, nil)
             return
@@ -213,23 +232,22 @@ final class AuthStore: ObservableObject {
             state = .signedOut
             return
         }
-        if await appleCredentialWasRevoked() {
+        let revision = credentialRevision
+        if await appleCredentialWasRevokedBeforeLaunch() {
+            guard revision == credentialRevision else { return }
             await signOut()
             return
         }
         do {
-            _ = try await refreshAccessToken()
             try await loadMe()
         } catch {
+            guard revision == credentialRevision else { return }
             let status = (error as? HTTPResponseError)?.statusCode
             if status == 401 || status == 403 {
-                keychain.clearTokens()
-                accessToken = nil
+                clearCredentials()
                 state = .signedOut
-            } else if (error is URLError || (status ?? 0) >= 500),
-                      let cached = keychain.cachedSession(baseURL: baseURL),
-                      cached.profile.onboardingCompletedAt != nil {
-                state = .authenticated(cached)
+            } else if error is URLError || (status ?? 0) >= 500, let cached = onboardedCachedSession {
+                publishAuthenticated(cached)
             } else {
                 state = .failed("Your session couldn’t be checked. Reconnect and reopen the app to retry. Your saved journal is preserved.")
             }
@@ -307,7 +325,8 @@ final class AuthStore: ObservableObject {
         let start: AppleNonceResponse = purpose == "enroll_device"
             ? try await authenticatedRequest(path: path)
             : try await request(path: path)
-        let credential = try await appleAuthorization.credential(
+        guard let services = await SignInServices.load().value else { throw AuthError.badCallback }
+        let credential = try await services.appleCredential(
             hashedNonce: Self.sha256Hex(start.nonce),
             requestsProfile: purpose == "sign_in"
         )
@@ -322,8 +341,8 @@ final class AuthStore: ObservableObject {
             "authorization_code": authorizationCode,
             "device_id": deviceID,
         ]
-        if let givenName = credential.fullName?.givenName { body["first_name"] = givenName }
-        if let familyName = credential.fullName?.familyName { body["last_name"] = familyName }
+        if let givenName = credential.givenName { body["first_name"] = givenName }
+        if let familyName = credential.familyName { body["last_name"] = familyName }
         let completion: AppleCompletionResponse = try await post(path: "/auth/apple/complete", body: body)
         keychain.appleUserID = credential.user
         return completion
@@ -331,8 +350,13 @@ final class AuthStore: ObservableObject {
 
     private func appleCredentialWasRevoked() async -> Bool {
         guard let appleUserID = keychain.appleUserID else { return false }
-        let credentialState = try? await ASAuthorizationAppleIDProvider().credentialState(forUserID: appleUserID)
-        return credentialState == .revoked || credentialState == .notFound
+        return await SignInServices.load().value?.isAppleCredentialRevoked(user: appleUserID) ?? false
+    }
+
+    private func appleCredentialWasRevokedBeforeLaunch() async -> Bool {
+        let check = launchRevocationCheck ?? Task { await appleCredentialWasRevoked() }
+        launchRevocationCheck = check
+        return await check.value
     }
 
     func handleAppleCredentialRevoked() async {
@@ -355,6 +379,7 @@ final class AuthStore: ObservableObject {
     }
 
     func signOut() async {
+        if let refreshTask { _ = try? await refreshTask.value }
         let body = [
             "refresh_token": keychain.refreshToken ?? "",
             "device_id": keychain.deviceID,
@@ -368,10 +393,19 @@ final class AuthStore: ObservableObject {
         if let request {
             _ = try? await session.data(for: request)
         }
-        keychain.clearTokens()
-        accessToken = nil
+        clearCredentials()
         AppleHealthSync.shared.disable()
         state = .signedOut
+    }
+
+    private func clearCredentials() {
+        credentialRevision += 1
+        launchRevocationCheck = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        accessToken = nil
+        keychain.clearTokens()
+        ResponseCache.shared.removeAll()
     }
 
     func authenticatedData(for url: URL) async throws -> Data {
@@ -435,12 +469,13 @@ final class AuthStore: ObservableObject {
     }
 
     func updateName(firstName: String, lastName: String?) async throws {
+        let request = nextSessionRequest()
         let response: AuthMeResponse = try await authenticatedJSON(
             path: "/auth/me",
             method: "PATCH",
             body: NameUpdateRequest(firstName: firstName, lastName: lastName)
         )
-        setAuthenticated(response.session)
+        setAuthenticated(response.session, from: request)
     }
 
     func sensitiveActionGrant(for purpose: SensitiveActionPurpose) async throws -> String {
@@ -464,11 +499,8 @@ final class AuthStore: ObservableObject {
             UserDefaults.standard.set(provider.rawValue, forKey: Self.deletionProviderKey)
         }
         clearLocalData(userID: userID)
-        keychain.clearTokens()
+        clearCredentials()
         signingKeys.deleteKey()
-        accessToken = nil
-        refreshTask?.cancel()
-        refreshTask = nil
         UserDefaults.standard.set(scheduledFor, forKey: Self.deletionDeadlineKey)
         state = .deletionScheduled(scheduledFor, nil)
     }
@@ -652,6 +684,7 @@ final class AuthStore: ObservableObject {
         if let accessToken {
             return accessToken
         }
+        if await appleCredentialWasRevokedBeforeLaunch() { throw CancellationError() }
         return try await refreshAccessToken().accessToken
     }
 
@@ -663,19 +696,21 @@ final class AuthStore: ObservableObject {
             throw AuthError.missingRefreshToken
         }
         let deviceID = keychain.deviceID
+        let revision = credentialRevision
         let task = Task<TokenResponse, Error> {
-            try await Self.postToken(
+            defer { if revision == credentialRevision { refreshTask = nil } }
+            let response: TokenResponse = try await Self.postToken(
                 baseURL: baseURL,
                 session: session,
                 path: "/auth/refresh",
                 body: ["refresh_token": refreshToken, "device_id": deviceID]
             )
+            guard revision == credentialRevision else { throw CancellationError() }
+            apply(response)
+            return response
         }
         refreshTask = task
-        defer { refreshTask = nil }
-        let response = try await task.value
-        apply(response)
-        return response
+        return try await task.value
     }
 
     private func apply(_ response: TokenResponse) {
@@ -685,13 +720,30 @@ final class AuthStore: ObservableObject {
 
     @discardableResult
     private func loadMe() async throws -> AuthSession {
+        let revision = credentialRevision
+        let request = nextSessionRequest()
         let me: AuthMeResponse = try await authenticatedRequest(path: "/auth/me")
-        setAuthenticated(me.session)
+        guard revision == credentialRevision else { throw CancellationError() }
+        setAuthenticated(me.session, from: request)
         return me.session
     }
 
-    private func setAuthenticated(_ session: AuthSession) {
-        keychain.cacheSession(session, baseURL: baseURL)
+    private func nextSessionRequest() -> Int {
+        sessionRequests += 1
+        return sessionRequests
+    }
+
+    private func setAuthenticated(_ session: AuthSession, from request: Int) {
+        guard request > latestSessionRequest else { return }
+        latestSessionRequest = request
+        if keychain.cachedSession(baseURL: baseURL) != session {
+            keychain.cacheSession(session, baseURL: baseURL)
+        }
+        publishAuthenticated(session)
+    }
+
+    private func publishAuthenticated(_ session: AuthSession) {
+        guard state != .authenticated(session) else { return }
         state = .authenticated(session)
     }
 
@@ -736,22 +788,8 @@ final class AuthStore: ObservableObject {
     }
 
     private func authenticate(with url: URL) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(
-                url: url,
-                callbackURLScheme: callbackScheme
-            ) { callbackURL, error in
-                if let callbackURL {
-                    continuation.resume(returning: callbackURL)
-                } else {
-                    continuation.resume(throwing: error ?? AuthError.badCallback)
-                }
-            }
-            session.presentationContextProvider = WebAuthPresentationContextProvider.shared
-            session.prefersEphemeralWebBrowserSession = false
-            webSession = session
-            session.start()
-        }
+        guard let services = await SignInServices.load().value else { throw AuthError.badCallback }
+        return try await services.webCallback(from: url, scheme: callbackScheme)
     }
 
     private func authCode(from callbackURL: URL) throws -> String {
@@ -796,7 +834,7 @@ final class AuthStore: ObservableObject {
             return "This account is scheduled for deletion. Restore it to sign in again."
         default:
             if let message = (error as? SensitiveActionError)?.errorDescription { return message }
-            if error is ASAuthorizationError {
+            if SignInServicesFailure(error) == .appleUnavailable {
                 return "Sign in with Apple isn’t available. Check you’re signed in to an Apple Account in Settings."
             }
             return provider == .apple
@@ -866,12 +904,8 @@ final class AuthStore: ObservableObject {
 
     private static func isCancellation(_ error: Error) -> Bool {
         if case SensitiveActionError.cancelled = error { return true }
-        if let error = error as? ASAuthorizationError, error.code == .canceled { return true }
+        if SignInServicesFailure(error) == .cancelled { return true }
         let error = error as NSError
-        if error.domain == ASWebAuthenticationSessionError.errorDomain,
-           error.code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
-            return true
-        }
         return error.domain == LAError.errorDomain && [
             LAError.userCancel.rawValue,
             LAError.appCancel.rawValue,
@@ -966,12 +1000,13 @@ struct AuthGateView: View {
     }
 
     private var appleCredentialRevocations: NotificationCenter.Publisher {
-        NotificationCenter.default.publisher(for: ASAuthorizationAppleIDProvider.credentialRevokedNotification)
+        NotificationCenter.default.publisher(for: .appleCredentialRevoked)
     }
 
     private var authContent: some View {
         authStates
             .modifier(AppleHealthAccessModifier())
+            .task { await authStore.bootstrap() }
             .onReceive(appleCredentialRevocations) { _ in
                 Task { await authStore.handleAppleCredentialRevoked() }
             }
@@ -982,7 +1017,6 @@ struct AuthGateView: View {
         switch authStore.state {
         case .checking:
             ProgressView()
-                .task { await authStore.bootstrap() }
         case .signedOut:
             signInView(errorMessage: nil)
         case .failed(let message):
@@ -1152,33 +1186,61 @@ private enum SignInButtonMetrics {
     static let fontSize: CGFloat = 19
 }
 
-private struct AppleSignInButton: UIViewRepresentable {
+private struct AppleSignInButton: View {
+    let action: () -> Void
+    @State private var services: SignInServicesProviding?
+
+    var body: some View {
+        ZStack {
+            if let services {
+                AppleSignInControl(services: services, action: action)
+            } else {
+                placeholder
+            }
+        }
+        .task { services = await SignInServices.load().value }
+    }
+
+    private var placeholder: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "apple.logo")
+                    .font(.system(size: 15))
+                    .offset(y: -1)
+                    .accessibilityHidden(true)
+                Text("Continue with Apple")
+                    .font(.system(size: SignInButtonMetrics.fontSize, weight: .medium))
+            }
+            .frame(maxWidth: .infinity, minHeight: SignInButtonMetrics.height)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.black)
+        .background(.white, in: Capsule())
+    }
+}
+
+private struct AppleSignInControl: UIViewRepresentable {
+    let services: SignInServicesProviding
     let action: () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(action: action)
     }
 
-    func makeUIView(context: Context) -> ASAuthorizationAppleIDButton {
-        let button = ASAuthorizationAppleIDButton(authorizationButtonType: .continue, authorizationButtonStyle: .white)
-        button.cornerRadius = SignInButtonMetrics.height / 2
-        button.addTarget(context.coordinator, action: #selector(Coordinator.tapped), for: .touchUpInside)
-        return button
+    func makeUIView(context: Context) -> UIView {
+        let coordinator = context.coordinator
+        return services.appleButton(cornerRadius: SignInButtonMetrics.height / 2) { coordinator.action() }
     }
 
-    func updateUIView(_ uiView: ASAuthorizationAppleIDButton, context: Context) {
+    func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.action = action
     }
 
-    final class Coordinator: NSObject {
+    final class Coordinator {
         var action: () -> Void
 
         init(action: @escaping () -> Void) {
             self.action = action
-        }
-
-        @objc func tapped() {
-            action()
         }
     }
 }
@@ -1208,72 +1270,6 @@ private extension AuthSession {
     }
 }
 #endif
-
-final class WebAuthPresentationContextProvider: NSObject, ASWebAuthenticationPresentationContextProviding {
-    static let shared = WebAuthPresentationContextProvider()
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first { $0.isKeyWindow } ?? ASPresentationAnchor()
-    }
-}
-
-@MainActor
-final class AppleAuthorizationRequester: NSObject, ASAuthorizationControllerDelegate,
-    ASAuthorizationControllerPresentationContextProviding {
-    private var continuation: CheckedContinuation<ASAuthorizationAppleIDCredential, Error>?
-    private var controller: ASAuthorizationController?
-
-    func credential(hashedNonce: String, requestsProfile: Bool) async throws -> ASAuthorizationAppleIDCredential {
-        let request = ASAuthorizationAppleIDProvider().createRequest()
-        request.requestedScopes = requestsProfile ? [.fullName, .email] : []
-        request.nonce = hashedNonce
-        let controller = ASAuthorizationController(authorizationRequests: [request])
-        controller.delegate = self
-        controller.presentationContextProvider = self
-        self.controller = controller
-        finish(.failure(CancellationError()))
-        return try await withCheckedThrowingContinuation { continuation in
-            self.continuation = continuation
-            controller.performRequests()
-        }
-    }
-
-    nonisolated func authorizationController(
-        controller: ASAuthorizationController,
-        didCompleteWithAuthorization authorization: ASAuthorization
-    ) {
-        let credential = authorization.credential as? ASAuthorizationAppleIDCredential
-        MainActor.assumeIsolated {
-            if let credential {
-                finish(.success(credential))
-            } else {
-                finish(.failure(AuthError.badCallback))
-            }
-        }
-    }
-
-    nonisolated func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
-        MainActor.assumeIsolated { finish(.failure(error)) }
-    }
-
-    nonisolated func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
-        MainActor.assumeIsolated {
-            UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .flatMap(\.windows)
-                .first { $0.isKeyWindow } ?? ASPresentationAnchor()
-        }
-    }
-
-    private func finish(_ result: Result<ASAuthorizationAppleIDCredential, Error>) {
-        continuation?.resume(with: result)
-        continuation = nil
-        controller = nil
-    }
-}
 
 final class DeviceSigningKeyStore {
     private let tag = Data("com.conceptualfitness.device-signing-key.v1".utf8)
@@ -1406,8 +1402,8 @@ final class DeviceSigningKeyStore {
     }
 }
 
-final class KeychainStore {
-    private let service = "com.conceptualfitness.auth"
+class KeychainStore {
+    private let service: String
     private let refreshAccount = "refresh-token"
     private let deviceAccount = "device-id"
     private let cachedSessionAccount = "verified-session"
@@ -1415,6 +1411,10 @@ final class KeychainStore {
     #if DEBUG
     private let debugSeedAccount = "debug-seed-refresh-token"
     #endif
+
+    init(service: String = "com.conceptualfitness.auth") {
+        self.service = service
+    }
 
     var appleUserID: String? {
         get { read(account: appleUserAccount) }
@@ -1484,7 +1484,7 @@ final class KeychainStore {
         delete(account: appleUserAccount)
     }
 
-    private func read(account: String) -> String? {
+    func read(account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -1501,7 +1501,7 @@ final class KeychainStore {
         return String(data: data, encoding: .utf8)
     }
 
-    private func save(_ value: String, account: String) {
+    func save(_ value: String, account: String) {
         let data = Data(value.utf8)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -1519,7 +1519,7 @@ final class KeychainStore {
         }
     }
 
-    private func delete(account: String) {
+    func delete(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

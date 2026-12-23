@@ -81,7 +81,7 @@ struct OnboardingView: View {
         .environment(\.colorScheme, .dark)
         .animation(.snappy(duration: 0.35), value: step)
         .task {
-            DeviceModels.prepare()
+            DeviceReplicas.load()
             await loadProfileIfNeeded()
         }
         .onChange(of: locationProvider.authorizationStatus) { _, status in

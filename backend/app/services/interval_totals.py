@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import case, func, not_, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import MetricInterval, RawHealthRecord
@@ -23,8 +24,19 @@ def interval_totals_by_date(
     if not metrics:
         return {}
 
+    has_platform = or_(
+        func.coalesce(MetricInterval.source_platform, "") != "",
+        func.coalesce(RawHealthRecord.source_platform, "") != "",
+    )
     rows = session.execute(
-        select(MetricInterval, RawHealthRecord)
+        select(
+            MetricInterval.civil_date,
+            MetricInterval.metric,
+            MetricInterval.value,
+            MetricInterval.source_platform,
+            RawHealthRecord.source_platform.label("record_platform"),
+            case((not_(has_platform), RawHealthRecord.raw_json)).label("raw_json"),
+        )
         .outerjoin(RawHealthRecord, MetricInterval.raw_record_id == RawHealthRecord.id)
         .where(
             MetricInterval.user_id == user_id,
@@ -36,13 +48,13 @@ def interval_totals_by_date(
     all_totals: dict[date, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     fitbit_totals: dict[date, dict[str, float]] = defaultdict(lambda: defaultdict(float))
 
-    for interval, raw_record in rows:
+    for interval in rows:
         if interval.civil_date is None:
             continue
         all_totals[interval.civil_date][interval.metric] += interval.value
         if (
             interval.metric in FITBIT_PREFERRED_ACTIVITY_METRICS
-            and _source_platform(interval, raw_record) == "FITBIT"
+            and _source_platform(interval) == "FITBIT"
         ):
             fitbit_totals[interval.civil_date][interval.metric] += interval.value
 
@@ -54,14 +66,10 @@ def interval_totals_by_date(
     return totals
 
 
-def _source_platform(interval: MetricInterval, raw_record: RawHealthRecord | None) -> str | None:
-    if interval.source_platform:
-        return interval.source_platform
-    if raw_record is None:
-        return None
-    if raw_record.source_platform:
-        return raw_record.source_platform
-    data_source = (raw_record.raw_json or {}).get("dataSource") or {}
+def _source_platform(interval: Any) -> str | None:
+    if interval.source_platform or interval.record_platform:
+        return interval.source_platform or interval.record_platform
+    data_source = (interval.raw_json or {}).get("dataSource") or {}
     if not isinstance(data_source, dict):
         return None
     platform = data_source.get("platform")
