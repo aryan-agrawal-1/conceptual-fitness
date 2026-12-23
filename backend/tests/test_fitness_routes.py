@@ -260,6 +260,75 @@ def test_workout_revision_rejects_stale_updates(session, auth_headers) -> None:
     assert stale.status_code == 409
 
 
+def _editor_client(session, auth_headers):
+    user = _user(session)
+    item = _catalog_item(session)
+    session.commit()
+    return TestClient(app), auth_headers(user), {**_workout_payload(item), "editor_id": "phone-editor"}
+
+
+def test_saves_whose_replies_were_lost_can_be_sent_again(session, auth_headers) -> None:
+    client, headers, payload = _editor_client(session, auth_headers)
+    created = client.post("/fitness/workouts", headers=headers, json=payload).json()
+    path = f"/fitness/workouts/{created['id']}"
+    update = {**payload, "revision": created["revision"]}
+
+    replies = [
+        client.put(path, headers=headers, json={**update, "notes": notes})
+        for notes in ("First", "Second", "Third")
+    ]
+
+    assert [reply.status_code for reply in replies] == [200, 200, 200]
+    assert replies[-1].json()["notes"] == "Third"
+
+
+def test_a_change_from_another_device_is_never_overwritten(session, auth_headers) -> None:
+    client, headers, payload = _editor_client(session, auth_headers)
+    created = client.post("/fitness/workouts", headers=headers, json=payload).json()
+    path = f"/fitness/workouts/{created['id']}"
+    update = {**payload, "revision": created["revision"]}
+
+    lost = client.put(path, headers=headers, json=update).json()
+    tablet = {**update, "revision": lost["revision"], "editor_id": "tablet-editor", "notes": "Tablet"}
+    other = client.put(path, headers=headers, json=tablet)
+    stale = client.put(path, headers=headers, json={**update, "notes": "Phone"})
+
+    assert other.status_code == 200
+    assert stale.status_code == 409
+    assert client.get(path, headers=headers).json()["notes"] == "Tablet"
+
+
+def test_combining_workouts_is_not_mistaken_for_a_lost_reply(session, auth_headers) -> None:
+    client, headers, payload = _editor_client(session, auth_headers)
+    target = client.post("/fitness/workouts", headers=headers, json=payload).json()
+    other = client.post(
+        "/fitness/workouts",
+        headers=headers,
+        json={**payload, "client_id": "client-workout-0002"},
+    ).json()
+    client.post(f"/fitness/workouts/{target['id']}/merge/{other['id']}", headers=headers)
+
+    stale = client.put(
+        f"/fitness/workouts/{target['id']}",
+        headers=headers,
+        json={**payload, "revision": target["revision"]},
+    )
+
+    assert stale.status_code == 409
+
+
+def test_creating_again_after_a_lost_reply_keeps_the_latest_sets(session, auth_headers) -> None:
+    client, headers, payload = _editor_client(session, auth_headers)
+    created = client.post("/fitness/workouts", headers=headers, json={**payload, "exercises": []}).json()
+
+    retried = client.post("/fitness/workouts", headers=headers, json=payload)
+    retried_again = client.post("/fitness/workouts", headers=headers, json={**payload, "notes": "Latest"})
+
+    assert retried.json()["id"] == created["id"]
+    assert len(retried.json()["exercises"]) == len(payload["exercises"])
+    assert retried_again.json()["notes"] == "Latest"
+
+
 def test_unilateral_workout_volume_counts_both_sides(session, auth_headers) -> None:
     user = _user(session)
     item = _catalog_item(session)

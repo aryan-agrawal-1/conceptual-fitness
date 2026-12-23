@@ -131,7 +131,11 @@ struct FitnessAPIClient {
         }
         var request = URLRequest(url: url)
         request.httpMethod = "DELETE"
-        _ = try await authStore.authenticatedData(for: request)
+        do {
+            _ = try await authStore.authenticatedData(for: request)
+        } catch let error as HTTPResponseError where error.statusCode == 404 {
+            return
+        }
     }
 
     func updateRoutine(_ routine: FitnessRoutine, from draft: LocalWorkoutDraft) async throws -> FitnessRoutine {
@@ -359,6 +363,7 @@ private struct FitnessRoutineExerciseBody: Encodable {
 
 private struct FitnessWorkoutCreateBody: Encodable {
     let clientID: String
+    let editorID: String?
     let workoutType = "strength"
     let title: String?
     let startTime: String
@@ -371,6 +376,7 @@ private struct FitnessWorkoutCreateBody: Encodable {
 
     init(draft: LocalWorkoutDraft, completed: Bool) {
         clientID = draft.clientID
+        editorID = draft.editorID
         title = draft.title?.nilIfBlank
         startTime = FitnessDate.string(draft.startTime)
         endTime = completed ? FitnessDate.string(draft.endTime ?? Date()) : nil
@@ -384,6 +390,7 @@ private struct FitnessWorkoutCreateBody: Encodable {
     enum CodingKeys: String, CodingKey {
         case title, timezone, status, notes, exercises
         case clientID = "client_id"
+        case editorID = "editor_id"
         case workoutType = "workout_type"
         case startTime = "start_time"
         case endTime = "end_time"
@@ -393,6 +400,7 @@ private struct FitnessWorkoutCreateBody: Encodable {
 
 private struct FitnessWorkoutUpdateBody: Encodable {
     let revision: Int
+    let editorID: String?
     let workoutType = "strength"
     let title: String?
     let startTime: String
@@ -405,6 +413,7 @@ private struct FitnessWorkoutUpdateBody: Encodable {
 
     init(draft: LocalWorkoutDraft, completed: Bool) {
         revision = draft.revision
+        editorID = draft.editorID
         title = draft.title?.nilIfBlank
         startTime = FitnessDate.string(draft.startTime)
         endTime = completed ? FitnessDate.string(draft.endTime ?? Date()) : nil
@@ -417,6 +426,7 @@ private struct FitnessWorkoutUpdateBody: Encodable {
 
     enum CodingKeys: String, CodingKey {
         case revision, title, timezone, status, notes, exercises
+        case editorID = "editor_id"
         case workoutType = "workout_type"
         case startTime = "start_time"
         case endTime = "end_time"
