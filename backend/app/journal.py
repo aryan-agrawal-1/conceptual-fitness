@@ -19,6 +19,14 @@ from pydantic import (
 )
 
 
+def require_known_timezone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError("Unknown timezone") from exc
+    return value
+
+
 class JournalModel(BaseModel):
     model_config = ConfigDict(
         extra="forbid", frozen=True, hide_input_in_errors=True, revalidate_instances="always",
@@ -112,11 +120,7 @@ class JournalRecord(JournalModel):
     @field_validator("timezone")
     @classmethod
     def known_timezone(cls, value: str) -> str:
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError) as exc:
-            raise ValueError("Unknown timezone") from exc
-        return value
+        return require_known_timezone(value)
 
 
 class ManualJournalResponse(JournalRecord):

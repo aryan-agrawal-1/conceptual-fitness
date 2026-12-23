@@ -82,6 +82,9 @@ class PairResult:
     def key(self) -> tuple[str, str]:
         return self.pair.id, self.stratum
 
+    def add_label(self, label: str) -> None:
+        self.labels = sorted({*self.labels, label})
+
 
 @dataclass(frozen=True)
 class Context:
@@ -130,7 +133,7 @@ def build_design(context: Context, pair: Pair, stratum: str, lag: int, *,
             continue
         recent = [primary(exposure, day - timedelta(days=offset)) for offset in (1, 2)]
         known = [item for item in recent if item is not None]
-        row = {name: value for name, value in zip(exposure.terms, values)}
+        row = dict(zip(exposure.terms, values))
         row["recent"] = float(np.mean(known)) if known else 0.0
         row["recent_unknown"] = 0.0 if known else 1.0
         if lag == 2:
@@ -172,12 +175,9 @@ def varying(columns: list[str], matrix: list[list[float]],
     return columns, matrix, tuple(columns.index(name) for name in kept_terms)
 
 
-def ordinal_days(days: list[date]) -> list[int]:
-    return [day.toordinal() for day in days]
-
-
 def fit_design(design: Design):
-    return gls_ar1(design.outcome, design.matrix, ordinal_days(design.days), design.tested)
+    ordinals = [day.toordinal() for day in design.days]
+    return gls_ar1(design.outcome, design.matrix, ordinals, design.tested)
 
 
 def previous_value_check(design: Design):
@@ -197,9 +197,9 @@ def previous_value_check(design: Design):
     return ols(outcomes, rows, tested)
 
 
-def outcome_valid_days(design: Design, window_end: date) -> tuple[int, int]:
-    recent = [day for day in design.days if day > window_end - timedelta(days=RECENT_DAYS)]
-    return len(design.days), len(recent)
+def day_counts(days: list[date], window_end: date) -> tuple[int, int]:
+    recent = [day for day in days if day > window_end - timedelta(days=RECENT_DAYS)]
+    return len(days), len(recent)
 
 
 def overlaps(context: Context) -> dict[str, list[tuple[str, float]]]:
@@ -244,7 +244,7 @@ def analyse_pair(context: Context, pair: Pair, stratum: str, window_end: date,
     explained = [name for name, value in overlap if abs(value) >= OVERLAP_LABEL]
     if explained:
         result.labels.append("could_be_explained_by:" + ",".join(sorted(explained)))
-    total, recent = outcome_valid_days(design, window_end)
+    total, recent = day_counts(design.days, window_end)
     if total < MIN_OUTCOME_DAYS or recent < MIN_RECENT_OUTCOME_DAYS:
         result.stage, result.suppression_reason = "counts", "outcome_days_below_minimum"
         return result
@@ -258,8 +258,8 @@ def analyse_pair(context: Context, pair: Pair, stratum: str, window_end: date,
         return result
     outcome_sd = float(np.std(design.outcome)) or 1.0
     outcome_mean = float(np.mean(design.outcome))
-    for index, name in zip(design.tested, (design.columns[item] for item in design.tested)):
-        position = design.tested.index(index)
+    for position, index in enumerate(design.tested):
+        name = design.columns[index]
         column = np.array([line[index] for line in design.matrix])
         scale = float(column.std()) if exposure.coding in ("continuous", "dose") or name == "hours_before_bed" else 1.0
         prior = PRIOR_SD_SHARE * outcome_sd / (scale or 1.0)
@@ -295,8 +295,12 @@ def analyse_pair(context: Context, pair: Pair, stratum: str, window_end: date,
 def stable_against(fit, other):
     if other.get("status") != "fitted" or len(other["estimates"]) != len(fit.estimates):
         return None
+    return agrees_with(fit, other["estimates"])
+
+
+def agrees_with(fit, estimates):
     return all(np.sign(main) == np.sign(value) and abs(main - value) <= 1.96 * error
-               for main, value, error in zip(fit.estimates, other["estimates"], fit.standard_errors))
+               for main, value, error in zip(fit.estimates, estimates, fit.standard_errors))
 
 
 def favourable_review(design, fit, before, without_sick):
@@ -332,11 +336,8 @@ def check_agreement(design: Design, fit) -> dict:
         check = previous_value_check(design)
     except FitUnavailable as error:
         return dict(status=str(error))
-    agrees = all(
-        np.sign(main) == np.sign(other) and abs(main - other) <= 1.96 * error
-        for main, other, error in zip(fit.estimates, check.estimates, fit.standard_errors)
-    )
-    return dict(status="fitted", estimates=list(check.estimates), p_value=check.p_value, agrees=bool(agrees))
+    return dict(status="fitted", estimates=list(check.estimates), p_value=check.p_value,
+                agrees=agrees_with(fit, check.estimates))
 
 
 def assign_stage(result: PairResult, tracking_day: int, earlier: dict | None) -> str:
@@ -354,7 +355,7 @@ def assign_stage(result: PairResult, tracking_day: int, earlier: dict | None) ->
     else:
         stage = "no_link"
     if result.checks.get("previous_value", {}).get("agrees") is False and stage in ("possible", "consistent"):
-        result.labels = sorted(set(result.labels) | {"models_disagree"})
+        result.add_label("models_disagree")
         stage = STAGE_ORDER[STAGE_ORDER.index(stage) - 1]
     return stage
 
@@ -387,7 +388,7 @@ def capped_after_seen(result: PairResult, stage: str, seen_stage: str | None) ->
     if seen_stage not in STAGE_ORDER or stage not in STAGE_ORDER:
         return stage
     if STAGE_ORDER.index(stage) > STAGE_ORDER.index(seen_stage):
-        result.labels = sorted(set(result.labels) | {"capped_after_seen"})
+        result.add_label("capped_after_seen")
         return seen_stage
     return stage
 
@@ -418,7 +419,7 @@ def analyse(data: UserData, *, tracking_day: int, checkpoint: bool,
             carried = previous.get(result.key, {}).get("stage", "awaiting_checkpoint")
             result.stage = carried if carried in STAGE_ORDER else "awaiting_checkpoint"
             if fresh == "no_link" and carried in STAGE_ORDER[1:]:
-                result.labels = sorted(set(result.labels) | {"weaker_since_checkpoint"})
+                result.add_label("weaker_since_checkpoint")
     return results
 
 

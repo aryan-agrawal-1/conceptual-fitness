@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
-from uuid import uuid4
+from datetime import UTC, datetime, time, timedelta
 
 import numpy as np
 import pytest
@@ -9,22 +8,15 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from app.api.routes import insights
-from app.main import app
-from app.models import (
-    BehaviourExperiment, DailySummary, JournalEntry, JournalPreference, JournalState, SleepSession, User,
-    UserProfile,
-)
+from app.models import BehaviourExperiment, JournalEntry, JournalState, User
 from app.services.account_export import category_specs
 from app.services.behaviour_analysis import run_analysis
 from app.services.behaviour_experiments import (
     TESTABLE_BEHAVIOURS, TESTABLE_BY_ID, ExperimentBehaviour, active_experiment, describe, first_slip,
     followed_by_day, followed_change, options_for, schedule, usual_for,
 )
-from app.services.behaviour_series import load_user_data
-from app.services.behaviour_series import Answer
-
-
-TODAY = date(2026, 11, 1)
+from app.services.behaviour_series import Answer, load_user_data
+from tests.behaviour_helpers import TODAY, drinks, entry, night, preference
 
 
 @pytest.fixture(autouse=True)
@@ -32,42 +24,19 @@ def fixed_today(monkeypatch):
     monkeypatch.setattr(insights, "local_today", lambda session, user_id: TODAY)
 
 
-def owner(session) -> User:
-    user = User(email="experiments@example.com")
-    session.add(user)
-    session.flush()
-    session.add(UserProfile(user_id=user.id, timezone="UTC"))
+@pytest.fixture
+def user(session, make_user) -> User:
+    user = make_user("experiments@example.com", profile={"timezone": "UTC"})
     session.add(JournalState(user_id=user.id, revision=1, analysis_revision=1))
-    session.add(JournalPreference(user_id=user.id, key="opt_in:substances", value=True,
-                                  edited_at=datetime.now(UTC), mutation_id=str(uuid4()), revision=1))
-    session.add(JournalPreference(user_id=user.id, key="opt_in:medication_supplements", value=True,
-                                  edited_at=datetime.now(UTC), mutation_id=str(uuid4()), revision=1))
+    session.add(preference(user, "opt_in:substances"))
+    session.add(preference(user, "opt_in:medication_supplements"))
     session.commit()
     return user
 
 
-def entry(user, day, behaviour, value, details=None) -> JournalEntry:
-    recorded = datetime.combine(day, time(21), tzinfo=UTC)
-    return JournalEntry(
-        user_id=user.id, journal_date=day, behaviour_id=behaviour, edited_at=recorded,
-        mutation_id=str(uuid4()),
-        response={"recorded_at": recorded.isoformat(), "journal_date": day.isoformat()},
-        normalized={"canonical_answer": {"type": "boolean", "value": value},
-                    "canonical_details": details or {}},
-        revision=1,
-    )
-
-
-def night(session, user, day, rhr) -> None:
-    wake = day + timedelta(days=1)
-    session.add(SleepSession(
-        user_id=user.id, start_time=datetime.combine(day, time(23), tzinfo=UTC),
-        end_time=datetime.combine(wake, time(7), tzinfo=UTC), civil_date=wake,
-        minutes_asleep=420, minutes_in_sleep_period=480, is_main_sleep=True,
-    ))
-    session.add(DailySummary(user_id=user.id, summary_date=wake, resting_heart_rate=rhr,
-                             heart_rate_variability=60, heart_rate_variability_type="rmssd",
-                             hrv_rmssd=60))
+@pytest.fixture
+def client(user, signed_in) -> TestClient:
+    return signed_in(user)
 
 
 def seed_history(session, user, days=45) -> None:
@@ -77,15 +46,11 @@ def seed_history(session, user, days=45) -> None:
         day = first + timedelta(days=offset)
         drank = bool(rng.random() < 0.5)
         if day < TODAY:
-            units = {"amount": {"type": "quantity", "value": 40.0, "unit": "mL_ethanol"}} if drank else {}
-            session.add(entry(user, day, "alcohol", drank, units))
+            session.add(entry(user, day, "alcohol", drank, drinks(4) if drank else {}))
             session.add(entry(user, day, "usual_medication", bool(rng.random() < 0.6)))
-        night(session, user, day, 55 + rng.normal(0, 1.5) + (3 if drank else 0))
+        resting_heart_rate = 55 + rng.normal(0, 1.5) + (3 if drank else 0)
+        session.add_all(night(user, day, resting_heart_rate=resting_heart_rate))
     session.commit()
-
-
-def drinks(units):
-    return {"amount": {"type": "quantity", "value": units * 10.0, "unit": "mL_ethanol"}}
 
 
 def experiment_for(session, user, start, pair_id="alcohol:rhr:d1", behaviour="alcohol_free",
@@ -131,11 +96,10 @@ def test_caffeine_change_counts_only_when_finished_before_two() -> None:
     assert followed_change(behaviour, None) is None
 
 
-def test_patterns_mark_shown_reduction_findings_as_testable(session, auth_headers) -> None:
-    user = owner(session)
+def test_patterns_mark_shown_reduction_findings_as_testable(session, user, client) -> None:
     seed_history(session, user)
     run_analysis(session, user.id, trigger="edit", today=TODAY)
-    body = TestClient(app).get("/insights/patterns", headers=auth_headers(user)).json()
+    body = client.get("/insights/patterns").json()
     alcohol = next(story for story in body["stories"] if story["input_id"] == "alcohol")
     rhr = next(item for item in alcohol["findings"] if item["pair_id"] == "alcohol:rhr:d1")
     assert alcohol["testable"] is True and rhr["testable"] is True
@@ -145,35 +109,31 @@ def test_patterns_mark_shown_reduction_findings_as_testable(session, auth_header
                if item["state"] not in ("early_signal", "possible", "consistent"))
 
 
-def test_start_and_stop_an_experiment(session, auth_headers) -> None:
-    user = owner(session)
-    headers = auth_headers(user)
-    client = TestClient(app)
-    assert client.get("/insights/experiment", headers=headers).json() == dict(experiment=None)
-    assert client.post("/insights/experiment", headers=headers,
+def test_start_and_stop_an_experiment(session, user, client) -> None:
+    assert client.get("/insights/experiment").json() == dict(experiment=None)
+    assert client.post("/insights/experiment",
                        json=dict(pair_id="alcohol:rhr:d1")).status_code == 409
     seed_history(session, user)
     run_analysis(session, user.id, trigger="edit", today=TODAY)
-    refused = client.post("/insights/experiment", headers=headers, json=dict(pair_id="usual_medication:rhr:d1"))
+    refused = client.post("/insights/experiment", json=dict(pair_id="usual_medication:rhr:d1"))
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "not_testable"
-    started = client.post("/insights/experiment", headers=headers, json=dict(pair_id="alcohol:rhr:d1"))
+    started = client.post("/insights/experiment", json=dict(pair_id="alcohol:rhr:d1"))
     assert started.status_code == 200
     experiment = started.json()["experiment"]
     assert experiment["status"] == "active" and experiment["title"] == "Alcohol-free weeks"
     assert len(experiment["days"]) == 28 and experiment["result"] is None
     assert experiment["days"][0]["plan"] == "Change week: no alcohol"
     assert experiment["days"][7]["plan"] == "Usual week: do what you normally do"
-    again = client.post("/insights/experiment", headers=headers, json=dict(pair_id="alcohol:rhr:d1"))
+    again = client.post("/insights/experiment", json=dict(pair_id="alcohol:rhr:d1"))
     assert again.status_code == 409 and again.json()["detail"]["code"] == "experiment_active"
-    current = client.get("/insights/experiment", headers=headers).json()["experiment"]
+    current = client.get("/insights/experiment").json()["experiment"]
     assert current["id"] == experiment["id"]
-    stopped = client.post("/insights/experiment/stop", headers=headers).json()["experiment"]
+    stopped = client.post("/insights/experiment/stop").json()["experiment"]
     assert stopped["status"] == "stopped" and stopped["result"]["status"] == "too_few_days"
-    assert client.post("/insights/experiment/stop", headers=headers).status_code == 404
+    assert client.post("/insights/experiment/stop").status_code == 404
 
 
-def test_today_plan_follows_the_schedule(session) -> None:
-    user = owner(session)
+def test_today_plan_follows_the_schedule(session, user) -> None:
     experiment = experiment_for(session, user, TODAY - timedelta(days=8))
     body = describe(session, experiment, TODAY)
     assert body["today"]["kind"] == "usual" and body["today"]["washout"] is True
@@ -181,8 +141,7 @@ def test_today_plan_follows_the_schedule(session) -> None:
     assert body["today"]["day_number"] == 9
 
 
-def test_completed_experiment_compares_change_and_usual_days(session) -> None:
-    user = owner(session)
+def test_completed_experiment_compares_change_and_usual_days(session, user) -> None:
     start = TODAY - timedelta(days=40)
     experiment = experiment_for(session, user, start)
     for item in schedule(experiment):
@@ -190,7 +149,7 @@ def test_completed_experiment_compares_change_and_usual_days(session) -> None:
         change = item["kind"] == "change"
         if change and day.day % 5:
             session.add(entry(user, day, "alcohol", False))
-        night(session, user, day, 52.0 if change else 57.0)
+        session.add_all(night(user, day, resting_heart_rate=52.0 if change else 57.0))
     session.commit()
     current = active_experiment(session, user.id, TODAY)
     assert current.status == "completed"
@@ -208,29 +167,26 @@ def test_completed_experiment_compares_change_and_usual_days(session) -> None:
     assert body["today"] is None
 
 
-def test_small_differences_are_reported_as_no_clear_difference(session) -> None:
-    user = owner(session)
+def test_small_differences_are_reported_as_no_clear_difference(session, user) -> None:
     experiment = experiment_for(session, user, TODAY - timedelta(days=40))
     for item in schedule(experiment):
-        night(session, user, item["date"], 55.5 if item["kind"] == "change" else 55.0)
+        session.add_all(night(user, item["date"], resting_heart_rate=55.5 if item["kind"] == "change" else 55.0))
     session.commit()
     result = describe(session, active_experiment(session, user.id, TODAY), TODAY)["result"]
     assert result["benefit"] == "none" and "no clear difference" in result["summary"]
 
 
-def test_too_few_valid_days_gives_no_number(session) -> None:
-    user = owner(session)
+def test_too_few_valid_days_gives_no_number(session, user) -> None:
     experiment = experiment_for(session, user, TODAY - timedelta(days=40))
     for item in schedule(experiment)[:10]:
-        night(session, user, item["date"], 55.0)
+        session.add_all(night(user, item["date"], resting_heart_rate=55.0))
     session.commit()
     result = describe(session, active_experiment(session, user.id, TODAY), TODAY)["result"]
     assert result["status"] == "too_few_days" and result["difference"] is None
     assert "Not enough days" in result["summary"]
 
 
-def test_experiments_are_exported_and_erased_with_the_account(session) -> None:
-    user = owner(session)
+def test_experiments_are_exported_and_erased_with_the_account(session, user) -> None:
     experiment_for(session, user, TODAY)
     assert BehaviourExperiment in {spec.model for spec in category_specs("derived_insights")}
     session.delete(session.get(User, user.id))
@@ -238,8 +194,7 @@ def test_experiments_are_exported_and_erased_with_the_account(session) -> None:
     assert session.scalar(select(func.count()).select_from(BehaviourExperiment)) == 0
 
 
-def test_alcohol_budgets_add_up_across_each_change_week(session) -> None:
-    user = owner(session)
+def test_alcohol_budgets_add_up_across_each_change_week(session, user) -> None:
     experiment = experiment_for(session, user, TODAY - timedelta(days=20), behaviour="alcohol_week_4")
     start = experiment.start_date
     for offset, units in ((0, 2), (3, 2), (5, None), (14, 3), (16, 2)):
@@ -257,8 +212,7 @@ def test_alcohol_budgets_add_up_across_each_change_week(session) -> None:
     assert first_slip(session, experiment, TODAY) == start + timedelta(days=16)
 
 
-def test_usual_week_comes_from_the_last_four_weeks_of_logs(session) -> None:
-    user = owner(session)
+def test_usual_week_comes_from_the_last_four_weeks_of_logs(session, user) -> None:
     for offset in range(1, 29):
         day = TODAY - timedelta(days=offset)
         drank = offset % 2 == 0
@@ -292,13 +246,10 @@ def test_only_reductions_are_offered_as_changes() -> None:
     assert [item.id for item in options_for("alcohol", light)] == ["alcohol_free"]
 
 
-def test_setup_and_start_with_a_chosen_change(session, auth_headers) -> None:
-    user = owner(session)
-    headers = auth_headers(user)
-    client = TestClient(app)
+def test_setup_and_start_with_a_chosen_change(session, user, client) -> None:
     seed_history(session, user)
     run_analysis(session, user.id, trigger="edit", today=TODAY)
-    setup = client.get("/insights/experiment/setup", headers=headers,
+    setup = client.get("/insights/experiment/setup",
                        params=dict(pair_id="alcohol:rhr:d1")).json()["setup"]
     offered = [option["id"] for option in setup["options"]]
     assert offered[0] == "alcohol_free" and len(offered) == 3
@@ -307,18 +258,18 @@ def test_setup_and_start_with_a_chosen_change(session, auth_headers) -> None:
     assert setup["safety_note"] == "This is an observation from your own logs, not medical advice."
     tomorrow = (TODAY + timedelta(days=1)).isoformat()
     assert setup["start_date"] == tomorrow and setup["weeks"] == 4
-    refused = client.get("/insights/experiment/setup", headers=headers,
+    refused = client.get("/insights/experiment/setup",
                          params=dict(pair_id="usual_medication:rhr:d1"))
     assert refused.status_code == 409
-    wrong = client.post("/insights/experiment", headers=headers,
+    wrong = client.post("/insights/experiment",
                         json=dict(pair_id="alcohol:rhr:d1",
                                   behaviour_id=next(f"alcohol_week_{units}" for units in (4, 7, 10, 14)
                                                     if f"alcohol_week_{units}" not in offered)))
     assert wrong.status_code == 409 and wrong.json()["detail"]["code"] == "change_not_available"
-    other = client.post("/insights/experiment", headers=headers,
+    other = client.post("/insights/experiment",
                         json=dict(pair_id="alcohol:rhr:d1", behaviour_id="caffeine_free"))
     assert other.json()["detail"]["code"] == "change_not_available"
-    started = client.post("/insights/experiment", headers=headers,
+    started = client.post("/insights/experiment",
                           json=dict(pair_id="alcohol:rhr:d1", behaviour_id=offered[1])).json()["experiment"]
     units = int(TESTABLE_BY_ID[offered[1]].weekly_units)
     assert started["behaviour_id"] == offered[1] and started["title"] == f"Up to {units} units a week"
@@ -326,10 +277,9 @@ def test_setup_and_start_with_a_chosen_change(session, auth_headers) -> None:
     assert started["off_track"] is None
 
 
-def test_going_over_the_plan_in_a_change_week_ends_the_experiment_and_it_can_restart(session, auth_headers) -> None:
-    user = owner(session)
-    headers = auth_headers(user)
-    client = TestClient(app)
+def test_going_over_the_plan_in_a_change_week_ends_the_experiment_and_it_can_restart(
+    session, user, client
+) -> None:
     seed_history(session, user)
     session.query(JournalEntry).filter(JournalEntry.journal_date >= TODAY - timedelta(days=10)).delete()
     session.commit()
@@ -340,19 +290,19 @@ def test_going_over_the_plan_in_a_change_week_ends_the_experiment_and_it_can_res
     session.add(entry(user, start + timedelta(days=1), "alcohol", True, {}))
     session.add(entry(user, start + timedelta(days=7), "alcohol", True, drinks(6)))
     session.commit()
-    assert client.get("/insights/experiment", headers=headers).json()["experiment"]["status"] == "active"
-    assert client.post("/insights/experiment/restart", headers=headers).status_code == 404
+    assert client.get("/insights/experiment").json()["experiment"]["status"] == "active"
+    assert client.post("/insights/experiment/restart").status_code == 404
     session.add(entry(user, start + timedelta(days=2), "alcohol", True, drinks(3)))
     session.commit()
-    ended = client.get("/insights/experiment", headers=headers).json()["experiment"]
+    ended = client.get("/insights/experiment").json()["experiment"]
     assert ended["status"] == "off_track" and ended["today"] is None and ended["result"] is None
     slip = start + timedelta(days=2)
     assert ended["off_track"]["date"] == slip.isoformat()
     assert ended["off_track"]["summary"] == (
         f"On {slip.strftime('%A')} {slip.day} {slip.strftime('%B')}, in a change week, you logged more than 4 "
         "units of alcohol for the week, so this experiment has ended.")
-    restarted = client.post("/insights/experiment/restart", headers=headers).json()["experiment"]
+    restarted = client.post("/insights/experiment/restart").json()["experiment"]
     assert restarted["status"] == "active" and restarted["behaviour_id"] == "alcohol_week_4"
     assert restarted["start_date"] == (TODAY + timedelta(days=1)).isoformat()
-    again = client.post("/insights/experiment/restart", headers=headers)
+    again = client.post("/insights/experiment/restart")
     assert again.status_code == 404 and again.json()["detail"]["code"] == "nothing_to_restart"

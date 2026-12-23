@@ -28,7 +28,6 @@ TRAINING_INPUTS = frozenset({
 })
 RATING_OUTCOMES = {"mood_next": "mood", "stress_next": "stress", "energy_next": "energy",
                    "mood_morning": "mood", "stress_morning": "stress", "energy_morning": "energy"}
-RATING_INPUTS = frozenset({"mood", "stress", "energy"})
 
 
 @dataclass(frozen=True)
@@ -81,15 +80,6 @@ class Exposure:
     exposed: dict[date, bool]
     recorded_at: dict[date, datetime]
     coding: str
-    markers: dict[date, str] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class Row:
-    day: date
-    terms: tuple[float, ...]
-    exposed: bool
-    outcome: float
 
 
 def turned_off_inputs(preferences: dict[str, bool]) -> frozenset[str]:
@@ -101,6 +91,12 @@ def turned_off_inputs(preferences: dict[str, bool]) -> frozenset[str]:
                 or preferences.get(f"pin:{behaviour.id}") is False):
             off.add(behaviour.id)
     return frozenset(off)
+
+
+def hidden_inputs(session: Session, user_id: str) -> frozenset[str]:
+    return turned_off_inputs({row.key: row.value for row in session.scalars(
+        select(JournalPreference).where(JournalPreference.user_id == user_id)
+    )})
 
 
 def answer_value(normalized: dict | None) -> float | None:
@@ -135,10 +131,7 @@ def load_user_data(session: Session, user_id: str, start: date, end: date) -> Us
     data.first_day = session.scalar(select(JournalEntry.journal_date).where(
         JournalEntry.user_id == user_id, JournalEntry.deleted.is_(False),
     ).order_by(JournalEntry.journal_date).limit(1))
-    preferences = {row.key: row.value for row in session.scalars(select(JournalPreference).where(
-        JournalPreference.user_id == user_id,
-    ))}
-    data.turned_off = turned_off_inputs(preferences)
+    data.turned_off = hidden_inputs(session, user_id)
     for sleep in session.scalars(select(SleepSession).where(
         SleepSession.user_id == user_id, SleepSession.is_main_sleep.is_(True),
         SleepSession.civil_date.between(lookback, lookahead),
@@ -204,16 +197,14 @@ def detail_value(answer: Answer, key: str):
     return detail.get("value") if isinstance(detail, dict) else None
 
 
-def journal_exposure(data: UserData, definition: InputDefinition, bedtime: float | None,
-                     map_definition: BehaviourMap) -> Exposure:
-    days = [day for day in data.days()]
-    answers = {day: data.answers.get((day, definition.id)) for day in days}
+def journal_exposure(data: UserData, definition: InputDefinition, bedtime: float | None) -> Exposure:
+    answers = {day: data.answers.get((day, definition.id)) for day in data.days()}
     answered = {day: answer for day, answer in answers.items()
                 if answer is not None and answer.value is not None}
     recorded = {day: answer.recorded_at for day, answer in answered.items()}
     if definition.coding == "continuous":
         values = {day: (answer.value,) for day, answer in answered.items()}
-        return continuous_exposure(values, recorded, "continuous")
+        return continuous_exposure(values, recorded)
     yes_days = [day for day, answer in answered.items() if answer.value]
     dose_key = {"alcohol_bands": "amount", "dose": dose_detail(definition.id)}.get(definition.coding)
     doses = {day: dose_value(definition.id, answered[day], dose_key) for day in yes_days} if dose_key else {}
@@ -226,7 +217,7 @@ def journal_exposure(data: UserData, definition: InputDefinition, bedtime: float
     timed = [day for day in yes_days if timings.get(day) is not None]
     use_timing = bool(yes_days) and len(timed) >= COMPLETE_DOSE_SHARE * len(yes_days)
     mean_timing = float(np.mean([timings[day] for day in timed])) if use_timing else 0.0
-    values, exposed, markers = {}, {}, {}
+    values, exposed = {}, {}
     for day, answer in answered.items():
         if not answer.value:
             terms = (0.0, 0.0) if use_dose and definition.coding == "alcohol_bands" else (0.0,)
@@ -238,10 +229,7 @@ def journal_exposure(data: UserData, definition: InputDefinition, bedtime: float
         if use_timing and timings.get(day) is None:
             continue
         if use_dose and definition.coding == "alcohol_bands":
-            units = doses[day]
-            terms = (1.0, 0.0) if units < 3 else (0.0, 1.0)
-            if units >= map_definition.alcohol_marker_units:
-                markers[day] = "heavy_night"
+            terms = (1.0, 0.0) if doses[day] < 3 else (0.0, 1.0)
         elif use_dose:
             terms = (doses[day],)
         else:
@@ -257,7 +245,7 @@ def journal_exposure(data: UserData, definition: InputDefinition, bedtime: float
     if use_timing:
         names += ("hours_before_bed",)
     return Exposure(terms=names, values=values, exposed=exposed,
-                    recorded_at={day: recorded[day] for day in values}, coding=coding, markers=markers)
+                    recorded_at={day: recorded[day] for day in values}, coding=coding)
 
 
 def dose_detail(behaviour_id: str) -> str:
@@ -276,14 +264,14 @@ def dose_value(behaviour_id: str, answer: Answer, key: str) -> float | None:
     return float(value)
 
 
-def continuous_exposure(values: dict[date, tuple[float, ...]], recorded: dict[date, datetime],
-                        coding: str) -> Exposure:
+def continuous_exposure(values: dict[date, tuple[float, ...]],
+                        recorded: dict[date, datetime] | None = None) -> Exposure:
     if not values:
-        return Exposure(terms=("value",), values={}, exposed={}, recorded_at={}, coding=coding)
+        return Exposure(terms=("value",), values={}, exposed={}, recorded_at={}, coding="continuous")
     middle = median(value[0] for value in values.values())
     return Exposure(terms=("value",), values=values,
                     exposed={day: value[0] > middle for day, value in values.items()},
-                    recorded_at=recorded, coding=coding)
+                    recorded_at=recorded or {}, coding="continuous")
 
 
 def binary_exposure(values: dict[date, bool]) -> Exposure:
@@ -291,8 +279,11 @@ def binary_exposure(values: dict[date, bool]) -> Exposure:
                     exposed=dict(values), recorded_at={}, coding="binary")
 
 
-def percentile(values: list[float], share: float) -> float | None:
-    return float(np.quantile(values, share)) if values else None
+def upper_band_exposure(sizes: dict[date, float], observed: list[float], share: float) -> Exposure:
+    if not observed:
+        return binary_exposure({})
+    cut = float(np.quantile(observed, share))
+    return binary_exposure({day: size >= cut for day, size in sizes.items()})
 
 
 def wearable_exposure(data: UserData, definition: InputDefinition, bedtime: float | None,
@@ -300,23 +291,19 @@ def wearable_exposure(data: UserData, definition: InputDefinition, bedtime: floa
     days = data.days()
     worn = {day for day in days if day in data.training_load}
     if definition.id == "training_load":
-        return continuous_exposure({day: (data.training_load[day],) for day in worn}, {}, "continuous")
+        return continuous_exposure({day: (data.training_load[day],) for day in worn})
     if definition.id == "hard_training":
-        cut = percentile([data.training_load[day] for day in worn if data.training_load[day] > 0],
-                         map_definition.hard_band_percentile)
-        if cut is None:
-            return binary_exposure({})
-        return binary_exposure({day: data.training_load[day] >= cut for day in worn})
+        loads = {day: data.training_load[day] for day in worn}
+        return upper_band_exposure(loads, [load for load in loads.values() if load > 0],
+                                   map_definition.hard_band_percentile)
     if definition.id == "workout_duration":
         return continuous_exposure({day: (sum(item.minutes for item in data.workouts.get(day, [])),)
-                                    for day in worn}, {}, "continuous")
+                                    for day in worn})
     if definition.id == "longest_session":
-        cut = percentile([item.minutes for day in days for item in data.workouts.get(day, [])],
-                         map_definition.hard_band_percentile)
-        if cut is None:
-            return binary_exposure({})
-        return binary_exposure({day: max((item.minutes for item in data.workouts.get(day, [])),
-                                         default=0) >= cut for day in worn})
+        longest = {day: max((item.minutes for item in data.workouts.get(day, [])), default=0)
+                   for day in worn}
+        observed = [item.minutes for day in days for item in data.workouts.get(day, [])]
+        return upper_band_exposure(longest, observed, map_definition.hard_band_percentile)
     if definition.id == "workout_end_before_bed":
         values = {}
         for day in days:
@@ -324,24 +311,22 @@ def wearable_exposure(data: UserData, definition: InputDefinition, bedtime: floa
             if sessions and bedtime is not None:
                 latest = max(item.end for item in sessions).astimezone(data.zone).time()
                 values[day] = ((bedtime - minutes_from_noon(latest)) / 60,)
-        return continuous_exposure(values, {}, "continuous")
+        return continuous_exposure(values)
     if definition.id == "workout_type_strength":
         return binary_exposure({day: any(item.strength for item in data.workouts[day])
                                 for day in days if data.workouts.get(day)})
     if definition.id == "steps":
-        return continuous_exposure({day: (data.steps[day],) for day in days if day in data.steps},
-                                   {}, "continuous")
+        return continuous_exposure({day: (data.steps[day],) for day in days if day in data.steps})
     source = {"last_night_sleep_minutes": "minutes", "last_night_sleep_efficiency": "efficiency"}
     attribute = source[definition.id]
     return continuous_exposure({day: (getattr(data.sleeps[day], attribute),) for day in days
-                                if day in data.sleeps and getattr(data.sleeps[day], attribute) is not None},
-                               {}, "continuous")
+                                if day in data.sleeps and getattr(data.sleeps[day], attribute) is not None})
 
 
 def exposure_for(data: UserData, definition: InputDefinition, bedtime: float | None,
                  map_definition: BehaviourMap) -> Exposure:
     if definition.source == "journal":
-        return journal_exposure(data, definition, bedtime, map_definition)
+        return journal_exposure(data, definition, bedtime)
     return wearable_exposure(data, definition, bedtime, map_definition)
 
 
