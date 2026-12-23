@@ -214,16 +214,10 @@ enum DashboardDateContext {
 
 struct CurrentSyncResponse: Decodable {
     let status: CurrentSyncResponseStatus
-    let accountID: String?
-    let isRunning: Bool?
-    let isFresh: Bool?
     let lastSyncAt: String?
 
     enum CodingKeys: String, CodingKey {
         case status
-        case accountID = "account_id"
-        case isRunning = "is_running"
-        case isFresh = "is_fresh"
         case lastSyncAt = "last_sync_at"
     }
 }
@@ -311,7 +305,6 @@ struct HistoricalBackfillSource: Decodable, Equatable, Identifiable {
 }
 
 struct QueuedSyncResponse: Decodable {
-    let status: String
 }
 
 private extension DashboardBundle {

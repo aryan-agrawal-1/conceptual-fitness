@@ -11,44 +11,16 @@ enum MiniMetricChartKind {
 }
 
 struct MiniMetricChartPoint: Decodable {
-    let date: String?
-    let bucketStart: String?
-    let observedAt: String?
     let value: Double?
-    let unit: String?
-    let dataQuality: String?
-    let minValue: Double?
-    let maxValue: Double?
     let baselineValue: Double?
     let baselineLowerBound: Double?
     let baselineUpperBound: Double?
-    let comparison: String?
-    let stage: String?
-    let startClock: String?
-    let endClock: String?
-    let offsetStartMinutes: Double?
-    let offsetEndMinutes: Double?
-    let durationMinutes: Double?
 
     enum CodingKeys: String, CodingKey {
-        case date
-        case bucketStart = "bucket_start"
-        case observedAt = "observed_at"
         case value
-        case unit
-        case dataQuality = "data_quality"
-        case minValue = "min_value"
-        case maxValue = "max_value"
         case baselineValue = "baseline_value"
         case baselineLowerBound = "baseline_lower_bound"
         case baselineUpperBound = "baseline_upper_bound"
-        case comparison
-        case stage
-        case startClock = "start_clock"
-        case endClock = "end_clock"
-        case offsetStartMinutes = "offset_start_minutes"
-        case offsetEndMinutes = "offset_end_minutes"
-        case durationMinutes = "duration_minutes"
     }
 }
 

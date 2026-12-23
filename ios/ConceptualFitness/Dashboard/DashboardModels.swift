@@ -39,18 +39,10 @@ struct DashboardHealthConnection: Decodable {
 }
 
 struct DashboardSyncStatus: Decodable {
-    let connectionID: String?
-    let dataType: String?
     let status: String
-    let lastError: String?
-    let updatedAt: String?
 
     enum CodingKeys: String, CodingKey {
-        case connectionID = "connection_id"
-        case dataType = "data_type"
         case status
-        case lastError = "last_error"
-        case updatedAt = "updated_at"
     }
 }
 
@@ -374,17 +366,6 @@ struct WorkoutDetail: Decodable, Identifiable {
 }
 
 struct WorkoutProvenance: Decodable {
-    let originalSource: String
-    let currentOrigin: String
-    let isUserEdited: Bool
-    let lastEditedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case originalSource = "original_source"
-        case currentOrigin = "current_origin"
-        case isUserEdited = "is_user_edited"
-        case lastEditedAt = "last_edited_at"
-    }
 }
 
 struct WorkoutHeartRateZone: Decodable, Identifiable {
@@ -476,20 +457,10 @@ struct MetricTrend: Decodable {
 }
 
 struct MetricBaseline: Decodable {
-    let value: Double?
-    let lowerBound: Double?
-    let upperBound: Double?
     let comparison: String?
-    let delta: Double?
-    let confidencePhase: String?
 
     enum CodingKeys: String, CodingKey {
-        case value
-        case lowerBound = "lower_bound"
-        case upperBound = "upper_bound"
         case comparison
-        case delta
-        case confidencePhase = "confidence_phase"
     }
 }
 
@@ -537,38 +508,18 @@ typealias RespiratoryRateDetail = BaselineMetricDetail
 typealias VO2MaxMetricDetail = BaselineMetricDetail
 
 struct ActivityMetricDetail: Decodable {
-    let metric: String
-    let unit: String
     let timeframe: String?
-    let range: MetricDetailRange
-    let current: MetricPoint?
-    let previous: MetricPoint?
     let trend: MetricTrend
     let summary: BaselineMetricSummary
     let chart: MetricChart<BaselineMetricChartPoint>
-    let distribution: BaselineMetricDistribution
-    let coverage: MetricCoverage
-    let series: [BaselineMetricChartPoint]
     let intraday: MetricIntraday<StepsIntradayPoint>
-    let dataQuality: String?
-    let higherIsBetter: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case metric
-        case unit
         case timeframe
-        case range
-        case current
-        case previous
         case trend
         case summary
         case chart
-        case distribution
-        case coverage
-        case series
         case intraday
-        case dataQuality = "data_quality"
-        case higherIsBetter = "higher_is_better"
     }
 }
 
@@ -579,112 +530,72 @@ typealias DistanceDetail = ActivityMetricDetail
 struct MetricIntraday<Point: Decodable>: Decodable {
     let available: Bool
     let retentionDays: Int?
-    let bucket: String?
     let points: [Point]
 
     enum CodingKeys: String, CodingKey {
         case available
         case retentionDays = "retention_days"
-        case bucket
         case points
     }
 }
 
 struct StepsIntradayPoint: Decodable, Identifiable {
     let bucketStart: String?
-    let date: String?
     let value: Double?
-    let unit: String?
-    let sourcePlatform: String?
-    let sourceDevice: String?
 
     var id: String { "\(bucketStart ?? "hour")-\(value?.clean ?? "--")" }
 
     enum CodingKeys: String, CodingKey {
         case bucketStart = "bucket_start"
-        case date
         case value
-        case unit
-        case sourcePlatform = "source_platform"
-        case sourceDevice = "source_device"
     }
 }
 
 struct HeartRateDetail: Decodable {
-    let metric: String
-    let unit: String
     let timeframe: String?
-    let range: MetricDetailRange
-    let current: MetricPoint?
-    let previous: MetricPoint?
     let trend: MetricTrend
     let summary: BaselineMetricSummary
-    let chart: MetricChart<HeartRateChartPoint>
-    let coverage: MetricCoverage
     let series: [HeartRateChartPoint]
     let intraday: MetricIntraday<HeartRateIntradayPoint>
     let drivers: HeartRateDrivers
     let zones: HeartRateZonesSummary
-    let dataQuality: String?
 
     enum CodingKeys: String, CodingKey {
-        case metric
-        case unit
         case timeframe
-        case range
-        case current
-        case previous
         case trend
         case summary
-        case chart
-        case coverage
         case series
         case intraday
         case drivers
         case zones
-        case dataQuality = "data_quality"
     }
 }
 
 struct HeartRateChartPoint: Decodable, Identifiable {
     let date: String?
     let value: Double?
-    let unit: String?
-    let dataQuality: String?
     let minValue: Double?
     let maxValue: Double?
-    let sampleCount: Int?
 
     var id: String { date ?? "heart-rate-\(value?.clean ?? "missing")" }
 
     enum CodingKeys: String, CodingKey {
         case date
         case value
-        case unit
-        case dataQuality = "data_quality"
         case minValue = "min_value"
         case maxValue = "max_value"
-        case sampleCount = "sample_count"
     }
 }
 
 struct HeartRateIntradayPoint: Decodable, Identifiable {
     let observedAt: String?
-    let date: String?
     let value: Double?
-    let unit: String?
-    let sourcePlatform: String?
-    let sourceDevice: String?
 
     var id: String { "\(observedAt ?? "point")-\(value?.clean ?? "--")" }
 
     enum CodingKeys: String, CodingKey {
         case observedAt = "observed_at"
-        case date
         case value
-        case unit
-        case sourcePlatform = "source_platform"
-        case sourceDevice = "source_device"
     }
 }
 
@@ -696,24 +607,14 @@ struct HeartRateDrivers: Decodable {
 struct HeartRateSleepDriver: Decodable {
     let sleepMinutes: Double?
     let averageSleepMinutes: Double?
-    let targetSleepMinutes: Double?
     let sleepDebtMinutes: Double?
-    let targetMetNights: Int?
-    let shortSleepNights: Int?
-    let sleptNights: Int?
-    let periodDays: Int?
     let latestScore: Double?
     let averageScore: Double?
 
     enum CodingKeys: String, CodingKey {
         case sleepMinutes = "sleep_minutes"
         case averageSleepMinutes = "average_sleep_minutes"
-        case targetSleepMinutes = "target_sleep_minutes"
         case sleepDebtMinutes = "sleep_debt_minutes"
-        case targetMetNights = "target_met_nights"
-        case shortSleepNights = "short_sleep_nights"
-        case sleptNights = "slept_nights"
-        case periodDays = "period_days"
         case latestScore = "latest_score"
         case averageScore = "average_score"
     }
@@ -831,9 +732,7 @@ struct StrainDetail: Decodable {
     let chart: StrainChart
     let components: StrainComponents
     let trainingContext: StrainTrainingContext
-    let guidance: StrainGuidance
     let contributors: [WorkoutSummary]
-    let dataQuality: StrainDataQuality
 
     enum CodingKeys: String, CodingKey {
         case timeframe
@@ -843,9 +742,7 @@ struct StrainDetail: Decodable {
         case chart
         case components
         case trainingContext = "training_context"
-        case guidance
         case contributors
-        case dataQuality = "data_quality"
     }
 }
 
@@ -856,7 +753,6 @@ struct StrainSummary: Decodable {
     let targetLoadPoints: Double?
     let progressRatio: Double?
     let loadBand: String?
-    let validDays: Int?
     let status: String?
     let dataQuality: String?
     let progressLoadPoints: Double?
@@ -864,7 +760,6 @@ struct StrainSummary: Decodable {
     let acuteLoadPoints: Double?
     let averageWeeklyLoad: Double?
     let weekCount: Int?
-    let periodDays: Int?
 
     enum CodingKeys: String, CodingKey {
         case title
@@ -873,7 +768,6 @@ struct StrainSummary: Decodable {
         case targetLoadPoints = "target_load_points"
         case progressRatio = "progress_ratio"
         case loadBand = "load_band"
-        case validDays = "valid_days"
         case status
         case dataQuality = "data_quality"
         case progressLoadPoints = "progress_load_points"
@@ -881,20 +775,17 @@ struct StrainSummary: Decodable {
         case acuteLoadPoints = "acute_load_points"
         case averageWeeklyLoad = "average_weekly_load"
         case weekCount = "week_count"
-        case periodDays = "period_days"
     }
 }
 
 struct StrainChart: Decodable {
     let kind: String
     let targetLoadPoints: Double?
-    let progressRatio: Double?
     let points: [StrainChartPoint]
 
     enum CodingKeys: String, CodingKey {
         case kind
         case targetLoadPoints = "target_load_points"
-        case progressRatio = "progress_ratio"
         case points
     }
 }
@@ -904,10 +795,7 @@ struct StrainChartPoint: Decodable, Identifiable {
     let weekStartDate: String?
     let monthStartDate: String?
     let loadPoints: Double?
-    let targetLoadPoints: Double?
-    let progressRatio: Double?
     let loadBand: String?
-    let status: String?
     let components: [String: Double]?
     let averageWeeklyLoad: Double?
     let totalLoadPoints: Double?
@@ -917,10 +805,7 @@ struct StrainChartPoint: Decodable, Identifiable {
         case weekStartDate = "week_start_date"
         case monthStartDate = "month_start_date"
         case loadPoints = "load_points"
-        case targetLoadPoints = "target_load_points"
-        case progressRatio = "progress_ratio"
         case loadBand = "load_band"
-        case status
         case components
         case averageWeeklyLoad = "average_weekly_load"
         case totalLoadPoints = "total_load_points"
@@ -933,11 +818,9 @@ struct StrainChartPoint: Decodable, Identifiable {
 
 struct StrainComponents: Decodable {
     let items: [StrainComponentItem]
-    let totalLoadPoints: Double?
 
     enum CodingKeys: String, CodingKey {
         case items
-        case totalLoadPoints = "total_load_points"
     }
 }
 
@@ -962,18 +845,14 @@ struct StrainTrainingContext: Decodable {
     let totalLoadPoints: Double?
     let averageDailyLoad: Double?
     let latestTargetLoadPoints: Double?
-    let latestChronicLoadPoints: Double?
     let latestLoadBand: String?
-    let targetBandCounts: [String: Int]?
 
     enum CodingKeys: String, CodingKey {
         case timeframe
         case totalLoadPoints = "total_load_points"
         case averageDailyLoad = "average_daily_load"
         case latestTargetLoadPoints = "latest_target_load_points"
-        case latestChronicLoadPoints = "latest_chronic_load_points"
         case latestLoadBand = "latest_load_band"
-        case targetBandCounts = "target_band_counts"
     }
 }
 
@@ -982,78 +861,41 @@ struct StrainGuidance: Decodable {
 }
 
 struct StrainDataQuality: Decodable {
-    let expectedDays: Int?
-    let scoredDays: Int?
-    let completeness: Double?
-    let qualityCounts: [String: Int]?
-    let confidenceCounts: [String: Int]?
-    let heartRateCoveredMinutes: Double?
-    let longGapCount: Int?
-
-    enum CodingKeys: String, CodingKey {
-        case expectedDays = "expected_days"
-        case scoredDays = "scored_days"
-        case completeness
-        case qualityCounts = "quality_counts"
-        case confidenceCounts = "confidence_counts"
-        case heartRateCoveredMinutes = "heart_rate_covered_minutes"
-        case longGapCount = "long_gap_count"
-    }
 }
 
 struct ReadinessDetail: Decodable {
     let timeframe: String
-    let start: String
-    let end: String
     let summary: ReadinessSummary
     let chart: MetricChart<ReadinessChartPoint>
     let components: ReadinessComponents
     let context: ReadinessContext
-    let guidance: StrainGuidance
     let reasons: [ScoreReason]
-    let dataQuality: ReadinessDataQuality
 
     enum CodingKeys: String, CodingKey {
         case timeframe
-        case start
-        case end
         case summary
         case chart
         case components
         case context
-        case guidance
         case reasons
-        case dataQuality = "data_quality"
     }
 }
 
 struct ReadinessSummary: Decodable {
     let title: String?
     let primaryValue: Double?
-    let averageScore: Double?
-    let latestScore: Double?
-    let status: String?
     let readinessBand: String?
     let trend: String?
-    let validDays: Int?
-    let periodDays: Int?
     let lowDays: Int?
     let highDays: Int?
-    let dataQuality: String?
 
     enum CodingKeys: String, CodingKey {
         case title
         case primaryValue = "primary_value"
-        case averageScore = "average_score"
-        case latestScore = "latest_score"
-        case status
         case readinessBand = "readiness_band"
         case trend
-        case validDays = "valid_days"
-        case periodDays = "period_days"
         case lowDays = "low_days"
         case highDays = "high_days"
-        case dataQuality = "data_quality"
     }
 }
 
@@ -1062,12 +904,7 @@ struct ReadinessChartPoint: Decodable, Identifiable {
     let monthStartDate: String?
     let score: Double?
     let averageScore: Double?
-    let lowDays: Int?
-    let highDays: Int?
-    let scoredDays: Int?
-    let status: String?
     let readinessBand: String?
-    let dataQuality: String?
     let key: String?
     let label: String?
     let weight: Double?
@@ -1079,12 +916,7 @@ struct ReadinessChartPoint: Decodable, Identifiable {
         case monthStartDate = "month_start_date"
         case score
         case averageScore = "average_score"
-        case lowDays = "low_days"
-        case highDays = "high_days"
-        case scoredDays = "scored_days"
-        case status
         case readinessBand = "readiness_band"
-        case dataQuality = "data_quality"
         case key
         case label
         case weight
@@ -1126,34 +958,20 @@ typealias SleepComponentItem = ScoreComponentItem
 struct ReadinessContext: Decodable {
     let sleepDebtMinutes: Double?
     let sleepDebtMinutes7d: Double?
-    let sleepDebtPeriodDays: Int?
-    let hrvScore: Double?
     let hrvBaselineRelation: String?
-    let rhrScore: Double?
     let rhrBaselineRelation: String?
     let loadRatio: Double?
     let yesterdayLoad: Double?
-    let validStrainDays: Int?
-    let anomalies: [String]
-    let readinessCap: Double?
     let confidencePhase: String?
-    let dataQuality: String?
 
     enum CodingKeys: String, CodingKey {
         case sleepDebtMinutes = "sleep_debt_minutes"
         case sleepDebtMinutes7d = "sleep_debt_minutes_7d"
-        case sleepDebtPeriodDays = "sleep_debt_period_days"
-        case hrvScore = "hrv_score"
         case hrvBaselineRelation = "hrv_baseline_relation"
-        case rhrScore = "rhr_score"
         case rhrBaselineRelation = "rhr_baseline_relation"
         case loadRatio = "load_ratio"
         case yesterdayLoad = "yesterday_load"
-        case validStrainDays = "valid_strain_days"
-        case anomalies
-        case readinessCap = "readiness_cap"
         case confidencePhase = "confidence_phase"
-        case dataQuality = "data_quality"
     }
 
     var sleepDebtValue: Double? {
@@ -1162,60 +980,31 @@ struct ReadinessContext: Decodable {
 }
 
 struct ReadinessDataQuality: Decodable {
-    let expectedDays: Int?
-    let scoredDays: Int?
-    let completeness: Double?
-    let qualityCounts: [String: Int]?
-    let confidenceCounts: [String: Int]?
-    let statusCounts: [String: Int]?
-
-    enum CodingKeys: String, CodingKey {
-        case expectedDays = "expected_days"
-        case scoredDays = "scored_days"
-        case completeness
-        case qualityCounts = "quality_counts"
-        case confidenceCounts = "confidence_counts"
-        case statusCounts = "status_counts"
-    }
 }
 
 struct SleepDetail: Decodable {
     let timeframe: String
-    let start: String
-    let end: String
     let summary: SleepSummary
     let chart: SleepChart
     let components: SleepComponents
     let context: SleepContext
-    let guidance: StrainGuidance
     let reasons: [ScoreReason]
-    let sessions: [SleepSessionSummary]
-    let dataQuality: ReadinessDataQuality
 
     enum CodingKeys: String, CodingKey {
         case timeframe
-        case start
-        case end
         case summary
         case chart
         case components
         case context
-        case guidance
         case reasons
-        case sessions
-        case dataQuality = "data_quality"
     }
 }
 
 struct SleepSummary: Decodable {
     let title: String?
     let primaryValue: Double?
-    let averageScore: Double?
-    let latestScore: Double?
     let sleepBand: String?
     let status: String?
-    let validDays: Int?
-    let periodDays: Int?
     let averageSleepMinutes: Double?
     let sleepMinutes: Double?
     let targetSleepMinutes: Double?
@@ -1229,12 +1018,8 @@ struct SleepSummary: Decodable {
     enum CodingKeys: String, CodingKey {
         case title
         case primaryValue = "primary_value"
-        case averageScore = "average_score"
-        case latestScore = "latest_score"
         case sleepBand = "sleep_band"
         case status
-        case validDays = "valid_days"
-        case periodDays = "period_days"
         case averageSleepMinutes = "average_sleep_minutes"
         case sleepMinutes = "sleep_minutes"
         case targetSleepMinutes = "target_sleep_minutes"
@@ -1266,7 +1051,6 @@ struct SleepChartPoint: Decodable, Identifiable {
     let startClock: String?
     let endClock: String?
     let startMinute: Int?
-    let endMinute: Int?
     let offsetStartMinutes: Double?
     let offsetEndMinutes: Double?
     let sleepStartMinute: Int?
@@ -1275,15 +1059,9 @@ struct SleepChartPoint: Decodable, Identifiable {
     let wakeTime: String?
     let durationMinutes: Double?
     let targetSleepMinutes: Double?
-    let sleepDebtMinutes: Double?
-    let targetMet: Bool?
-    let score: Double?
     let averageScore: Double?
     let averageSleepMinutes: Double?
-    let targetMetNights: Int?
-    let scoredDays: Int?
     let sleepBand: String?
-    let dataQuality: String?
 
     enum CodingKeys: String, CodingKey {
         case date
@@ -1292,7 +1070,6 @@ struct SleepChartPoint: Decodable, Identifiable {
         case startClock = "start_clock"
         case endClock = "end_clock"
         case startMinute = "start_minute"
-        case endMinute = "end_minute"
         case offsetStartMinutes = "offset_start_minutes"
         case offsetEndMinutes = "offset_end_minutes"
         case sleepStartMinute = "sleep_start_minute"
@@ -1301,15 +1078,9 @@ struct SleepChartPoint: Decodable, Identifiable {
         case wakeTime = "wake_time"
         case durationMinutes = "duration_minutes"
         case targetSleepMinutes = "target_sleep_minutes"
-        case sleepDebtMinutes = "sleep_debt_minutes"
-        case targetMet = "target_met"
-        case score
         case averageScore = "average_score"
         case averageSleepMinutes = "average_sleep_minutes"
-        case targetMetNights = "target_met_nights"
-        case scoredDays = "scored_days"
         case sleepBand = "sleep_band"
-        case dataQuality = "data_quality"
     }
 
     var id: String {
@@ -1320,64 +1091,37 @@ struct SleepChartPoint: Decodable, Identifiable {
 struct SleepStageSummary: Decodable, Identifiable {
     let type: String
     let minutes: Double
-    let count: Int?
 
     var id: String { type }
 }
 
 struct SleepContext: Decodable {
-    let sleepTargetMinutes: Double?
     let adjustedSleepNeedMinutes: Double?
-    let baseSleepNeedMinutes: Double?
     let sleepDebtMinutes: Double?
-    let sleepDebtPeriodDays: Int?
     let targetMetNights: Int?
     let sleptNights: Int?
     let strainAdjustedNights: Int?
     let hrvBaselineRelation: String?
     let rhrBaselineRelation: String?
     let confidencePhase: String?
-    let dataQuality: String?
 
     enum CodingKeys: String, CodingKey {
-        case sleepTargetMinutes = "sleep_target_minutes"
         case adjustedSleepNeedMinutes = "adjusted_sleep_need_minutes"
-        case baseSleepNeedMinutes = "base_sleep_need_minutes"
         case sleepDebtMinutes = "sleep_debt_minutes"
-        case sleepDebtPeriodDays = "sleep_debt_period_days"
         case targetMetNights = "target_met_nights"
         case sleptNights = "slept_nights"
         case strainAdjustedNights = "strain_adjusted_nights"
         case hrvBaselineRelation = "hrv_baseline_relation"
         case rhrBaselineRelation = "rhr_baseline_relation"
         case confidencePhase = "confidence_phase"
-        case dataQuality = "data_quality"
     }
 }
 
 struct SleepSessionSummary: Decodable, Identifiable {
     let id: String
-    let date: String?
-    let bedtime: String?
-    let wakeTime: String?
-    let durationMinutes: Double?
-    let timeInBedMinutes: Double?
-    let minutesAwake: Double?
-    let sleepEfficiency: Double?
-    let isMainSleep: Bool?
-    let stagesSummary: [SleepStageSummary]
 
     enum CodingKeys: String, CodingKey {
         case id
-        case date
-        case bedtime
-        case wakeTime = "wake_time"
-        case durationMinutes = "duration_minutes"
-        case timeInBedMinutes = "time_in_bed_minutes"
-        case minutesAwake = "minutes_awake"
-        case sleepEfficiency = "sleep_efficiency"
-        case isMainSleep = "is_main_sleep"
-        case stagesSummary = "stages_summary"
     }
 }
 
