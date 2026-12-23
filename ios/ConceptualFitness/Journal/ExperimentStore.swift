@@ -26,6 +26,7 @@ final class ExperimentStore: ObservableObject {
     private let cache: ResponseCache
     private let currentUserID: @MainActor () -> String?
     private var isLoading = false
+    private var revision = 0
     private static let path = "/insights/experiment"
     private let logger = Logger(subsystem: "ConceptualFitness", category: "Experiments")
 
@@ -51,9 +52,10 @@ final class ExperimentStore: ObservableObject {
         defer { isLoading = false }
         showLastResponse()
         if phase != .loaded { phase = .loading }
+        let startedRevision = revision
         do {
             let next = try await send(URLRequest(url: url("insights/experiment")))
-            guard authStore.localDataEpoch == dataEpoch else { return }
+            guard authStore.localDataEpoch == dataEpoch, startedRevision == revision else { return }
             show(next)
             logger.info("Experiment loaded; present=\(next.experiment != nil)")
         } catch where error is CancellationError || (error as? URLError)?.code == .cancelled {
@@ -112,6 +114,7 @@ final class ExperimentStore: ObservableObject {
         do {
             let next = try await send(request)
             guard authStore.localDataEpoch == dataEpoch else { return false }
+            revision += 1
             show(next)
             action = .idle
             logger.info("Experiment \(name, privacy: .public) succeeded")
@@ -128,14 +131,16 @@ final class ExperimentStore: ObservableObject {
     private func reload() async {
         phase = .idle
         isLoading = false
+        revision += 1
         await load()
     }
 
     private func send(_ request: URLRequest) async throws -> ExperimentResponse {
         let userID = currentUserID()
+        let startedRevision = revision
         let data = try await perform(request)
         let response = try await JournalCoding.decodeInBackground(ExperimentResponse.self, from: data)
-        if let userID, authStore.localDataEpoch == dataEpoch, currentUserID() == userID {
+        if let userID, startedRevision == revision, authStore.localDataEpoch == dataEpoch, currentUserID() == userID {
             cache.store(data, decoded: response, for: Self.path, userID: userID)
         }
         return response

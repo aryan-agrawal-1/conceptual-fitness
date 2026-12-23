@@ -183,6 +183,22 @@ final class ExperimentTests: XCTestCase {
         XCTAssertNil(store.experiment)
     }
 
+    func testStoppingDuringARefreshIsNotUndoneByIt() async {
+        let started = experiment()
+        let stopped = experiment(status: "stopped")
+        var store: ExperimentStore!
+        store = ExperimentStore(authStore: .signedOut) { request in
+            if request.httpMethod == "POST" { return stopped }
+            await store.stop()
+            return started
+        }
+
+        await store.load()
+
+        XCTAssertEqual(store.experiment?.status, "stopped")
+        XCTAssertEqual(store.phase, .loaded)
+    }
+
     func testPinRemovesTheBehaviourFromOtherSections() throws {
         let behaviour = try JournalCoding.decoder().decode(JournalBehaviourData.self, from: Data("""
         {"id": "alcohol", "category_id": "substances", "label": "Alcohol", "question": "Did you drink alcohol?",
