@@ -266,7 +266,11 @@ class ScoreData:
             in_stored_order = counted_sources(rows)
             sources.update((key, in_stored_order[key]) for key in tied)
         self.metric_sources.update(sources)
-        if any(measurement_type == SDNN for _, measurement_type, _ in sources):
+        if any(
+            summary.hrv_sdnn is not None
+            for day, summary in self.summaries.items()
+            if start <= day <= end
+        ):
             self.load_sleep_sdnn_sources(start, end)
 
     def load_sleep_sdnn_sources(self, start: date, end: date) -> None:
