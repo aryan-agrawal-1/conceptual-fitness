@@ -167,6 +167,19 @@ VARIANT_PENALTIES = (
 )
 
 
+ALIASES = {
+    "Barbell Bench Press - Medium Grip": ["Bench Press", "Barbell Bench Press"],
+    "Barbell Full Squat": ["Back Squat", "Barbell Back Squat"],
+    "Barbell Squat": ["Back Squat", "Barbell Back Squat"],
+    "Side Lateral Raise": ["Dumbbell Lateral Raise", "Lateral Raise"],
+    "Cable Crossover": ["Cable Fly", "Standing Cable Chest Fly"],
+    "Bent Over Barbell Row": ["Barbell Row"],
+    "Wide-Grip Lat Pulldown": ["Lat Pulldown"],
+    "Lying Leg Curls": ["Lying Leg Curl"],
+    "Leg Extensions": ["Leg Extension"],
+}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path)
@@ -230,7 +243,7 @@ def _apply_record(
 ) -> None:
     item.source_version = SOURCE_VERSION
     item.name = str(raw.get("name") or raw["id"])
-    item.aliases = _aliases(item.name)
+    item.aliases = list(ALIASES.get(item.name, []))
     item.instructions = [str(value) for value in raw.get("instructions") or []]
     item.media = [
         {
@@ -295,23 +308,6 @@ def _movement_pattern(name: str) -> str | None:
         if any(term in value for term in terms):
             return pattern
     return "isolation"
-
-
-def _aliases(name: str) -> list[str]:
-    aliases: list[str] = []
-    replacements = {
-        "Barbell Bench Press - Medium Grip": ["Bench Press", "Barbell Bench Press"],
-        "Barbell Full Squat": ["Back Squat", "Barbell Back Squat"],
-        "Barbell Squat": ["Back Squat", "Barbell Back Squat"],
-        "Side Lateral Raise": ["Dumbbell Lateral Raise", "Lateral Raise"],
-        "Cable Crossover": ["Cable Fly", "Standing Cable Chest Fly"],
-        "Bent Over Barbell Row": ["Barbell Row"],
-        "Wide-Grip Lat Pulldown": ["Lat Pulldown"],
-        "Lying Leg Curls": ["Lying Leg Curl"],
-        "Leg Extensions": ["Leg Extension"],
-    }
-    aliases.extend(replacements.get(name, []))
-    return aliases
 
 
 if __name__ == "__main__":

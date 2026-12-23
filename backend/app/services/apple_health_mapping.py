@@ -31,7 +31,6 @@ TEMPERATURE_REFERENCE_DAYS = 60
 TEMPERATURE_MIN_REFERENCE_NIGHTS = 5
 NIGHTLY_WINDOW_METRICS = ("respiratory_rate", "oxygen_saturation")
 
-IN_BED = 0
 ASLEEP_UNSPECIFIED = 1
 AWAKE = 2
 SLEEP_STAGE_NAMES = {3: "light", 4: "deep", 5: "rem"}
@@ -144,10 +143,6 @@ def normalize_apple_workout(session: Session, connection: HealthConnection, reco
     return True
 
 
-def remove_apple_records(session: Session, raw_record_ids: list[str]) -> None:
-    remove_provider_workouts(session, raw_record_ids=raw_record_ids)
-
-
 def rebuild_apple_health_derived(session: Session, *, user_id: str, start: date, end: date) -> date:
     rebuild_apple_activity_rollups(session, user_id=user_id, start=start, end=end)
     rebuild_apple_sleep_sessions(session, user_id=user_id, start=start, end=end)
@@ -213,18 +208,13 @@ def sleep_session_from_segments(
     user_id: str, segments: list[RawHealthRecord], wake_date: date
 ) -> SleepSession | None:
     values = [(segment.raw_json or {}).get("category_value") for segment in segments]
+    durations = [minutes_between(segment.start_time, segment.end_time) for segment in segments]
     asleep_minutes = sum(
-        minutes_between(segment.start_time, segment.end_time)
-        for segment, value in zip(segments, values)
-        if value in ASLEEP_VALUES
+        minutes for minutes, value in zip(durations, values) if value in ASLEEP_VALUES
     )
+    awake_minutes = sum(minutes for minutes, value in zip(durations, values) if value == AWAKE)
     if asleep_minutes <= 0:
         return None
-    awake_minutes = sum(
-        minutes_between(segment.start_time, segment.end_time)
-        for segment, value in zip(segments, values)
-        if value == AWAKE
-    )
     start_time = min(segment.start_time for segment in segments)
     end_time = max(segment.end_time for segment in segments)
     staged = ASLEEP_UNSPECIFIED not in values

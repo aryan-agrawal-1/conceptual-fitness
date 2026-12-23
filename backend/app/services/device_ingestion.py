@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -22,37 +20,21 @@ from app.models import (
 from app.services.apple_health_mapping import (
     APPLE_HEALTH_PLATFORM,
     DATED_BY_END,
+    ROLLUP_DATA_TYPES,
+    SAMPLE_MAPPINGS,
     SLEEP_ANALYSIS,
+    WORKOUT,
     normalize_apple_sample,
-    remove_apple_records,
 )
 from app.services.health_dates import get_or_create_profile, local_date_for_profile
-from app.services.normalization import remove_normalized_records
+from app.services.normalization import _content_hash, remove_normalized_records
 from app.services.oauth import disconnect_other_connections, revoke_replaced_tokens
+from app.services.workout_records import remove_provider_workouts
 
 logger = logging.getLogger(__name__)
 
 APPLE_HEALTH_PROVIDER = "apple_health"
-WORKOUT = "HKWorkoutTypeIdentifier"
-APPLE_HEALTH_DATA_TYPES = frozenset(
-    {
-        "HKQuantityTypeIdentifierHeartRate",
-        "HKQuantityTypeIdentifierRestingHeartRate",
-        "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
-        "HKQuantityTypeIdentifierRespiratoryRate",
-        "HKQuantityTypeIdentifierOxygenSaturation",
-        "HKQuantityTypeIdentifierAppleSleepingWristTemperature",
-        "HKQuantityTypeIdentifierStepCount",
-        "HKQuantityTypeIdentifierDistanceWalkingRunning",
-        "HKQuantityTypeIdentifierActiveEnergyBurned",
-        "HKQuantityTypeIdentifierBasalEnergyBurned",
-        "HKQuantityTypeIdentifierVO2Max",
-        "HKQuantityTypeIdentifierBodyMass",
-        "HKQuantityTypeIdentifierHeight",
-        SLEEP_ANALYSIS,
-        WORKOUT,
-    }
-)
+APPLE_HEALTH_DATA_TYPES = ROLLUP_DATA_TYPES | SAMPLE_MAPPINGS.keys() | {SLEEP_ANALYSIS, WORKOUT}
 PHASES = frozenset({"current", "historical"})
 
 
@@ -152,7 +134,7 @@ def ingest_device_batch(session: Session, connection: HealthConnection, batch: D
         if sample["id"] in tombstoned:
             ignored += 1
             continue
-        content_hash = sample_hash(sample)
+        content_hash = _content_hash(sample)
         record = existing.get(sample["id"])
         if record is not None and record.content_hash == content_hash:
             unchanged += 1
@@ -167,7 +149,8 @@ def ingest_device_batch(session: Session, connection: HealthConnection, batch: D
             existing[sample["id"]] = record
         elif record.civil_date:
             affected_dates.add(record.civil_date)
-        start_time, end_time = parse_instant(sample["start"]), parse_instant(sample["end"])
+        start_time = datetime.fromisoformat(sample["start"])
+        end_time = datetime.fromisoformat(sample["end"])
         source = sample.get("source") or {}
         record.raw_json = sample
         record.content_hash = content_hash
@@ -194,12 +177,11 @@ def ingest_device_batch(session: Session, connection: HealthConnection, batch: D
         )
     ).all() if batch.deleted_ids else []
     affected_dates.update(record.civil_date for record in deleted_records if record.civil_date)
-    remove_apple_records(session, [record.id for record in deleted_records])
-    remove_normalized_records(session, [record.id for record in deleted_records])
-    if deleted_records:
-        session.execute(
-            delete(RawHealthRecord).where(RawHealthRecord.id.in_([record.id for record in deleted_records]))
-        )
+    deleted_record_ids = [record.id for record in deleted_records]
+    if deleted_record_ids:
+        remove_provider_workouts(session, raw_record_ids=deleted_record_ids)
+        remove_normalized_records(session, deleted_record_ids)
+        session.execute(delete(RawHealthRecord).where(RawHealthRecord.id.in_(deleted_record_ids)))
     session.add_all(
         DeletedDeviceRecord(connection_id=connection.id, source_record_id=record_id)
         for record_id in new_tombstones
@@ -283,11 +265,3 @@ def device_progress(session: Session, connection: HealthConnection) -> list[Devi
         .where(DeviceSyncProgress.connection_id == connection.id)
         .order_by(DeviceSyncProgress.phase, DeviceSyncProgress.data_type)
     ).all()
-
-
-def sample_hash(sample: dict) -> str:
-    return hashlib.sha256(json.dumps(sample, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def parse_instant(value: str | datetime) -> datetime:
-    return value if isinstance(value, datetime) else datetime.fromisoformat(value)

@@ -18,6 +18,14 @@ from app.models import (
 
 HIGH_MATCH_SCORE = 0.82
 MEDIUM_MATCH_SCORE = 0.58
+SIMILAR_TYPE_TERMS = (
+    {"strength", "weight", "resistance", "gym", "bodybuilding"},
+    {"run", "running", "jogging", "treadmill"},
+    {"cycle", "cycling", "bike", "biking"},
+    {"walk", "walking", "hiking"},
+    {"swim", "swimming"},
+    {"row", "rowing"},
+)
 
 
 def workout_match_score(
@@ -118,96 +126,81 @@ def normalize_provider_workout(
     end_time: datetime,
 ) -> Workout:
     workout_type = payload.get("exerciseType") or payload.get("activityType") or payload.get("type")
+    source_fields = {
+        "source_record_id": raw_record.source_record_id,
+        "source_platform": raw_record.source_platform,
+        "source_device": raw_record.source_device,
+        "start_time": start_time,
+        "end_time": end_time,
+    }
     source = session.scalar(
         select(WorkoutSource).where(WorkoutSource.raw_record_id == raw_record.id)
     )
     if source is not None:
         workout = session.get(Workout, source.workout_id)
         if workout is not None:
-            _update_source(source, raw_record, payload, start_time, end_time)
+            _set_fields(source, source_fields | {"payload": payload})
             if not workout.is_user_edited:
-                _update_provider_fields(workout, raw_record, payload, start_time, end_time, workout_type)
+                _set_fields(
+                    workout,
+                    _provider_fields(raw_record, payload, start_time, end_time, workout_type),
+                )
             session.add_all([source, workout])
             return workout
 
-    legacy_workout = session.scalar(
-        select(Workout).where(Workout.raw_record_id == raw_record.id)
-    )
-    if legacy_workout is not None:
-        _update_provider_fields(
-            legacy_workout, raw_record, payload, start_time, end_time, workout_type
+    workout = session.scalar(select(Workout).where(Workout.raw_record_id == raw_record.id))
+    if workout is not None:
+        _set_fields(
+            workout, _provider_fields(raw_record, payload, start_time, end_time, workout_type)
         )
-        session.add(legacy_workout)
         session.flush()
-        session.add(
-            WorkoutSource(
+    else:
+        workout = _confident_manual_match(session, account.user_id, start_time, end_time, workout_type)
+        if workout is None:
+            workout = Workout(
                 user_id=account.user_id,
-                workout_id=legacy_workout.id,
-                raw_record_id=raw_record.id,
-                provider=account.provider,
-                source_record_id=raw_record.source_record_id,
-                source_platform=raw_record.source_platform,
-                source_device=raw_record.source_device,
-                start_time=start_time,
-                end_time=end_time,
-                payload=raw_record.raw_json,
+                status="completed",
+                origin="wearable",
+                **_provider_fields(raw_record, payload, start_time, end_time, workout_type),
             )
+            session.add(workout)
+            session.flush()
+        else:
+            workout.origin = "mixed"
+            workout.awaiting_wearable = False
+            if workout.raw_record_id is None:
+                workout.raw_record_id = raw_record.id
+    session.add(
+        WorkoutSource(
+            user_id=account.user_id,
+            workout_id=workout.id,
+            raw_record_id=raw_record.id,
+            provider=account.provider,
+            payload=raw_record.raw_json,
+            **source_fields,
         )
-        return legacy_workout
+    )
+    return workout
 
+
+def _confident_manual_match(
+    session: Session,
+    user_id: str,
+    start_time: datetime,
+    end_time: datetime,
+    workout_type: str | None,
+) -> Workout | None:
     matches = find_workout_matches(
         session,
-        user_id=account.user_id,
+        user_id=user_id,
         start_time=start_time,
         end_time=end_time,
         workout_type=workout_type,
     )
-    manual_match = next(
-        (
-            candidate
-            for candidate, score in matches
-            if score >= HIGH_MATCH_SCORE and candidate.origin in {"manual", "mixed"}
-        ),
-        None,
-    )
-    if manual_match is None:
-        manual_match = Workout(
-            user_id=account.user_id,
-            raw_record_id=raw_record.id,
-            workout_type=workout_type,
-            start_time=start_time,
-            end_time=end_time,
-            civil_date=raw_record.civil_date or start_time.date(),
-            duration_seconds=int((end_time - start_time).total_seconds()),
-            raw_summary=payload,
-            status="completed",
-            origin="wearable",
-            completed_at=end_time,
-            awaiting_wearable=False,
-        )
-        session.add(manual_match)
-        session.flush()
-    else:
-        manual_match.origin = "mixed"
-        manual_match.awaiting_wearable = False
-        if manual_match.raw_record_id is None:
-            manual_match.raw_record_id = raw_record.id
-        session.add(manual_match)
-
-    source = WorkoutSource(
-        user_id=account.user_id,
-        workout_id=manual_match.id,
-        raw_record_id=raw_record.id,
-        provider=account.provider,
-        source_record_id=raw_record.source_record_id,
-        source_platform=raw_record.source_platform,
-        source_device=raw_record.source_device,
-        start_time=start_time,
-        end_time=end_time,
-        payload=raw_record.raw_json,
-    )
-    session.add(source)
-    return manual_match
+    for candidate, score in matches:
+        if score >= HIGH_MATCH_SCORE and candidate.origin in {"manual", "mixed"}:
+            return candidate
+    return None
 
 
 def remove_provider_workouts(
@@ -230,11 +223,8 @@ def remove_provider_workouts(
                 WorkoutSource.workout_id == workout.id
             )
         ) or 0
-        has_user_exercises = session.scalar(
-            select(WorkoutExercise.id).where(WorkoutExercise.workout_id == workout.id).limit(1)
-        ) is not None
-        keep_canonical = workout.is_user_edited or has_user_exercises or source_count > 1
-        if keep_canonical:
+        has_user_content = _has_user_content(session, workout)
+        if has_user_content or source_count > 1:
             session.delete(source)
             if workout.raw_record_id == source.raw_record_id:
                 workout.raw_record_id = None
@@ -250,16 +240,20 @@ def remove_provider_workouts(
         )
     ).all()
     for workout in legacy_workouts:
-        has_user_exercises = session.scalar(
-            select(WorkoutExercise.id).where(WorkoutExercise.workout_id == workout.id).limit(1)
-        ) is not None
-        if workout.is_user_edited or has_user_exercises:
+        if _has_user_content(session, workout):
             workout.raw_record_id = None
             workout.origin = "manual"
             session.add(workout)
         else:
             session.delete(workout)
     session.flush()
+
+
+def _has_user_content(session: Session, workout: Workout) -> bool:
+    exercise_id = session.scalar(
+        select(WorkoutExercise.id).where(WorkoutExercise.workout_id == workout.id).limit(1)
+    )
+    return workout.is_user_edited or exercise_id is not None
 
 
 def attach_source_to_workout(
@@ -303,38 +297,29 @@ def _scored_matches(
     return sorted(matches, key=lambda item: item[1], reverse=True)
 
 
-def _update_provider_fields(
-    workout: Workout,
+def _provider_fields(
     raw_record: RawHealthRecord,
     payload: dict[str, Any],
     start_time: datetime,
     end_time: datetime,
     workout_type: str | None,
-) -> None:
-    workout.raw_record_id = raw_record.id
-    workout.workout_type = workout_type
-    workout.start_time = start_time
-    workout.end_time = end_time
-    workout.civil_date = raw_record.civil_date or start_time.date()
-    workout.duration_seconds = int((end_time - start_time).total_seconds())
-    workout.raw_summary = payload
-    workout.completed_at = end_time
-    workout.awaiting_wearable = False
+) -> dict[str, Any]:
+    return {
+        "raw_record_id": raw_record.id,
+        "workout_type": workout_type,
+        "start_time": start_time,
+        "end_time": end_time,
+        "civil_date": raw_record.civil_date or start_time.date(),
+        "duration_seconds": int((end_time - start_time).total_seconds()),
+        "raw_summary": payload,
+        "completed_at": end_time,
+        "awaiting_wearable": False,
+    }
 
 
-def _update_source(
-    source: WorkoutSource,
-    raw_record: RawHealthRecord,
-    payload: dict[str, Any],
-    start_time: datetime,
-    end_time: datetime,
-) -> None:
-    source.source_record_id = raw_record.source_record_id
-    source.source_platform = raw_record.source_platform
-    source.source_device = raw_record.source_device
-    source.start_time = start_time
-    source.end_time = end_time
-    source.payload = payload
+def _set_fields(record: Workout | WorkoutSource, fields: dict[str, Any]) -> None:
+    for name, value in fields.items():
+        setattr(record, name, value)
 
 
 def _type_similarity(left: str | None, right: str | None) -> float:
@@ -344,20 +329,8 @@ def _type_similarity(left: str | None, right: str | None) -> float:
         return 0.5
     if left_value == right_value:
         return 1.0
-    strength_terms = {"strength", "weight", "resistance", "gym", "bodybuilding"}
-    cardio_groups = (
-        {"run", "running", "jogging", "treadmill"},
-        {"cycle", "cycling", "bike", "biking"},
-        {"walk", "walking", "hiking"},
-        {"swim", "swimming"},
-        {"row", "rowing"},
-    )
-    if any(term in left_value for term in strength_terms) and any(
-        term in right_value for term in strength_terms
-    ):
-        return 0.9
-    for group in cardio_groups:
-        if any(term in left_value for term in group) and any(term in right_value for term in group):
+    for terms in SIMILAR_TYPE_TERMS:
+        if any(term in left_value for term in terms) and any(term in right_value for term in terms):
             return 0.9
     return 0.0
 

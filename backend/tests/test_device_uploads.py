@@ -82,6 +82,12 @@ def batch(samples=(), deleted_ids=(), **overrides) -> dict:
     } | overrides
 
 
+def post_batch(client: TestClient, payload: dict, *, status: int = 200) -> dict:
+    response = client.post("/ingest/apple-health/batches", json=payload)
+    assert response.status_code == status, response.text
+    return response.json()
+
+
 def test_connecting_apple_health_replaces_and_revokes_the_fitbit_connection(session, monkeypatch) -> None:
     client, user = signed_in(session)
     google = FakeGoogleClient()
@@ -118,10 +124,9 @@ def test_reconnecting_reuses_the_same_connection(session) -> None:
 def test_uploads_need_an_apple_health_connection(session, rebuilds) -> None:
     client, _ = signed_in(session)
 
-    response = client.post("/ingest/apple-health/batches", json=batch([sample()]))
+    response = post_batch(client, batch([sample()]), status=409)
 
-    assert response.status_code == 409
-    assert response.json()["detail"] == {"code": "apple_health_not_connected"}
+    assert response["detail"] == {"code": "apple_health_not_connected"}
 
 
 @pytest.mark.parametrize(
@@ -138,9 +143,8 @@ def test_uploads_need_an_apple_health_connection(session, rebuilds) -> None:
 def test_invalid_batches_are_rejected(session, rebuilds, payload) -> None:
     client, _ = connected(session)
 
-    response = client.post("/ingest/apple-health/batches", json=payload)
+    post_batch(client, payload, status=422)
 
-    assert response.status_code == 422
     assert session.scalars(select(RawHealthRecord)).all() == []
 
 
@@ -161,8 +165,8 @@ def test_samples_are_stored_once_with_local_dates(session, rebuilds) -> None:
     client, user = connected(session, timezone_name="America/New_York")
     payload = batch([sample("A1"), sample("A2", start="2026-11-10T12:00:00+00:00")])
 
-    first = client.post("/ingest/apple-health/batches", json=payload).json()
-    second = client.post("/ingest/apple-health/batches", json=payload).json()
+    first = post_batch(client, payload)
+    second = post_batch(client, payload)
 
     records = {r.source_record_id: r for r in session.scalars(select(RawHealthRecord))}
     assert (first["stored"], first["unchanged"]) == (2, 0)
@@ -177,9 +181,9 @@ def test_samples_are_stored_once_with_local_dates(session, rebuilds) -> None:
 
 def test_changed_samples_replace_the_stored_copy(session, rebuilds) -> None:
     client, _ = connected(session)
-    client.post("/ingest/apple-health/batches", json=batch([sample(value=60.0)]))
+    post_batch(client, batch([sample(value=60.0)]))
 
-    response = client.post("/ingest/apple-health/batches", json=batch([sample(value=64.0)])).json()
+    response = post_batch(client, batch([sample(value=64.0)]))
 
     assert response["stored"] == 1
     assert session.scalar(select(RawHealthRecord)).raw_json["value"] == 64.0
@@ -190,14 +194,14 @@ def test_sleep_counts_toward_the_morning_it_ends(session, rebuilds) -> None:
     night = sample("S1", start="2026-11-09T22:30:00+00:00", category_value=3, value=None)
     night["end"] = "2026-11-10T06:30:00+00:00"
 
-    client.post("/ingest/apple-health/batches", json=batch([night], data_type=SLEEP))
+    post_batch(client, batch([night], data_type=SLEEP))
 
     assert session.scalar(select(RawHealthRecord)).civil_date == date(2026, 11, 10)
 
 
 def test_deletions_remove_records_and_their_scores_inputs(session, rebuilds) -> None:
     client, user = connected(session)
-    client.post("/ingest/apple-health/batches", json=batch([sample("A1"), sample("A2")]))
+    post_batch(client, batch([sample("A1"), sample("A2")]))
     raw = session.scalar(select(RawHealthRecord).where(RawHealthRecord.source_record_id == "A1"))
     session.add(
         MetricSample(
@@ -212,7 +216,7 @@ def test_deletions_remove_records_and_their_scores_inputs(session, rebuilds) -> 
     )
     session.commit()
 
-    response = client.post("/ingest/apple-health/batches", json=batch(deleted_ids=["A1", "never-seen"])).json()
+    response = post_batch(client, batch(deleted_ids=["A1", "never-seen"]))
 
     session.expire_all()
     assert response["deleted"] == 1
@@ -223,10 +227,10 @@ def test_deletions_remove_records_and_their_scores_inputs(session, rebuilds) -> 
 
 def test_deleted_samples_are_not_brought_back_by_a_retried_batch(session, rebuilds) -> None:
     client, _ = connected(session)
-    client.post("/ingest/apple-health/batches", json=batch([sample("A1")]))
-    client.post("/ingest/apple-health/batches", json=batch(deleted_ids=["A1"]))
+    post_batch(client, batch([sample("A1")]))
+    post_batch(client, batch(deleted_ids=["A1"]))
 
-    response = client.post("/ingest/apple-health/batches", json=batch([sample("A1")])).json()
+    response = post_batch(client, batch([sample("A1")]))
 
     assert response["ignored"] == 1
     assert session.scalars(select(RawHealthRecord)).all() == []
@@ -235,13 +239,9 @@ def test_deleted_samples_are_not_brought_back_by_a_retried_batch(session, rebuil
 def test_progress_tracks_each_type_and_rebuilds_scores_on_the_final_batch(session, rebuilds) -> None:
     client, user = connected(session)
 
-    partial = client.post(
-        "/ingest/apple-health/batches", json=batch([sample("A1")], anchor="anchor-1")
-    ).json()
-    final = client.post(
-        "/ingest/apple-health/batches",
-        json=batch([sample("A2", start="2026-11-10T08:00:00+00:00")], anchor="anchor-2", final=True),
-    ).json()
+    next_morning = sample("A2", start="2026-11-10T08:00:00+00:00")
+    partial = post_batch(client, batch([sample("A1")], anchor="anchor-1"))
+    final = post_batch(client, batch([next_morning], anchor="anchor-2", final=True))
     progress = client.get("/ingest/apple-health/progress").json()
 
     assert partial["progress"]["status"] == "running"
@@ -273,11 +273,9 @@ def test_a_failed_rebuild_queue_is_retried_on_the_next_final_batch(session, monk
     )
     client, _ = connected(session)
 
-    first = client.post("/ingest/apple-health/batches", json=batch([sample("A1")], final=True)).json()
-    second = client.post(
-        "/ingest/apple-health/batches",
-        json=batch([sample("A2", start="2026-11-10T08:00:00+00:00")], final=True),
-    ).json()
+    first = post_batch(client, batch([sample("A1")], final=True))
+    next_morning = sample("A2", start="2026-11-10T08:00:00+00:00")
+    second = post_batch(client, batch([next_morning], final=True))
 
     assert first["rebuild_queued"] is False
     assert first["progress"]["rebuild_pending"] is True
@@ -289,12 +287,11 @@ def test_a_failed_rebuild_queue_is_retried_on_the_next_final_batch(session, monk
 def test_a_new_historical_window_restarts_its_progress(session, rebuilds) -> None:
     client, _ = connected(session)
     recent = batch(phase="historical", range_start="2026-10-27", range_end="2026-11-09", final=True)
-    client.post("/ingest/apple-health/batches", json=recent)
+    post_batch(client, recent)
 
-    wider = client.post(
-        "/ingest/apple-health/batches",
-        json=batch(phase="historical", range_start="2026-08-12", range_end="2026-11-09"),
-    ).json()
+    wider = post_batch(
+        client, batch(phase="historical", range_start="2026-08-12", range_end="2026-11-09")
+    )
 
     assert wider["progress"]["status"] == "running"
     assert wider["progress"]["completed_at"] is None
