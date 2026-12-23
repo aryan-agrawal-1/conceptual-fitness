@@ -162,10 +162,12 @@ struct WorkoutEditorView: View {
             Spacer()
             if draft.isEditingExistingWorkout {
                 Text("Changes stay local")
-            } else if store.isSyncing {
-                Text("Syncing")
             } else {
-                Label("Saved", systemImage: "checkmark")
+                switch store.draftStatus {
+                case .syncing: Text("Syncing")
+                case .waiting: Text("Waiting to sync")
+                case .saved: Label("Saved", systemImage: "checkmark")
+                }
             }
         }
         .font(.footnote.weight(.medium))

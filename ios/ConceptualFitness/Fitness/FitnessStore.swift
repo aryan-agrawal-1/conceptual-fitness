@@ -10,10 +10,17 @@ final class FitnessStore: ObservableObject {
         case failed(String)
     }
 
+    enum DraftStatus {
+        case saved
+        case syncing
+        case waiting
+    }
+
     @Published private(set) var overview: FitnessOverview?
     @Published var draft: LocalWorkoutDraft?
     @Published private(set) var loadState: LoadState = .idle
     @Published private(set) var isSyncing = false
+    @Published private var syncFailed = false
     @Published private(set) var syncMessage: String?
     @Published private(set) var matchSuggestions: [FitnessMatchSuggestion] = []
     @Published private(set) var previousSets: [String: [FitnessWorkoutSet]] = [:]
@@ -31,10 +38,17 @@ final class FitnessStore: ObservableObject {
         client = FitnessAPIClient(authStore: authStore, userID: userID)
         persistenceURL = Self.persistenceURL(userID: userID)
         draft = Self.loadDraft(from: persistenceURL)
+        syncFailed = draft != nil && draft?.isSynced != true
         if restoringOverview {
             overview = client.cachedOverview()?.withRoutinesDue(on: Date())
             showMatches(client.cachedMatchSuggestions() ?? [])
         }
+    }
+
+    var draftStatus: DraftStatus {
+        if isSyncing { return .syncing }
+        if draft?.isSynced == true { return .saved }
+        return syncFailed ? .waiting : .syncing
     }
 
     var isAwaitingOverview: Bool {
@@ -67,7 +81,7 @@ final class FitnessStore: ObservableObject {
             showMatches(loadedMatches)
             if draft?.pendingCompletion == true {
                 await retryPendingCompletion()
-            } else if draft?.serverID == nil {
+            } else if draft?.isSynced != true {
                 scheduleSync()
             }
             await loadPreviousSets()
@@ -105,13 +119,16 @@ final class FitnessStore: ObservableObject {
             var merged = local
             merged.serverID = remote.id
             merged.revision = remote.revision
+            merged.isSynced = true
             if !remote.exercises.isEmpty {
                 merged.exercises = remote.exercises.map(LocalWorkoutExercise.init)
             }
             draft = merged
+            syncFailed = false
             syncMessage = nil
             persist()
         } catch {
+            syncFailed = true
             syncMessage = "Saved offline — it will sync when the backend is available."
         }
     }
@@ -292,12 +309,15 @@ final class FitnessStore: ObservableObject {
                 remote = try await client.updateWorkout(submitted, completed: submitted.isRetrospective)
             }
             guard var current = draft, current.clientID == submitted.clientID else { return }
+            current.isSynced = current == submitted
             current.serverID = remote.id
             current.revision = remote.revision
             draft = current
+            syncFailed = false
             syncMessage = nil
             persist()
         } catch {
+            syncFailed = true
             syncMessage = "Saved on this device — waiting to sync."
         }
     }
@@ -312,6 +332,7 @@ final class FitnessStore: ObservableObject {
         syncTask?.cancel()
         current.endTime = current.endTime ?? Date()
         current.pendingCompletion = true
+        current.isSynced = false
         draft = current
         persist()
         isSyncing = true
@@ -369,6 +390,7 @@ final class FitnessStore: ObservableObject {
             overview = overview?.including(remote)
             Task { await refresh() }
         } catch {
+            syncFailed = true
             syncMessage = "Completion is saved on this device and will retry later."
             throw error
         }
@@ -382,6 +404,7 @@ final class FitnessStore: ObservableObject {
             do {
                 try await client.deleteWorkout(id: serverID)
             } catch {
+                syncFailed = true
                 syncMessage = "Couldn’t discard while offline. The draft is still safe on this device."
                 return false
             }
@@ -393,6 +416,7 @@ final class FitnessStore: ObservableObject {
 
     private func removeDraft() {
         draft = nil
+        syncFailed = false
         removedDrafts += 1
         persist()
     }
@@ -419,6 +443,7 @@ final class FitnessStore: ObservableObject {
     private func mutateDraft(_ change: (inout LocalWorkoutDraft) -> Void) {
         guard var value = draft else { return }
         change(&value)
+        value.isSynced = false
         draft = value
         persist()
         if !value.isEditingExistingWorkout {

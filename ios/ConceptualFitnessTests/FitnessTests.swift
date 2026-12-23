@@ -109,6 +109,36 @@ final class WorkoutSavingTests: XCTestCase {
         XCTAssertNil(relaunched.draft)
     }
 
+    func testTheEditorOnlySaysSavedOnceTheServerHasEverything() async throws {
+        let store = try await startedStore()
+        XCTAssertEqual(store.draftStatus, .saved)
+
+        AuthStubProtocol.fail("PUT \(workout)")
+        store.updateDraft { $0.notes = "Heavy" }
+        XCTAssertEqual(store.draftStatus, .syncing)
+        await store.syncNow()
+        XCTAssertEqual(store.draftStatus, .waiting)
+        XCTAssertEqual(makeStore().draftStatus, .waiting)
+
+        AuthStubProtocol.respond(to: "PUT \(workout)", status: 200, body: saved(revision: 2))
+        await store.syncNow()
+        XCTAssertEqual(store.draftStatus, .saved)
+        XCTAssertEqual(makeStore().draftStatus, .saved)
+    }
+
+    func testAnEditDuringASaveIsNotReportedAsSaved() async throws {
+        let store = try await startedStore()
+        AuthStubProtocol.respond(to: "PUT \(workout)", status: 200, body: saved(revision: 2), delay: 0.2)
+        store.updateDraft { $0.notes = "First" }
+
+        async let sync: Void = store.syncNow()
+        for _ in 0..<400 where AuthStubProtocol.count(workout) == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        store.updateDraft { $0.notes = "Second" }
+        await sync
+
+        XCTAssertEqual(store.draftStatus, .syncing)
+    }
+
     private func startedStore() async throws -> FitnessStore {
         let store = makeStore()
         XCTAssertTrue(store.startWorkout())

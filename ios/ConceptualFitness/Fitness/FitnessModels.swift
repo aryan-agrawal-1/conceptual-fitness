@@ -325,6 +325,7 @@ struct LocalWorkoutDraft: Codable, Identifiable, Equatable {
     var pendingCompletion: Bool
     var editingOriginalRevision: Int?
     var editorID: String? = UUID().uuidString.lowercased()
+    var isSynced: Bool?
 
     var isEditingExistingWorkout: Bool {
         editingOriginalRevision != nil
@@ -392,6 +393,7 @@ struct LocalWorkoutDraft: Codable, Identifiable, Equatable {
         exercises = workout.exercises.map(LocalWorkoutExercise.init)
         pendingCompletion = false
         editingOriginalRevision = workout.status == "completed" ? workout.revision : nil
+        isSynced = true
     }
 }
 
