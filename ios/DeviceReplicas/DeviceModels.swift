@@ -4,17 +4,41 @@ import SwiftUI
 import UIKit
 
 #if DEBUG
+private struct MeshBuilder {
+    private var positions: [SIMD3<Float>] = []
+    private var normals: [SIMD3<Float>] = []
+    private var uvs: [SIMD2<Float>] = []
+    private var indices: [UInt32] = []
+
+    var nextIndex: UInt32 { UInt32(positions.count) }
+
+    mutating func addVertex(_ position: SIMD3<Float>, normal: SIMD3<Float>, uv: SIMD2<Float>) {
+        positions.append(position)
+        normals.append(normal)
+        uvs.append(uv)
+    }
+
+    mutating func addTriangles(_ corners: UInt32...) {
+        indices.append(contentsOf: corners)
+    }
+
+    var descriptor: MeshDescriptor {
+        var descriptor = MeshDescriptor()
+        descriptor.positions = MeshBuffers.Positions(positions)
+        descriptor.normals = MeshBuffers.Normals(normals)
+        descriptor.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
+        descriptor.primitives = .triangles(indices)
+        return descriptor
+    }
+}
+
 enum MeshSweep {
-    static func strip(path: [SIMD3<Float>], closed: Bool, widthAxis: SIMD3<Float>, width: Float, thickness: Float) -> MeshDescriptor {
-        let frames = sweepFrames(path: path, closed: closed, widthAxis: widthAxis)
-        let lengths = arcLengths(path, closed: closed)
+    static func strip(path: [SIMD3<Float>], widthAxis: SIMD3<Float>, width: Float, thickness: Float) -> MeshDescriptor {
+        let frames = sweepFrames(path: path, widthAxis: widthAxis)
+        let lengths = arcLengths(path)
         let halfWidth = width / 2
         let halfThickness = thickness / 2
-        var positions: [SIMD3<Float>] = []
-        var normals: [SIMD3<Float>] = []
-        var uvs: [SIMD2<Float>] = []
-        var indices: [UInt32] = []
-        let count = closed ? path.count + 1 : path.count
+        var mesh = MeshBuilder()
         let faces: [(SIMD3<Float>, Float, Float, Float, Float)] = [
             (SIMD3(0, 1, 0), halfThickness, halfThickness, -halfWidth, halfWidth),
             (SIMD3(0, -1, 0), -halfThickness, -halfThickness, halfWidth, -halfWidth),
@@ -22,76 +46,43 @@ enum MeshSweep {
             (SIMD3(-1, 0, 0), -halfThickness, halfThickness, -halfWidth, -halfWidth),
         ]
         for face in faces {
-            let base = UInt32(positions.count)
-            for step in 0..<count {
-                let index = step % path.count
+            let base = mesh.nextIndex
+            for (index, point) in path.enumerated() {
                 let (normal, binormal) = frames[index]
-                let point = path[index]
                 let faceNormal = normal * face.0.y + binormal * face.0.x
-                let u = lengths[min(step, lengths.count - 1)] / max(width, 0.0001)
-                positions.append(point + normal * face.1 + binormal * face.3)
-                positions.append(point + normal * face.2 + binormal * face.4)
-                normals.append(contentsOf: [faceNormal, faceNormal])
-                uvs.append(SIMD2(u, 0))
-                uvs.append(SIMD2(u, 1))
+                let u = lengths[index] / max(width, 0.0001)
+                mesh.addVertex(point + normal * face.1 + binormal * face.3, normal: faceNormal, uv: SIMD2(u, 0))
+                mesh.addVertex(point + normal * face.2 + binormal * face.4, normal: faceNormal, uv: SIMD2(u, 1))
             }
-            for step in 0..<(count - 1) {
+            for step in 0..<(path.count - 1) {
                 let a = base + UInt32(step * 2)
-                indices.append(contentsOf: [a, a + 1, a + 2, a + 1, a + 3, a + 2])
+                mesh.addTriangles(a, a + 1, a + 2, a + 1, a + 3, a + 2)
             }
         }
-        if !closed {
-            for (index, sign) in [(0, Float(-1)), (path.count - 1, Float(1))] {
-                let (normal, binormal) = frames[index]
-                let tangent = simd_normalize(simd_cross(normal, binormal)) * sign
-                let base = UInt32(positions.count)
-                for corner in [(-1, -1), (1, -1), (1, 1), (-1, 1)] as [(Float, Float)] {
-                    positions.append(path[index] + normal * corner.1 * halfThickness + binormal * corner.0 * halfWidth)
-                    normals.append(tangent)
-                    uvs.append(SIMD2(0, 0))
-                }
-                indices.append(contentsOf: sign > 0 ? [base, base + 2, base + 1, base, base + 3, base + 2] : [base, base + 1, base + 2, base, base + 2, base + 3])
-            }
-        }
-        return descriptor(positions, normals, uvs, indices)
-    }
-
-    static func tube(path: [SIMD3<Float>], closed: Bool, widthAxis: SIMD3<Float>, radius: Float, sides: Int = 16) -> MeshDescriptor {
-        let frames = sweepFrames(path: path, closed: closed, widthAxis: widthAxis)
-        var positions: [SIMD3<Float>] = []
-        var normals: [SIMD3<Float>] = []
-        var uvs: [SIMD2<Float>] = []
-        var indices: [UInt32] = []
-        let count = closed ? path.count + 1 : path.count
-        for step in 0..<count {
-            let index = step % path.count
+        for (index, sign) in [(0, Float(-1)), (path.count - 1, Float(1))] {
             let (normal, binormal) = frames[index]
-            for side in 0...sides {
-                let angle = Float(side) / Float(sides) * 2 * .pi
-                let direction = normal * cos(angle) + binormal * sin(angle)
-                positions.append(path[index] + direction * radius)
-                normals.append(direction)
-                uvs.append(SIMD2(Float(step) / Float(count), Float(side) / Float(sides)))
+            let tangent = simd_normalize(simd_cross(normal, binormal)) * sign
+            let base = mesh.nextIndex
+            for corner in [(-1, -1), (1, -1), (1, 1), (-1, 1)] as [(Float, Float)] {
+                mesh.addVertex(
+                    path[index] + normal * corner.1 * halfThickness + binormal * corner.0 * halfWidth,
+                    normal: tangent, uv: SIMD2(0, 0)
+                )
+            }
+            if sign > 0 {
+                mesh.addTriangles(base, base + 2, base + 1, base, base + 3, base + 2)
+            } else {
+                mesh.addTriangles(base, base + 1, base + 2, base, base + 2, base + 3)
             }
         }
-        let ring = UInt32(sides + 1)
-        for step in 0..<UInt32(count - 1) {
-            for side in 0..<UInt32(sides) {
-                let a = step * ring + side
-                indices.append(contentsOf: [a, a + 1, a + ring, a + 1, a + ring + 1, a + ring])
-            }
-        }
-        return descriptor(positions, normals, uvs, indices)
+        return mesh.descriptor
     }
 
-    static func roundedSlab(width: Float, height: Float, depth: Float, cornerRadius: Float, edgeRadius: Float? = nil, rings: Int = 10, cornerSteps: Int = 12) -> MeshDescriptor {
-        let edge = min(edgeRadius ?? depth / 2, depth / 2)
+    static func roundedSlab(width: Float, height: Float, depth: Float, cornerRadius: Float, edgeRadius: Float, rings: Int = 10, cornerSteps: Int) -> MeshDescriptor {
+        let edge = min(edgeRadius, depth / 2)
         let wall = depth / 2 - edge
         let inner = roundedRectOutline(width: width - edge * 2, height: height - edge * 2, radius: max(0.0001, cornerRadius - edge), steps: cornerSteps)
-        var positions: [SIMD3<Float>] = []
-        var normals: [SIMD3<Float>] = []
-        var uvs: [SIMD2<Float>] = []
-        var indices: [UInt32] = []
+        var mesh = MeshBuilder()
         let outlineCount = inner.count
         let half = rings / 2
         let profile = (0...half).map { (-Float.pi / 2 + Float($0) / Float(half) * .pi / 2, -wall) }
@@ -99,9 +90,8 @@ enum MeshSweep {
         for (phi, lift) in profile {
             for point in inner {
                 let normal = SIMD3(point.normal.x * cos(phi), point.normal.y * cos(phi), sin(phi))
-                positions.append(SIMD3(point.position.x, point.position.y, lift) + normal * edge)
-                normals.append(normal)
-                uvs.append(SIMD2(0.5 + positions.last!.x / width, 0.5 - positions.last!.y / height))
+                let position = SIMD3(point.position.x, point.position.y, lift) + normal * edge
+                mesh.addVertex(position, normal: normal, uv: SIMD2(0.5 + position.x / width, 0.5 - position.y / height))
             }
         }
         for ring in 0..<(profile.count - 1) {
@@ -111,29 +101,32 @@ enum MeshSweep {
                 let b = UInt32(ring * outlineCount + next)
                 let c = UInt32((ring + 1) * outlineCount + index)
                 let d = UInt32((ring + 1) * outlineCount + next)
-                indices.append(contentsOf: [a, b, c, b, d, c])
+                mesh.addTriangles(a, b, c, b, d, c)
             }
         }
         for (z, sign) in [(depth / 2, Float(1)), (-depth / 2, Float(-1))] {
-            let center = UInt32(positions.count)
-            positions.append(SIMD3(0, 0, z))
-            normals.append(SIMD3(0, 0, sign))
-            uvs.append(SIMD2(0.5, 0.5))
+            let center = mesh.nextIndex
+            mesh.addVertex(SIMD3(0, 0, z), normal: SIMD3(0, 0, sign), uv: SIMD2(0.5, 0.5))
             for point in inner {
-                positions.append(SIMD3(point.position.x, point.position.y, z))
-                normals.append(SIMD3(0, 0, sign))
-                uvs.append(SIMD2(0.5 + point.position.x / width, 0.5 - point.position.y / height))
+                mesh.addVertex(
+                    SIMD3(point.position.x, point.position.y, z), normal: SIMD3(0, 0, sign),
+                    uv: SIMD2(0.5 + point.position.x / width, 0.5 - point.position.y / height)
+                )
             }
             for index in 0..<UInt32(outlineCount) {
                 let a = center + 1 + index
                 let b = center + 1 + (index + 1) % UInt32(outlineCount)
-                indices.append(contentsOf: sign > 0 ? [center, a, b] : [center, b, a])
+                if sign > 0 {
+                    mesh.addTriangles(center, a, b)
+                } else {
+                    mesh.addTriangles(center, b, a)
+                }
             }
         }
-        return descriptor(positions, normals, uvs, indices)
+        return mesh.descriptor
     }
 
-    static func roundedRectOutline(width: Float, height: Float, radius: Float, steps: Int) -> [(position: SIMD2<Float>, normal: SIMD2<Float>)] {
+    private static func roundedRectOutline(width: Float, height: Float, radius: Float, steps: Int) -> [(position: SIMD2<Float>, normal: SIMD2<Float>)] {
         let radius = min(radius, width / 2, height / 2)
         let corners: [(SIMD2<Float>, Float)] = [
             (SIMD2(width / 2 - radius, height / 2 - radius), 0),
@@ -141,7 +134,7 @@ enum MeshSweep {
             (SIMD2(-width / 2 + radius, -height / 2 + radius), .pi),
             (SIMD2(width / 2 - radius, -height / 2 + radius), 3 * .pi / 2),
         ]
-        var points: [(SIMD2<Float>, SIMD2<Float>)] = []
+        var points: [(position: SIMD2<Float>, normal: SIMD2<Float>)] = []
         for (center, start) in corners {
             for step in 0...steps {
                 let angle = start + Float(step) / Float(steps) * .pi / 2
@@ -149,36 +142,24 @@ enum MeshSweep {
                 points.append((center + normal * radius, normal))
             }
         }
-        return points.map { (position: $0.0, normal: $0.1) }
+        return points
     }
 
-    private static func sweepFrames(path: [SIMD3<Float>], closed: Bool, widthAxis: SIMD3<Float>) -> [(SIMD3<Float>, SIMD3<Float>)] {
+    private static func sweepFrames(path: [SIMD3<Float>], widthAxis: SIMD3<Float>) -> [(SIMD3<Float>, SIMD3<Float>)] {
         path.indices.map { index in
-            let previous = path[closed ? (index - 1 + path.count) % path.count : max(index - 1, 0)]
-            let next = path[closed ? (index + 1) % path.count : min(index + 1, path.count - 1)]
-            let tangent = simd_normalize(next - previous)
+            let tangent = simd_normalize(path[min(index + 1, path.count - 1)] - path[max(index - 1, 0)])
             let normal = simd_normalize(simd_cross(widthAxis, tangent))
             let binormal = simd_normalize(simd_cross(tangent, normal))
             return (normal, binormal)
         }
     }
 
-    private static func arcLengths(_ path: [SIMD3<Float>], closed: Bool) -> [Float] {
+    private static func arcLengths(_ path: [SIMD3<Float>]) -> [Float] {
         var lengths: [Float] = [0]
-        let points = closed ? path + [path[0]] : path
-        for index in 1..<points.count {
-            lengths.append(lengths[index - 1] + simd_distance(points[index], points[index - 1]))
+        for index in 1..<path.count {
+            lengths.append(lengths[index - 1] + simd_distance(path[index], path[index - 1]))
         }
         return lengths
-    }
-
-    private static func descriptor(_ positions: [SIMD3<Float>], _ normals: [SIMD3<Float>], _ uvs: [SIMD2<Float>], _ indices: [UInt32]) -> MeshDescriptor {
-        var descriptor = MeshDescriptor()
-        descriptor.positions = MeshBuffers.Positions(positions)
-        descriptor.normals = MeshBuffers.Normals(normals)
-        descriptor.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
-        descriptor.primitives = .triangles(indices)
-        return descriptor
     }
 }
 #endif
@@ -196,7 +177,6 @@ struct PreparedDevices {
 enum DeviceModels {
     private static var preparation: Task<PreparedDevices, Never>?
     private static let bakedName = "Devices"
-    private static let bakedDevices: [DataSourceDevice] = [.appleWatch, .fitbit]
     private static let lightingName = "lighting"
 
     @discardableResult
@@ -206,7 +186,7 @@ enum DeviceModels {
             var prepared = PreparedDevices()
             guard let url = Bundle.main.url(forResource: bakedName, withExtension: "reality"),
                   let baked = try? await Entity(contentsOf: url) else { return prepared }
-            for device in bakedDevices {
+            for device in DataSourceDevice.allCases {
                 prepared.models[device] = baked.findEntity(named: device.rawValue)
             }
             prepared.lighting = baked.findEntity(named: lightingName)
@@ -236,12 +216,10 @@ enum DeviceModels {
     #if DEBUG
     static func bake() async {
         let root = Entity()
-        let watch = await appleWatch()
-        watch.name = DataSourceDevice.appleWatch.rawValue
-        root.addChild(watch)
-        let fitbit = await fitbitAir()
-        fitbit.name = DataSourceDevice.fitbit.rawValue
-        root.addChild(fitbit)
+        for (device, model) in [(DataSourceDevice.appleWatch, await appleWatch()), (.fitbit, await fitbitAir())] {
+            model.name = device.rawValue
+            root.addChild(model)
+        }
         let light = Entity()
         light.name = lightingName
         if let studio = studioEnvironment(), let environment = try? await EnvironmentResource(equirectangular: studio) {
@@ -327,32 +305,25 @@ enum DeviceModels {
             let overlapping = eased(Float(step - count - holderEnd) / Float(ramp))
             return loop[step % count] + outward(step % count) * lift * (leaving + overlapping)
         }
-        await root.addChild(model(MeshSweep.strip(path: band, closed: false, widthAxis: [1, 0, 0], width: bandWidth, thickness: bandThickness), fabric))
-        await root.addChild(model(MeshSweep.strip(path: Array(band.suffix(4)), closed: false, widthAxis: [1, 0, 0], width: bandWidth + 0.0003, thickness: bandThickness * 1.08), trim))
+        await root.addChild(model(MeshSweep.strip(path: band, widthAxis: [1, 0, 0], width: bandWidth, thickness: bandThickness), fabric))
+        await root.addChild(model(MeshSweep.strip(path: Array(band.suffix(4)), widthAxis: [1, 0, 0], width: bandWidth + 0.0003, thickness: bandThickness * 1.08), trim))
 
-        let black = matte(UIColor(white: 0.03, alpha: 1), roughness: 0.4)
         let frame = matte(UIColor(white: 0.055, alpha: 1), roughness: 0.6)
         let clasp = Entity()
         let clearance = bandThickness / 2 + 0.0011
-        let bar = await model(
+        await clasp.addChild(model(
             MeshSweep.roundedSlab(width: bandWidth + 0.0036, height: 0.0036, depth: 0.0017, cornerRadius: 0.0017, edgeRadius: 0.0008, cornerSteps: 10),
-            frame
-        )
-        bar.position.z = clearance
-        clasp.addChild(bar)
-        let base = await model(
+            frame, at: [0, 0, clearance]
+        ))
+        await clasp.addChild(model(
             MeshSweep.roundedSlab(width: bandWidth + 0.0036, height: 0.0060, depth: 0.0024, cornerRadius: 0.0017, edgeRadius: 0.0008, cornerSteps: 10),
-            frame
-        )
-        base.position = [0, -0.0014, -clearance - 0.0002]
-        clasp.addChild(base)
+            frame, at: [0, -0.0014, -clearance - 0.0002]
+        ))
         for side in [Float(-1), 1] {
-            let post = await model(
+            await clasp.addChild(model(
                 MeshSweep.roundedSlab(width: 0.0016, height: 0.0034, depth: clearance * 2 + 0.0014, cornerRadius: 0.0007, edgeRadius: 0.0007, rings: 6, cornerSteps: 6),
-                frame
-            )
-            post.position = [side * (bandWidth / 2 + 0.0010), 0, 0]
-            clasp.addChild(post)
+                frame, at: [side * (bandWidth / 2 + 0.0010), 0, 0]
+            ))
         }
         let claspNormal = outward(buckleIndex)
         clasp.orientation = simd_quatf(angle: atan2(-claspNormal.y, claspNormal.z) * 1.35, axis: [1, 0, 0])
@@ -361,27 +332,26 @@ enum DeviceModels {
 
         let inner = front - bandThickness / 2
         let holderDepth: Float = 0.0033
-        let holder = await model(
+        await root.addChild(model(
             MeshSweep.roundedSlab(width: 0.0186, height: 0.0396, depth: holderDepth, cornerRadius: 0.0080, edgeRadius: 0.0010, cornerSteps: 18),
-            frame
-        )
-        holder.position.z = inner - holderDepth / 2
-        root.addChild(holder)
+            frame, at: [0, 0, inner - holderDepth / 2]
+        ))
         let reach: Float = 0.0038
-        let pod = await model(
+        await root.addChild(model(
             MeshSweep.roundedSlab(width: 0.0152, height: 0.0349, depth: reach + 0.0012, cornerRadius: 0.0076, edgeRadius: 0.0012, rings: 12, cornerSteps: 18),
-            matte(UIColor(white: 0.025, alpha: 1), roughness: 0.32)
-        )
-        pod.position.z = inner + 0.0012 - (reach + 0.0012) / 2
-        root.addChild(pod)
-        let window = await model(
+            matte(UIColor(white: 0.025, alpha: 1), roughness: 0.32), at: [0, 0, inner + 0.0012 - (reach + 0.0012) / 2]
+        ))
+        await root.addChild(model(
             MeshSweep.roundedSlab(width: 0.0118, height: 0.0306, depth: 0.0010, cornerRadius: 0.0059, edgeRadius: 0.0004, rings: 6, cornerSteps: 16),
-            glossy(UIColor(white: 0.01, alpha: 1))
-        )
-        window.position.z = inner - reach + 0.00042
-        root.addChild(window)
+            glossy(UIColor(white: 0.01, alpha: 1)), at: [0, 0, inner - reach + 0.00042]
+        ))
         let sensorDepth = inner - reach - 0.00012
-        let facingWrist = simd_quatf(angle: .pi, axis: [0, 1, 0])
+        func addFacingWrist(_ mesh: MeshResource, _ material: any RealityKit.Material, offset: Float) {
+            let entity = ModelEntity(mesh: mesh, materials: [material])
+            entity.orientation = simd_quatf(angle: .pi, axis: [0, 1, 0])
+            entity.position = [0, offset, sensorDepth]
+            root.addChild(entity)
+        }
         let emitter = matte(UIColor(red: 0.42, green: 0.05, blue: 0.05, alpha: 1), roughness: 0.35)
         let sensors: [(Float, any RealityKit.Material)] = [
             (0.0032, matte(UIColor(white: 0.16, alpha: 1), roughness: 0.35)),
@@ -390,16 +360,13 @@ enum DeviceModels {
             (-0.0031, emitter)
         ]
         for (offset, material) in sensors {
-            let sensor = ModelEntity(mesh: .generatePlane(width: 0.0027, height: 0.0015, cornerRadius: 0.0004), materials: [material])
-            sensor.orientation = facingWrist
-            sensor.position = [0, offset, sensorDepth]
-            root.addChild(sensor)
+            addFacingWrist(.generatePlane(width: 0.0027, height: 0.0015, cornerRadius: 0.0004), material, offset: offset)
         }
         for offset in [Float(0.0060), -0.0059] {
-            let contact = ModelEntity(mesh: .generatePlane(width: 0.0009, height: 0.0009, cornerRadius: 0.00045), materials: [metal(UIColor(white: 0.75, alpha: 1), roughness: 0.3)])
-            contact.orientation = facingWrist
-            contact.position = [0, offset, sensorDepth]
-            root.addChild(contact)
+            addFacingWrist(
+                .generatePlane(width: 0.0009, height: 0.0009, cornerRadius: 0.00045),
+                metal(UIColor(white: 0.75, alpha: 1), roughness: 0.3), offset: offset
+            )
         }
         return root
     }
@@ -425,9 +392,13 @@ enum DeviceModels {
     }
 
     #if DEBUG
-    private static func model(_ descriptor: MeshDescriptor, _ material: any RealityKit.Material) async -> ModelEntity {
+    private static func model(
+        _ descriptor: MeshDescriptor, _ material: any RealityKit.Material, at position: SIMD3<Float> = .zero
+    ) async -> ModelEntity {
         let mesh = (try? await MeshResource(from: [descriptor])) ?? .generateBox(size: 0.001)
-        return ModelEntity(mesh: mesh, materials: [material])
+        let entity = ModelEntity(mesh: mesh, materials: [material])
+        entity.position = position
+        return entity
     }
 
     private static func brightness(_ color: UIColor) -> CGFloat {
@@ -437,27 +408,24 @@ enum DeviceModels {
     }
 
     private static func metal(_ color: UIColor, roughness: Float) -> PhysicallyBasedMaterial {
-        var material = PhysicallyBasedMaterial()
-        material.baseColor = .init(tint: color)
-        material.metallic = 1.0
-        material.roughness = .init(floatLiteral: roughness)
-        return material
+        surface(color, metallic: 1, roughness: roughness)
+    }
+
+    private static func matte(_ color: UIColor, roughness: Float) -> PhysicallyBasedMaterial {
+        surface(color, metallic: 0, roughness: roughness)
     }
 
     private static func glossy(_ color: UIColor) -> PhysicallyBasedMaterial {
-        var material = PhysicallyBasedMaterial()
-        material.baseColor = .init(tint: color)
-        material.metallic = 0.0
-        material.roughness = 0.08
+        var material = surface(color, metallic: 0, roughness: 0.08)
         material.clearcoat = 1.0
         material.clearcoatRoughness = 0.02
         return material
     }
 
-    private static func matte(_ color: UIColor, roughness: Float) -> PhysicallyBasedMaterial {
+    private static func surface(_ color: UIColor, metallic: Float, roughness: Float) -> PhysicallyBasedMaterial {
         var material = PhysicallyBasedMaterial()
         material.baseColor = .init(tint: color)
-        material.metallic = 0.0
+        material.metallic = .init(floatLiteral: metallic)
         material.roughness = .init(floatLiteral: roughness)
         return material
     }
@@ -537,11 +505,15 @@ enum DeviceModels {
         return material
     }
 
-    private static func displayImage() -> CGImage? {
-        let size = CGSize(width: 512, height: 600)
+    private static func drawing(_ size: CGSize, actions: (UIGraphicsImageRendererContext) -> Void) -> CGImage? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+        return UIGraphicsImageRenderer(size: size, format: format).image(actions: actions).cgImage
+    }
+
+    private static func displayImage() -> CGImage? {
+        let size = CGSize(width: 512, height: 600)
+        return drawing(size) { context in
             UIColor.black.setFill()
             context.fill(CGRect(origin: .zero, size: size))
             let time = NSAttributedString(string: "10:09", attributes: [
@@ -567,14 +539,11 @@ enum DeviceModels {
                 arc.stroke()
             }
         }
-        return image.cgImage
     }
 
     private static func studioEnvironment() -> CGImage? {
         let size = CGSize(width: 512, height: 256)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+        return drawing(size) { context in
             let space = CGColorSpaceCreateDeviceRGB()
             let wash = [UIColor(red: 0.20, green: 0.22, blue: 0.32, alpha: 1).cgColor, UIColor(red: 0.03, green: 0.04, blue: 0.08, alpha: 1).cgColor]
             if let gradient = CGGradient(colorsSpace: space, colors: wash as CFArray, locations: [0, 1]) {
@@ -592,7 +561,6 @@ enum DeviceModels {
                 UIBezierPath(roundedRect: frame, cornerRadius: 12).fill()
             }
         }
-        return image.cgImage
     }
     #endif
 }
@@ -620,14 +588,29 @@ private extension Entity {
     }
 }
 
+private enum StageCamera {
+    static let visibleHeight = 2 * distance * tan(fieldOfView * .pi / 360)
+    private static let distance: Float = 1
+    private static let fieldOfView: Float = 15
+
+    @MainActor static func make() -> PerspectiveCamera {
+        let camera = PerspectiveCamera()
+        camera.camera.fieldOfViewInDegrees = fieldOfView
+        camera.position = [0, 0, distance]
+        return camera
+    }
+
+    static func tilted(yaw: Float) -> simd_quatf {
+        simd_quatf(angle: 0.18, axis: [1, 0, 0]) * simd_quatf(angle: yaw, axis: [0, 1, 0])
+    }
+}
+
 struct DeviceStageView: View {
     let slots: [DataSourceDevice: CGRect]
     let size: CGSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = Date()
 
-    private static let cameraDistance: Float = 1
-    private static let fieldOfView: Float = 15
     private static let restingScale: Float = 0.0005
 
     private var showing: Bool { !slots.isEmpty }
@@ -637,16 +620,13 @@ struct DeviceStageView: View {
             let yaw = Float(-0.55 + (reduceMotion ? 0 : timeline.date.timeIntervalSince(appeared) * 0.32))
             RealityView { content in
                 content.camera = .virtual
-                let camera = PerspectiveCamera()
-                camera.camera.fieldOfViewInDegrees = Self.fieldOfView
-                camera.position = [0, 0, Self.cameraDistance]
-                content.add(camera)
+                content.add(StageCamera.make())
                 let stage = await DeviceModels.stage()
                 stage.name = "stage"
                 content.add(stage)
             } update: { content in
                 guard size.height > 0, let stage = content.entities.first(where: { $0.name == "stage" }) else { return }
-                let pointsPerMetre = Float(size.height) / (2 * Self.cameraDistance * tan(Self.fieldOfView * .pi / 360))
+                let pointsPerMetre = Float(size.height) / StageCamera.visibleHeight
                 for device in DataSourceDevice.allCases {
                     guard let pivot = stage.findEntity(named: device.rawValue), let reach = pivot.components[DeviceReach.self] else { continue }
                     guard let slot = slots[device] else {
@@ -656,7 +636,7 @@ struct DeviceStageView: View {
                     }
                     pivot.position = [Float(slot.midX - size.width / 2) / pointsPerMetre, Float(size.height / 2 - slot.midY) / pointsPerMetre, 0]
                     pivot.scale = SIMD3(repeating: Float(min(slot.width, slot.height)) * 1.12 / (2 * reach.value * pointsPerMetre))
-                    pivot.orientation = simd_quatf(angle: 0.18, axis: [1, 0, 0]) * simd_quatf(angle: yaw, axis: [0, 1, 0])
+                    pivot.orientation = StageCamera.tilted(yaw: yaw)
                 }
             }
         }
@@ -677,18 +657,14 @@ struct DeviceStillView: View {
             (isWhite ? Color.white : Color.black).ignoresSafeArea()
             RealityView { content in
                 content.camera = .virtual
-                let camera = PerspectiveCamera()
-                camera.camera.fieldOfViewInDegrees = 15
-                camera.position = [0, 0, 1]
-                content.add(camera)
+                content.add(StageCamera.make())
                 let stage = await DeviceModels.stage()
                 for other in DataSourceDevice.allCases where other != device {
                     stage.findEntity(named: other.rawValue)?.isEnabled = false
                 }
                 if let pivot = stage.findEntity(named: device.rawValue), let reach = pivot.components[DeviceReach.self] {
-                    let visibleHeight = 2 * tan(Float(15) * .pi / 360)
-                    pivot.scale = SIMD3(repeating: visibleHeight * 0.44 / reach.value)
-                    pivot.orientation = simd_quatf(angle: 0.18, axis: [1, 0, 0]) * simd_quatf(angle: yaw, axis: [0, 1, 0])
+                    pivot.scale = SIMD3(repeating: StageCamera.visibleHeight * 0.44 / reach.value)
+                    pivot.orientation = StageCamera.tilted(yaw: yaw)
                 }
                 content.add(stage)
             }
