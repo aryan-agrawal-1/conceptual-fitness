@@ -139,6 +139,31 @@ final class WorkoutSavingTests: XCTestCase {
         XCTAssertEqual(store.draftStatus, .syncing)
     }
 
+    func testAWorkoutDeletedElsewhereCanBeDiscarded() async throws {
+        let store = try await startedStore()
+        AuthStubProtocol.respond(to: "DELETE \(workout)", status: 404, body: #"{"detail": "Workout not found"}"#)
+
+        let discarded = await store.discardDraft()
+
+        XCTAssertTrue(discarded)
+        XCTAssertNil(store.draft)
+        XCTAssertNil(makeStore().draft)
+    }
+
+    func testAWorkoutIsKeptWhenTheServerCannotDeleteIt() async throws {
+        let store = try await startedStore()
+        for status in [nil, 500] {
+            if let status {
+                AuthStubProtocol.respond(to: "DELETE \(workout)", status: status, body: "{}")
+            } else {
+                AuthStubProtocol.fail("DELETE \(workout)")
+            }
+            let discarded = await store.discardDraft()
+            XCTAssertFalse(discarded)
+            XCTAssertNotNil(store.draft)
+        }
+    }
+
     private func startedStore() async throws -> FitnessStore {
         let store = makeStore()
         XCTAssertTrue(store.startWorkout())

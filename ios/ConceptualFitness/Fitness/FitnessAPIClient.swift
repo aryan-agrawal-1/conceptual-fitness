@@ -131,7 +131,11 @@ struct FitnessAPIClient {
         }
         var request = URLRequest(url: url)
         request.httpMethod = "DELETE"
-        _ = try await authStore.authenticatedData(for: request)
+        do {
+            _ = try await authStore.authenticatedData(for: request)
+        } catch let error as HTTPResponseError where error.statusCode == 404 {
+            return
+        }
     }
 
     func updateRoutine(_ routine: FitnessRoutine, from draft: LocalWorkoutDraft) async throws -> FitnessRoutine {
