@@ -110,8 +110,9 @@ final class JournalStore: ObservableObject {
 
     private func replaceEntry(_ behaviour: String, day: String, with response: JournalResponseData?) -> Bool {
         var next = snapshot
+        let previous = snapshot.entries.first { $0.behaviourId == behaviour && $0.journalDate == day }
         next.replaceEntry(with: JournalEntryData(
-            journalDate: day, behaviourId: behaviour, editedAt: nextStamp(),
+            journalDate: day, behaviourId: behaviour, editedAt: Self.stamp(after: previous?.editedAt),
             mutationId: UUID().uuidString.lowercased(), deleted: response == nil, response: response, pending: true))
         withdrawCompletionIfNeeded(day, in: &next)
         return commit(next)
@@ -127,8 +128,8 @@ final class JournalStore: ObservableObject {
     func complete(day: String) -> Bool {
         guard JournalDailyList.reachedTarget(JournalDailyList.loggedCount(snapshot, day: day)) else { return false }
         var next = snapshot
-        let stamp = nextStamp()
         let existing = completion(day: day)
+        let stamp = Self.stamp(after: existing?.editedAt)
         next.completions.removeAll { $0.journalDate == day }
         next.completions.append(JournalCompletionData(
             journalDate: day, completed: true, firstCompletedAt: existing?.firstCompletedAt ?? stamp,
@@ -145,15 +146,17 @@ final class JournalStore: ObservableObject {
         guard let index = next.completions.firstIndex(where: { $0.journalDate == day && $0.completed }),
               !JournalDailyList.reachedTarget(JournalDailyList.loggedCount(next, day: day)) else { return }
         next.completions[index].completed = false
-        next.completions[index].editedAt = nextStamp()
+        next.completions[index].editedAt = Self.stamp(after: next.completions[index].editedAt)
         next.completions[index].mutationId = UUID().uuidString.lowercased()
         next.completions[index].pending = true
     }
 
     func set(_ key: String, value: Bool) {
         var next = snapshot
+        let previous = snapshot.preferences.first { $0.key == key }
         next.preferences.removeAll { $0.key == key }
-        next.preferences.append(JournalSettingData(key: key, value: value, editedAt: nextStamp(),
+        next.preferences.append(JournalSettingData(key: key, value: value,
+                                                   editedAt: Self.stamp(after: previous?.editedAt),
                                                    mutationId: UUID().uuidString.lowercased(), pending: true))
         _ = commit(next)
     }
@@ -206,8 +209,17 @@ final class JournalStore: ObservableObject {
                 let pendingSettings = Array(snapshot.preferences.filter(\.pending).prefix(100))
                 let pendingCompletions = Array(snapshot.completions.filter(\.pending).prefix(100))
                 if !pendingEntries.isEmpty || !pendingSettings.isEmpty || !pendingCompletions.isEmpty {
-                    let receipt: JournalReceipt = try await send(JournalPush(
-                        entries: pendingEntries, preferences: pendingSettings, completions: pendingCompletions))
+                    let push = JournalPush(
+                        entries: pendingEntries, preferences: pendingSettings, completions: pendingCompletions)
+                    let receipt: JournalReceipt
+                    do {
+                        receipt = try await send(push)
+                    } catch let error as HTTPResponseError where error.code == "clock_ahead" {
+                        // The server has saved every change except the ones dated ahead of it.
+                        try await pullChanges()
+                        guard redateFutureChanges(in: push) || syncAgain else { throw error }
+                        continue
+                    }
                     guard await persist(applying: { $0.merge(receipt.acknowledgements) }) else { return }
                     try await pullChanges()
                 }
@@ -283,12 +295,17 @@ final class JournalStore: ObservableObject {
             .appendingPathComponent("Journal", isDirectory: true).appendingPathComponent("\(userID).json")
     }
 
-    private func nextStamp() -> String {
-        var latest = Date.distantPast
-        for entry in snapshot.entries { latest = max(latest, JournalCoding.instant(entry.editedAt)) }
-        for setting in snapshot.preferences { latest = max(latest, JournalCoding.instant(setting.editedAt)) }
-        for completion in snapshot.completions { latest = max(latest, JournalCoding.instant(completion.editedAt)) }
-        return JournalCoding.timestamp(max(Date(), latest.addingTimeInterval(0.001)))
+    /// An edit must be dated after the one it replaces, or the older one would win.
+    private static func stamp(after previous: String?) -> String {
+        let earliest = previous.map { JournalCoding.instant($0).addingTimeInterval(0.001) } ?? .distantPast
+        return JournalCoding.timestamp(max(Date(), earliest))
+    }
+
+    /// Changes made while this device's clock was ahead can sync once they carry the corrected time.
+    /// Returns false when nothing could be redated, which means the clock is still ahead.
+    private func redateFutureChanges(in push: JournalPush) -> Bool {
+        var next = snapshot
+        return next.redate(push.mutationIDs, laterThan: Date()) && persist(next)
     }
 
     private func scheduleSync() {
