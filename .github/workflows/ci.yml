@@ -39,9 +39,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and test
-        run: |
-          xcodebuild test \
-            -project ios/ConceptualFitness.xcodeproj \
-            -scheme ConceptualFitness \
-            -destination "platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2" \
-            CODE_SIGNING_ALLOWED=NO
+        env:
+          TEST_SIMULATOR: iPhone 18 Pro
+        run: scripts/test-ios.sh
