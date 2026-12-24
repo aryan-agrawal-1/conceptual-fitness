@@ -30,16 +30,19 @@ struct VO2MaxDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 VO2SummaryPanel(detail: detail, points: displayPoints, timeframe: timeframe)
                 VO2ChartPanel(points: displayPoints, timeframe: timeframe)
-                MetricExplanationPanel(
+                DetailSection(
                     title: "What VO2 Max Means",
                     systemImage: "lungs.fill",
-                    paragraphs: [
-                        "VO2 Max estimates the maximum oxygen your body can use during hard exercise. Higher values generally reflect stronger cardiorespiratory fitness.",
-                        "Wearable estimates are best used as a long-term direction, not as a lab-grade measurement or a daily readiness signal."
-                    ],
-                    titleSpacing: 12,
+                    spacing: 12,
                     cornerRadius: 18
-                )
+                ) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ExplanationParagraphs(paragraphs: [
+                            "VO2 Max estimates the maximum oxygen your body can use during hard exercise. Higher values generally reflect stronger cardiorespiratory fitness.",
+                            "Wearable estimates are best used as a long-term direction, not as a lab-grade measurement or a daily readiness signal."
+                        ])
+                    }
+                }
                 VO2EstimateContextPanel(detail: detail, points: displayPoints, timeframe: timeframe)
                 VO2HowToPanel(hasEstimate: detail.latestEstimate != nil)
             }

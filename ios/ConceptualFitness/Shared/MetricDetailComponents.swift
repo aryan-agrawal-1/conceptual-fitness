@@ -83,23 +83,22 @@ struct MetricExplanationPanel: View {
     let title: String
     let systemImage: String
     let paragraphs: [String]
-    var titleSpacing: CGFloat = 10
-    var cornerRadius: CGFloat = 20
 
     var body: some View {
-        DetailSection(
-            title: title,
-            systemImage: systemImage,
-            spacing: titleSpacing,
-            cornerRadius: cornerRadius
-        ) {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(paragraphs, id: \.self) { paragraph in
-                    Text(paragraph)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
+        DetailSection(title: title, systemImage: systemImage, spacing: 10) {
+            ExplanationParagraphs(paragraphs: paragraphs)
+        }
+    }
+}
+
+struct ExplanationParagraphs: View {
+    let paragraphs: [String]
+
+    var body: some View {
+        ForEach(paragraphs, id: \.self) { paragraph in
+            Text(paragraph)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
         }
     }
 }
