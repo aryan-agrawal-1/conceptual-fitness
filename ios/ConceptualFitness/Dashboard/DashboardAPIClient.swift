@@ -1,7 +1,18 @@
 import Foundation
 
+enum Backend {
+    static let url: URL = {
+        #if DEBUG
+        if let testURL = ProcessInfo.processInfo.environment["FITNESS_TEST_API_URL"].flatMap(URL.init(string:)) {
+            return testURL
+        }
+        #endif
+        return URL(string: "http://127.0.0.1:8000")!
+    }()
+}
+
 struct DashboardAPIClient {
-    var baseURL: URL = URL(string: "http://127.0.0.1:8000")!
+    var baseURL: URL = Backend.url
     var session: URLSession = .shared
     var authStore: AuthStore?
     var userID: String?
