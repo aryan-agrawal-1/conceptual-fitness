@@ -225,7 +225,11 @@ class SourceSync:
             async for points, next_page_token in self.client.iter_data_point_pages_with_tokens(
                 spec.data_type,
                 self.access_token,
-                filter_expr=_filter_for_range(spec.filter_time_path, chunk_start, chunk_end),
+                filter_expr=_filter_for_range(
+                    spec.filter_time_path,
+                    self._range_start(chunk_start),
+                    self._range_end(chunk_end),
+                ),
                 prefer_reconcile=spec.prefer_reconcile,
                 page_size=spec.page_size,
                 page_token=self._saved_page_token(chunk_start, chunk_end),
@@ -336,10 +340,7 @@ class SourceSync:
         return filtered
 
     def _range_start(self, value: Bound) -> datetime:
-        if self.spec.filter_time_path.endswith("physical_time"):
-            zone = UTC
-        else:
-            zone = account_timezone(self.session, self.account)
+        zone = account_timezone(self.session, self.account)
         if isinstance(value, datetime):
             return ensure_aware(value, zone).astimezone(zone)
         return datetime.combine(value, time.min, tzinfo=zone)
@@ -380,10 +381,7 @@ def _timestamp_chunks(
     return chunks
 
 
-def _filter_for_range(filter_time_path: str, start: Bound, end: Bound) -> str:
-    if not isinstance(start, datetime):
-        start = datetime.combine(start, time.min)
-        end = datetime.combine(end + timedelta(days=1), time.min)
+def _filter_for_range(filter_time_path: str, start: datetime, end: datetime) -> str:
     start_value = _filter_value(filter_time_path, start)
     end_value = _filter_value(filter_time_path, end)
     return f'{filter_time_path} >= "{start_value}" AND {filter_time_path} < "{end_value}"'

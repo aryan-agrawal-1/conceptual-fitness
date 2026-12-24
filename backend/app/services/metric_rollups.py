@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -18,6 +18,7 @@ from app.models import (
     MetricSample,
     RawHealthRecord,
 )
+from app.services.health_dates import get_or_create_profile, timezone_for_profile
 
 
 HIGH_VOLUME_DATA_TYPES = {
@@ -129,18 +130,22 @@ def replace_high_volume_rollups(
     range_end: datetime,
 ) -> int:
     user_id = account.user_id
-    bucket_start = _floor(range_start, MINUTE)
-    bucket_end = _ceil(range_end, MINUTE)
-    affected_dates = _dates_in_range(bucket_start, bucket_end)
+    zone = timezone_for_profile(get_or_create_profile(session, user_id))
+    bucket_start = _floor(range_start, MINUTE, zone)
+    bucket_end = _ceil(range_end, MINUTE, zone)
+    affected_dates = _dates_in_range(range_start, range_end)
     affected_dates.update(record.civil_date for record in records if record.civil_date is not None)
 
     _delete_buckets(session, MetricMinuteRollup, user_id, metric, bucket_start, bucket_end)
     if metric in MINUTE_ROLLUP_METRICS:
-        _insert_buckets(session, MetricMinuteRollup, _minute_aggregates(user_id, records))
+        _insert_buckets(session, MetricMinuteRollup, _minute_aggregates(user_id, records, zone))
     if metric in HOURLY_ROLLUP_METRICS:
-        hour_start, hour_end = _floor(range_start, HOUR), _ceil(range_end, HOUR)
-        _delete_buckets(session, MetricHourlyRollup, user_id, metric, hour_start, hour_end)
-        _insert_buckets(session, MetricHourlyRollup, _hourly_aggregates(user_id, records))
+        # Hours used to start on the UTC hour. In a half-hour time zone the last of those
+        # overlaps the first local hour, so clear it as well.
+        first_overlap = _floor(range_start, HOUR, zone) - HOUR + timedelta(microseconds=1)
+        hour_end = _ceil(range_end, HOUR, zone)
+        _delete_buckets(session, MetricHourlyRollup, user_id, metric, first_overlap, hour_end)
+        _insert_buckets(session, MetricHourlyRollup, _hourly_aggregates(user_id, records, zone))
 
     if metric in HOURLY_ROLLUP_METRICS:
         daily = _daily_aggregates_from_buckets(
@@ -231,16 +236,20 @@ def cleanup_high_volume_storage(session: Session, *, today: date) -> dict[str, i
     }
 
 
-def _minute_aggregates(user_id: str, records: list[HighVolumeRecord]) -> list[_Aggregate]:
+def _minute_aggregates(
+    user_id: str, records: list[HighVolumeRecord], zone: tzinfo
+) -> list[_Aggregate]:
     return _aggregate_records(
-        user_id, records, lambda record: _bucket_values(record, MINUTE), split_sources=False
+        user_id, records, lambda record: _bucket_values(record, MINUTE, zone), split_sources=False
     )
 
 
-def _hourly_aggregates(user_id: str, records: list[HighVolumeRecord]) -> list[_Aggregate]:
+def _hourly_aggregates(
+    user_id: str, records: list[HighVolumeRecord], zone: tzinfo
+) -> list[_Aggregate]:
     return _preferred_sources(
         _aggregate_records(
-            user_id, records, lambda record: _bucket_values(record, HOUR), split_sources=True
+            user_id, records, lambda record: _bucket_values(record, HOUR, zone), split_sources=True
         )
     )
 
@@ -304,16 +313,18 @@ def _day_values(record: HighVolumeRecord) -> list[tuple[date, float]]:
     return [(day, record.value)] if day else []
 
 
-def _bucket_values(record: HighVolumeRecord, width: timedelta) -> list[tuple[datetime, float]]:
+def _bucket_values(
+    record: HighVolumeRecord, width: timedelta, zone: tzinfo
+) -> list[tuple[datetime, float]]:
     if record.observed_at is not None:
-        return [(_floor(record.observed_at, width), record.value)]
+        return [(_floor(record.observed_at, width, zone), record.value)]
     if record.start_time is None or record.end_time is None or record.end_time <= record.start_time:
         return []
     duration = (record.end_time - record.start_time).total_seconds()
     if width == MINUTE and record.metric in MOVEMENT_MINUTE_METRICS and duration > 60:
         return []
     values: list[tuple[datetime, float]] = []
-    bucket = _floor(record.start_time, width)
+    bucket = _floor(record.start_time, width, zone)
     while bucket < record.end_time:
         next_bucket = bucket + width
         overlap = min(record.end_time, next_bucket) - max(record.start_time, bucket)
@@ -429,14 +440,20 @@ def _replace_daily_rollups(
         session.add(MetricDailyRollup(metadata_json={}, **_rollup_columns(aggregate, now)))
 
 
-def _floor(value: datetime, width: timedelta) -> datetime:
-    minute = 0 if width == HOUR else value.minute
-    return value.replace(minute=minute, second=0, microsecond=0)
+def _floor(value: datetime, width: timedelta, zone: tzinfo) -> datetime:
+    """Buckets start on the user's local clock, so an hour never spans two local days."""
+    is_aware = value.tzinfo is not None
+    local = value.astimezone(zone) if is_aware else value
+    minute = 0 if width == HOUR else local.minute
+    floored = local.replace(minute=minute, second=0, microsecond=0)
+    return floored.astimezone(UTC) if is_aware else floored
 
 
-def _ceil(value: datetime, width: timedelta) -> datetime:
-    floored = _floor(value, width)
-    return floored if floored == value else floored + width
+def _ceil(value: datetime, width: timedelta, zone: tzinfo) -> datetime:
+    floored = _floor(value, width, zone)
+    # Python never calls a skipped or repeated local time equal to the same instant in UTC.
+    instant = value.astimezone(UTC) if value.tzinfo is not None else value
+    return floored if floored == instant else floored + width
 
 
 def _dates_in_range(start: datetime, end: datetime) -> set[date]:

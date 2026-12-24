@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
@@ -44,6 +44,16 @@ def local_date_for_profile(profile: UserProfile, instant: datetime | None = None
     if value.tzinfo is None:
         value = value.replace(tzinfo=ZoneInfo(DEFAULT_TIMEZONE))
     return value.astimezone(timezone_for_profile(profile)).date()
+
+
+def parse_utc_offset(value: object) -> timezone | None:
+    """Reads the provider's offset format, such as "3600s"."""
+    if not isinstance(value, str) or not value.endswith("s"):
+        return None
+    try:
+        return timezone(timedelta(seconds=float(value[:-1])))
+    except (ValueError, OverflowError):
+        return None
 
 
 def local_week_start(day: date) -> date:
