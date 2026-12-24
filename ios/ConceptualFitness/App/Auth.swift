@@ -185,7 +185,7 @@ final class AuthStore: ObservableObject {
     }
 
     init(
-        baseURL: URL = URL(string: "http://127.0.0.1:8000")!,
+        baseURL: URL = Backend.url,
         session: URLSession = .shared,
         keychain: KeychainStore = KeychainStore(),
         signingKeys: DeviceSigningKeyStore = DeviceSigningKeyStore()
