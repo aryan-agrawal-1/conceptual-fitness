@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -33,12 +34,23 @@ def wait_for_turn(lock, command):
     lock.flush()
 
 
+def start_in_own_group():
+    os.setpgrp()
+    os.nice(LOW_PRIORITY)
+
+
 def run(command):
     process = subprocess.Popen(
-        command, env={**os.environ, QUEUED: "1"}, preexec_fn=lambda: os.nice(LOW_PRIORITY),
+        command, env={**os.environ, QUEUED: "1"}, preexec_fn=start_in_own_group,
     )
+
+    def stop_group(received, frame):
+        with suppress(ProcessLookupError, PermissionError):
+            if process.returncode is None:
+                os.killpg(process.pid, received)
+
     for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(stop, lambda received, frame: process.send_signal(received))
+        signal.signal(stop, stop_group)
     status = process.wait()
     return 128 - status if status < 0 else status
 
@@ -48,7 +60,7 @@ def main():
     if not command:
         print("scripts/one-at-a-time.py COMMAND [ARGUMENT...]", file=sys.stderr)
         return 2
-    if QUEUED in os.environ:
+    if os.environ.get(QUEUED):
         os.execvp(command[0], command)
     with lock_path().open("a+") as lock:
         wait_for_turn(lock, command)

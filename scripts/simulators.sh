@@ -24,7 +24,7 @@ is_booted() {
 require_free_simulator() {
   local booted
   booted=$(xcrun simctl list devices booted | grep '(Booted)' || true)
-  if is_booted "$1"; then
+  if [[ $booted == *"$1"* ]]; then
     return
   fi
   if [ "$(grep -c . <<<"$booted")" -ge "$max_booted_simulators" ]; then

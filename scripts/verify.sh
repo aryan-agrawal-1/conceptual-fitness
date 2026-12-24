@@ -249,16 +249,19 @@ call_api() {
 }
 
 open_app() {
-  local token user_id simulator
+  local token user_id simulator already_booted=
   local built_app=$derived_data/Build/Products/Debug-iphonesimulator/ConceptualFitness.app
   local verify_app=$derived_data/Verify.app
   token=$(session_value access_token)
   user_id=$(session_value app_user_id)
   simulator=$(find_simulator "$simulator_name")
   [ -n "$simulator" ] || fail "No installed simulator is called $simulator_name"
+  if [ -z "${HEAVY_WORK_QUEUED:-}" ]; then
+    exec "$checkout/scripts/one-at-a-time.py" "$checkout/scripts/verify.sh" open "$@"
+  fi
   require_free_simulator "$simulator"
 
-  "$checkout/scripts/one-at-a-time.py" xcodebuild build -quiet \
+  xcodebuild build -quiet \
     -project "$checkout/ios/ConceptualFitness.xcodeproj" \
     -scheme ConceptualFitness \
     -destination "platform=iOS Simulator,id=$simulator" \
@@ -270,8 +273,11 @@ open_app() {
   plutil -replace CFBundleIdentifier -string "$bundle_id" "$verify_app/Info.plist"
   plutil -replace CFBundleDisplayName -string Verify "$verify_app/Info.plist"
 
-  is_booted "$simulator" || echo "$simulator" >"$started_simulator_file"
-  "$checkout/scripts/one-at-a-time.py" xcrun simctl bootstatus "$simulator" -b >/dev/null
+  if is_booted "$simulator"; then
+    already_booted=yes
+  fi
+  xcrun simctl bootstatus "$simulator" -b >/dev/null
+  [ -n "$already_booted" ] || echo "$simulator" >"$started_simulator_file"
   xcrun simctl install "$simulator" "$verify_app"
   SIMCTL_CHILD_FITNESS_TEST_API_URL=$api_url \
     SIMCTL_CHILD_FITNESS_TEST_USER_ID=$user_id \
