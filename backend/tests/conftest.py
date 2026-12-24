@@ -102,12 +102,9 @@ def database_tables() -> Generator[None, None, None]:
 @pytest.fixture(autouse=True)
 def database(database_tables) -> Generator[None, None, None]:
     yield
-    with engine.connect() as connection:
-        connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
-        for table in Base.metadata.tables.values():
+    with engine.begin() as connection:
+        for table in reversed(Base.metadata.sorted_tables):
             connection.execute(table.delete())
-        connection.commit()
-        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
 
 
 @pytest.fixture(autouse=True)
