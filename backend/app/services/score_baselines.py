@@ -6,11 +6,14 @@ from itertools import takewhile
 from math import exp, isfinite, log
 from statistics import mean, median
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy.orm import Session
 
+from app.core.security import aware
 from app.models import DailyBaseline, DailyContext, UserProfile
 from app.services.apple_health_mapping import APPLE_HEALTH_PLATFORM
+from app.services.health_dates import parse_utc_offset
 from app.services.hrv import HRV_METRIC, SDNN
 from app.services.score_data import (
     BASELINE_VERSION,
@@ -386,7 +389,7 @@ def _detect_timezone_shift_context(data: ScoreData, day: date) -> None:
     sleeps = _main_sleep(data, day), _main_sleep(data, day - timedelta(days=1))
     if None in sleeps:
         return
-    current_offset, previous_offset = (sleep.end_time.utcoffset() for sleep in sleeps)
+    current_offset, previous_offset = (_wake_utc_offset(data, sleep) for sleep in sleeps)
     if current_offset is None or previous_offset is None:
         return
     shift_hours = abs((current_offset - previous_offset).total_seconds()) / 3600
@@ -411,6 +414,18 @@ def _detect_timezone_shift_context(data: ScoreData, day: date) -> None:
     )
     data.session.add(shift)
     contexts.append(shift)
+
+
+def _wake_utc_offset(data: ScoreData, sleep: Any) -> timedelta | None:
+    """The offset where the user woke. The database keeps only the instant, so ask the source record."""
+    offset, zone_name = data.sleep_zones.get(sleep.raw_record_id, (None, None))
+    zone = parse_utc_offset(offset)
+    if zone is None and zone_name:
+        try:
+            zone = ZoneInfo(zone_name)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            return None
+    return aware(sleep.end_time).astimezone(zone).utcoffset() if zone is not None else None
 
 
 def _baseline_context_exclusion(data: ScoreData, day: date, metric: str) -> str | None:

@@ -7,6 +7,7 @@ from scipy import optimize, stats
 
 
 MAX_PHI = 0.95
+ROUNDING_ERROR = 1e-10
 
 
 @dataclass(frozen=True)
@@ -74,13 +75,22 @@ def ols(y, x, tested: tuple[int, ...]) -> Fit:
     return least_squares(y, x, tested, phi=0.0)
 
 
-def least_squares(y: np.ndarray, x: np.ndarray, tested: tuple[int, ...], *, phi: float) -> Fit:
-    degrees = len(y) - x.shape[1]
+def squared_error(y: np.ndarray, x: np.ndarray) -> float:
     beta, *_ = np.linalg.lstsq(x, y, rcond=None)
     residuals = y - x @ beta
-    sigma2 = float(residuals @ residuals) / degrees
-    covariance = sigma2 * np.linalg.inv(x.T @ x)
+    return float(residuals @ residuals)
+
+
+def least_squares(y: np.ndarray, x: np.ndarray, tested: tuple[int, ...], *, phi: float) -> Fit:
+    degrees = len(y) - x.shape[1]
     index = list(tested)
+    # What is left at this size is rounding, and testing it would invent a finding.
+    smallest_variation = float(y @ y) * ROUNDING_ERROR ** 2
+    if squared_error(y, np.delete(x, index, axis=1)) <= smallest_variation:
+        raise FitUnavailable("insufficient_variation")
+    beta, *_ = np.linalg.lstsq(x, y, rcond=None)
+    sigma2 = max(squared_error(y, x), smallest_variation) / degrees
+    covariance = sigma2 * np.linalg.inv(x.T @ x)
     estimates = beta[index]
     errors = np.sqrt(np.diag(covariance)[index])
     critical = stats.t.ppf(0.975, degrees)

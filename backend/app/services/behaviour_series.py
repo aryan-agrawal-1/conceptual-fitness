@@ -22,6 +22,8 @@ from app.services.strain_scores import _is_strength_workout
 COMPLETE_DOSE_SHARE = 0.8
 RATING_WINDOW = timedelta(hours=16)
 FOLLOWING_NIGHT_WINDOW = timedelta(hours=36)
+LATEST_AFTER_BED_MINUTES = 6 * 60
+DAY_MINUTES = 24 * 60
 TRAINING_INPUTS = frozenset({
     "training_load", "hard_training", "workout_duration", "longest_session",
     "workout_end_before_bed", "workout_type_strength", "steps",
@@ -185,11 +187,18 @@ def usual_bedtime(data: UserData) -> float | None:
     return median(starts) if starts else None
 
 
-def hours_before_bed(clock: str | None, bedtime: float | None) -> float | None:
+def hours_before_bed(moment: time, bedtime: float) -> float:
+    """A clock time up to six hours past bedtime is a late night. Any later is that day's morning."""
+    minutes = bedtime - minutes_from_noon(moment)
+    return ((minutes + LATEST_AFTER_BED_MINUTES) % DAY_MINUTES - LATEST_AFTER_BED_MINUTES) / 60
+
+
+def last_use_before_bed(answer: Answer, bedtime: float | None) -> float | None:
+    clock = detail_value(answer, "last_use")
     if clock is None or bedtime is None:
         return None
     hour, minute = (int(part) for part in clock.split(":"))
-    return (bedtime - minutes_from_noon(time(hour, minute))) / 60
+    return hours_before_bed(time(hour, minute), bedtime)
 
 
 def detail_value(answer: Answer, key: str):
@@ -212,8 +221,7 @@ def journal_exposure(data: UserData, definition: InputDefinition, bedtime: float
     use_dose = dose_key is not None and yes_days and len(with_dose) >= COMPLETE_DOSE_SHARE * len(yes_days)
     timings = {}
     if definition.timing:
-        timings = {day: hours_before_bed(detail_value(answered[day], "last_use"), bedtime)
-                   for day in yes_days}
+        timings = {day: last_use_before_bed(answered[day], bedtime) for day in yes_days}
     timed = [day for day in yes_days if timings.get(day) is not None]
     use_timing = bool(yes_days) and len(timed) >= COMPLETE_DOSE_SHARE * len(yes_days)
     mean_timing = float(np.mean([timings[day] for day in timed])) if use_timing else 0.0
@@ -309,8 +317,9 @@ def wearable_exposure(data: UserData, definition: InputDefinition, bedtime: floa
         for day in days:
             sessions = data.workouts.get(day, [])
             if sessions and bedtime is not None:
-                latest = max(item.end for item in sessions).astimezone(data.zone).time()
-                values[day] = ((bedtime - minutes_from_noon(latest)) / 60,)
+                latest = max(item.end for item in sessions).astimezone(data.zone).replace(tzinfo=None)
+                since_noon = latest - datetime.combine(day, time(12))
+                values[day] = ((bedtime - since_noon.total_seconds() / 60) / 60,)
         return continuous_exposure(values)
     if definition.id == "workout_type_strength":
         return binary_exposure({day: any(item.strength for item in data.workouts[day])

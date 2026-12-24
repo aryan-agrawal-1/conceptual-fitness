@@ -105,6 +105,7 @@ class ScoreData:
         self.first_sleep_day: date | None = None
         self.sleep_burden: tuple[date, float, float] | None = None
         self.record_sources: dict[str, tuple[str, str | None, str | None]] = {}
+        self.sleep_zones: dict[str, tuple[str | None, str | None]] = {}
         self.metric_sources: dict[SourceKey, Counter[str]] = {}
         self.sleep_sdnn_sources: dict[str, Counter[str]] = {}
         self.skin_temperatures: dict[date, list[float]] = defaultdict(list)
@@ -212,9 +213,13 @@ class ScoreData:
                 RawHealthRecord.connection_id,
                 RawHealthRecord.source_platform,
                 RawHealthRecord.source_device,
+                RawHealthRecord.raw_json["sleep"]["interval"]["endUtcOffset"].as_string(),
+                RawHealthRecord.raw_json["metadata"]["HKTimeZone"].as_string(),
             ).where(RawHealthRecord.id.in_(record_ids))
         )
-        self.record_sources.update((record_id, tuple(source)) for record_id, *source in sources)
+        for record_id, connection_id, platform, device, *zone in sources:
+            self.record_sources[record_id] = (connection_id, platform, device)
+            self.sleep_zones[record_id] = tuple(zone)
 
     def add_sleeps(self, sleeps: Iterable[Any]) -> None:
         append_by("civil_date", sleeps, self.sleeps)
@@ -427,7 +432,7 @@ class ScoreData:
                 Workout.status == "completed",
                 Workout.deleted_at.is_(None),
             )
-            .order_by(Workout.start_time)
+            .order_by(Workout.start_time, Workout.id)
         ).all()
         if not workouts:
             return
