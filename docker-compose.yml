@@ -51,7 +51,7 @@ services:
     environment:
       DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in your env file}
       REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
-    command: celery -A app.tasks.celery_app worker --loglevel=info
+    command: celery -A app.tasks.celery_app worker --loglevel=info --concurrency=${CELERY_WORKER_CONCURRENCY:-1}
     volumes:
       - ./backend:/app
     depends_on:
