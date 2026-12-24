@@ -20,13 +20,15 @@ scripts/verify.sh stop
 - `start` gives you an empty database, migrations, 45 days of test data, the API on port 8010 and a worker. Run it again after changing backend code or to reset the data, then run `open` again because the old session is gone.
 - `api PATH` signs in for you and passes extra arguments to curl. Quote paths that contain `?` or `&`.
 - `open` builds the app and installs it as a separate app called Verify. Pass launch arguments to land on a screen: `-OpenFitnessTab`, `-OpenInsightsTab`, `-OpenInsightsTab -OpenPatterns`, `-OpenFitnessTab -OpenWorkoutEditor`.
-- `open` uses the newest installed iPhone 17. Set `VERIFY_SIMULATOR` to a name or UDID to use another. Open the simulator panel first, and never take a simulator that another session or an `xcodebuild test` run is driving.
+- `open` uses the newest installed iPhone 17. Set `VERIFY_SIMULATOR` to a name or UDID to use another. Open the simulator panel first. If another session or an `xcodebuild test` run is using simulators, wait for it to finish instead of booting one more: three at once overload the Mac.
+- The daily check-in opens over the dashboard. Tap Not now to see the numbers.
 - Logs are in `tmp/verify/logs` in the main checkout.
 
 ## What to check
 
 - **Backend:** `scripts/check.sh` passes, then call each changed endpoint and read the values, not only the status code.
 - **App:** use the changed screen in light and dark mode. Check that the numbers match what `api` returns.
+- **App unit tests:** run `xcodebuild test` as `.github/workflows` does. They install over the normal app, so use a simulator where it is not installed.
 - **Scores, summaries or sync:** compare results on the real copy before and after the change.
 - **Something that should fail:** for example a bad value, a request without a token, or the app with the backend stopped.
 
