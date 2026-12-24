@@ -20,7 +20,7 @@ scripts/verify.sh stop
 - `start` gives you an empty database, migrations, 45 days of test data, the API on port 8010 and a worker. Run it again after changing backend code or to reset the data, then run `open` again because the old session is gone.
 - `api PATH` signs in for you and passes extra arguments to curl. Quote paths that contain `?` or `&`.
 - `open` builds the app and installs it as a separate app called Verify. Pass launch arguments to land on a screen: `-OpenFitnessTab`, `-OpenInsightsTab`, `-OpenInsightsTab -OpenPatterns`, `-OpenFitnessTab -OpenWorkoutEditor`.
-- `open` uses the newest installed iPhone 17. Set `VERIFY_SIMULATOR` to a name or UDID to use another. Open the simulator panel first. If another session or an `xcodebuild test` run is using simulators, wait for it to finish instead of booting one more: three at once overload the Mac.
+- `open` uses the newest installed iPhone 17. Set `VERIFY_SIMULATOR` to a name or UDID to use another. Open the simulator panel first. If two simulators are already running it stops instead of booting a third, because three at once overload the Mac. `stop` shuts down the simulator if `open` started it.
 - `check.sh` and `open` run one at a time across all worktrees, at low priority. "Waiting for other heavy work" means another one is running: leave it to finish. Run any other full build or test suite as `scripts/one-at-a-time.py COMMAND` so it takes its turn too.
 - The daily check-in opens over the dashboard. Tap Not now to see the numbers.
 - Logs are in `tmp/verify/logs` in the main checkout.
@@ -29,7 +29,7 @@ scripts/verify.sh stop
 
 - **Backend:** `scripts/check.sh` passes, then call each changed endpoint and read the values, not only the status code.
 - **App:** use the changed screen in light and dark mode. Check that the numbers match what `api` returns.
-- **App unit tests:** run `xcodebuild test` as `.github/workflows` does. They install over the normal app, so use a simulator where it is not installed.
+- **App unit tests:** run `scripts/test-ios.sh`, or name the ones you need, such as `scripts/test-ios.sh DataSourceTests FitnessTests/testName`. It reuses the build folder from `open` and one Fitness Tests simulator, so the normal app is never replaced. The simulator stays on because booting costs far more than building or testing: run `scripts/test-ios.sh stop` when you have finished testing. Do not run `xcodebuild test` directly, and do not create simulators or build folders.
 - **Scores, summaries or sync:** compare results on the real copy before and after the change.
 - **Something that should fail:** for example a bad value, a request without a token, or the app with the backend stopped.
 
