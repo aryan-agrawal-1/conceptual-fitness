@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy import optimize, stats
 
 
 MAX_PHI = 0.95
@@ -46,6 +45,8 @@ def profile_log_likelihood(phi: float, y: np.ndarray, x: np.ndarray, gaps: np.nd
 
 
 def gls_ar1(y, x, days, tested: tuple[int, ...]) -> Fit:
+    from scipy import optimize
+
     y = np.asarray(y, dtype=float)
     x = np.asarray(x, dtype=float)
     days = np.asarray(days, dtype=int)
@@ -75,6 +76,8 @@ def ols(y, x, tested: tuple[int, ...]) -> Fit:
 
 
 def least_squares(y: np.ndarray, x: np.ndarray, tested: tuple[int, ...], *, phi: float) -> Fit:
+    from scipy import stats
+
     degrees = len(y) - x.shape[1]
     beta, *_ = np.linalg.lstsq(x, y, rcond=None)
     residuals = y - x @ beta
