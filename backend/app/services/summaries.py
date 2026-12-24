@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 from statistics import mean, median
 from typing import Any
@@ -32,14 +32,15 @@ from app.services.hrv import (
     hrv_source_approved,
     selected_hrv_type,
 )
-from app.services.score_helpers import _longest_main_sleep
+from app.services.score_helpers import _date_range, _longest_main_sleep
 
 PREFERRED_SAMPLE_DATA_TYPES: dict[str, str] = {
     HRV_METRIC: "daily-heart-rate-variability",
     "oxygen_saturation": "daily-oxygen-saturation",
     "respiratory_rate": "daily-respiratory-rate",
 }
-ROLLUP_METRICS = ("steps", "active_calories", "total_calories", "distance", "oxygen_saturation")
+ACTIVITY_METRICS = {"steps", "active_calories", "total_calories", "distance"}
+ROLLUP_METRICS = ACTIVITY_METRICS | {"oxygen_saturation"}
 
 
 def rebuild_daily_summaries(
@@ -54,33 +55,9 @@ def rebuild_daily_summaries(
     by_date = _get_or_create_summaries(session, user_id, dates)
 
     interval_totals = interval_totals_by_date(
-        session,
-        user_id=user_id,
-        metrics={
-            "steps",
-            "active_calories",
-            "total_calories",
-            "distance",
-        },
-        start=start,
-        end=end,
+        session, user_id=user_id, metrics=ACTIVITY_METRICS, start=start, end=end
     )
-    rollups = {
-        (row.metric, row.civil_date): row
-        for row in session.execute(
-            select(
-                MetricDailyRollup.metric,
-                MetricDailyRollup.civil_date,
-                MetricDailyRollup.sum_value,
-                MetricDailyRollup.avg_value,
-            ).where(
-                MetricDailyRollup.user_id == user_id,
-                MetricDailyRollup.metric.in_(ROLLUP_METRICS),
-                MetricDailyRollup.civil_date >= start,
-                MetricDailyRollup.civil_date <= end,
-            )
-        )
-    }
+    rollups = _rollup_values(session, user_id, start, end)
 
     samples = session.execute(
         select(
@@ -97,16 +74,20 @@ def rebuild_daily_summaries(
         )
     ).all()
     preferred_records = _preferred_records(session, user_id, start, end)
-    sample_values: dict[date, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
-    preferred_sample_values: dict[date, dict[str, list[float]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
+    sample_values: dict[tuple[date, str], list[float]] = defaultdict(list)
+    preferred_sample_values: dict[tuple[date, str], list[float]] = defaultdict(list)
     for sample in samples:
         if sample.civil_date is None or not _counts_toward_summary(sample):
             continue
-        sample_values[sample.civil_date][sample.metric].append(sample.value)
+        sample_values[sample.civil_date, sample.metric].append(sample.value)
         if (sample.raw_record_id, sample.metric) in preferred_records:
-            preferred_sample_values[sample.civil_date][sample.metric].append(sample.value)
+            preferred_sample_values[sample.civil_date, sample.metric].append(sample.value)
+
+    def preferred_mean(day: date, metric: str) -> float | None:
+        return _mean(preferred_sample_values.get((day, metric))) or _mean(
+            sample_values.get((day, metric))
+        )
+
     rmssd_nights = _earlier_rmssd_nights(session, user_id, start)
 
     sleeps = session.execute(
@@ -135,7 +116,7 @@ def rebuild_daily_summaries(
         {_longest_main_sleep(items).id: day for day, items in sleeps_by_date.items()},
     )
 
-    workout_days = session.scalars(
+    workout_counts = Counter(session.scalars(
         select(Workout.civil_date).where(
             Workout.user_id == user_id,
             Workout.civil_date >= start,
@@ -143,27 +124,19 @@ def rebuild_daily_summaries(
             Workout.status == "completed",
             Workout.deleted_at.is_(None),
         )
-    ).all()
-    workout_counts: dict[date, int] = defaultdict(int)
-    for workout_day in workout_days:
-        workout_counts[workout_day] += 1
+    ).all())
 
     for day, summary in by_date.items():
-        totals = interval_totals[day]
-        values = sample_values[day]
-        preferred_values = preferred_sample_values[day]
-        summary.steps = _optional_int(totals.get("steps") or _rollup_value(rollups, "steps", day, "sum_value"))
-        summary.active_calories = _optional_float(
-            totals.get("active_calories") or _rollup_value(rollups, "active_calories", day, "sum_value")
-        )
-        summary.total_calories = _optional_float(
-            totals.get("total_calories") or _rollup_value(rollups, "total_calories", day, "sum_value")
-        )
-        summary.distance_meters = _optional_float(
-            totals.get("distance") or _rollup_value(rollups, "distance", day, "sum_value")
-        )
-        summary.resting_heart_rate = _mean(values.get("resting_heart_rate"))
-        summary.hrv_rmssd = _preferred_mean(preferred_values, values, HRV_METRIC)
+        totals = {
+            metric: interval_totals[day].get(metric) or rollups.get((metric, day)) or None
+            for metric in ACTIVITY_METRICS
+        }
+        summary.steps = _to_type(int, totals["steps"])
+        summary.active_calories = _to_type(float, totals["active_calories"])
+        summary.total_calories = _to_type(float, totals["total_calories"])
+        summary.distance_meters = _to_type(float, totals["distance"])
+        summary.resting_heart_rate = _mean(sample_values.get((day, "resting_heart_rate")))
+        summary.hrv_rmssd = preferred_mean(day, HRV_METRIC)
         summary.hrv_sdnn = _median(nightly_values.get((day, HRV_METRIC)))
         recent_rmssd_nights = sum(
             1 for night in rmssd_nights if day - timedelta(days=RMSSD_CALIBRATION_WINDOW_DAYS) <= night < day
@@ -178,19 +151,19 @@ def rebuild_daily_summaries(
         if summary.hrv_rmssd is not None:
             rmssd_nights.append(day)
         summary.oxygen_saturation = (
-            _preferred_mean(preferred_values, values, "oxygen_saturation")
-            or _rollup_value(rollups, "oxygen_saturation", day, "avg_value")
+            preferred_mean(day, "oxygen_saturation")
+            or rollups.get(("oxygen_saturation", day))
             or _exact_mean(nightly_values.get((day, "oxygen_saturation")))
         )
-        summary.respiratory_rate = _preferred_mean(
-            preferred_values, values, "respiratory_rate"
-        ) or _exact_mean(nightly_values.get((day, "respiratory_rate")))
+        summary.respiratory_rate = preferred_mean(day, "respiratory_rate") or _exact_mean(
+            nightly_values.get((day, "respiratory_rate"))
+        )
         summary.sleep_minutes = sleep_minutes.get(day) or None
-        summary.workout_count = workout_counts.get(day, 0)
+        summary.workout_count = workout_counts[day]
         summary.data_quality = _data_quality(summary)
         session.add(summary)
 
-    _update_profile_body_metrics(session, user_id=user_id, end=end)
+    _update_profile_body_metrics(session, user_id)
     session.flush()
     return list(by_date.values())
 
@@ -215,27 +188,10 @@ def _get_or_create_summaries(
     }
 
 
-def _date_range(start: date, end: date) -> list[date]:
-    days: list[date] = []
-    current = start
-    while current <= end:
-        days.append(current)
-        current = date.fromordinal(current.toordinal() + 1)
-    return days
-
-
 def _mean(values: list[float] | None) -> float | None:
     if not values:
         return None
     return sum(values) / len(values)
-
-
-def _preferred_mean(
-    preferred_values: dict[str, list[float]],
-    values: dict[str, list[float]],
-    metric: str,
-) -> float | None:
-    return _mean(preferred_values.get(metric)) or _mean(values.get(metric))
 
 
 def _counts_toward_summary(sample: MetricSample) -> bool:
@@ -327,9 +283,29 @@ def _preferred_records(
     }
 
 
-def _rollup_value(rollups: dict[tuple[str, date], Any], metric: str, day: date, column: str) -> float | None:
-    rollup = rollups.get((metric, day))
-    return getattr(rollup, column) if rollup is not None else None
+def _rollup_values(
+    session: Session,
+    user_id: str,
+    start: date,
+    end: date,
+) -> dict[tuple[str, date], float | None]:
+    rows = session.execute(
+        select(
+            MetricDailyRollup.metric,
+            MetricDailyRollup.civil_date,
+            MetricDailyRollup.sum_value,
+            MetricDailyRollup.avg_value,
+        ).where(
+            MetricDailyRollup.user_id == user_id,
+            MetricDailyRollup.metric.in_(ROLLUP_METRICS),
+            MetricDailyRollup.civil_date >= start,
+            MetricDailyRollup.civil_date <= end,
+        )
+    )
+    return {
+        (metric, day): total if metric in ACTIVITY_METRICS else average
+        for metric, day, total, average in rows
+    }
 
 
 def _median(values: list[float] | None) -> float | None:
@@ -340,16 +316,8 @@ def _exact_mean(values: list[float] | None) -> float | None:
     return float(mean(values)) if values else None
 
 
-def _optional_int(value: float | None) -> int | None:
-    if value is None or value == 0:
-        return None
-    return int(value)
-
-
-def _optional_float(value: float | None) -> float | None:
-    if value is None or value == 0:
-        return None
-    return float(value)
+def _to_type(kind: type[int] | type[float], value: float | None) -> int | float | None:
+    return kind(value) if value is not None else None
 
 
 def _data_quality(summary: DailySummary) -> str:
@@ -376,26 +344,19 @@ def _data_quality(summary: DailySummary) -> str:
     return "missing"
 
 
-def _update_profile_body_metrics(session: Session, *, user_id: str, end: date) -> None:
+def _update_profile_body_metrics(session: Session, user_id: str) -> None:
     profile = get_or_create_profile(session, user_id)
     end = local_date_for_profile(profile)
-    latest_weight = preferred_body_sample(
-        session,
-        user_id=user_id,
-        metric="weight",
-        preference=profile.weight_source_preference,
-        end=end,
+    weight, height = (
+        preferred_body_sample(
+            session, user_id=user_id, metric=metric, preference=preference, end=end
+        )
+        for metric, preference in (
+            ("weight", profile.weight_source_preference),
+            ("height", profile.height_source_preference),
+        )
     )
-    latest_height = preferred_body_sample(
-        session,
-        user_id=user_id,
-        metric="height",
-        preference=profile.height_source_preference,
-        end=end,
-    )
-    if latest_weight is not None:
-        profile.weight_kg = latest_weight.value
-    if latest_height is not None:
-        profile.height_cm = latest_height.value * 100
-    if latest_weight is not None or latest_height is not None:
-        session.add(profile)
+    if weight is not None:
+        profile.weight_kg = weight.value
+    if height is not None:
+        profile.height_cm = height.value * 100

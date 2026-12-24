@@ -20,8 +20,7 @@ from app.services.hrv import RMSSD, SDNN, hrv_measurement, selected_hrv_type
 from app.services.normalization import upsert_raw_and_normalized
 from app.services.readiness_scores import _autonomic_metric_component
 from app.services.score_baselines import _metric_source_for_day, rebuild_daily_baselines
-from app.services.score_data import loaded_score_data
-from app.services.score_helpers import BASELINE_VERSION
+from app.services.score_data import BASELINE_VERSION, ScoreData
 from app.services.summaries import rebuild_daily_summaries
 
 NIGHT = date(2026, 6, 15)
@@ -38,8 +37,12 @@ def connection(session) -> HealthConnection:
     return account
 
 
-def intraday_point(index: int, when: datetime, platform: str, **fields) -> dict:
-    return {
+def store(session, account, data_type: str, point: dict) -> None:
+    upsert_raw_and_normalized(session, account=account, data_type=data_type, data_point=point)
+
+
+def store_intraday(session, account, index: int, when: datetime, platform: str, **fields) -> None:
+    point = {
         "name": f"users/me/dataTypes/heart-rate-variability/dataPoints/{index}",
         "dataSource": {"platform": platform},
         "heartRateVariability": {
@@ -50,29 +53,31 @@ def intraday_point(index: int, when: datetime, platform: str, **fields) -> dict:
             **fields,
         },
     }
+    store(session, account, "heart-rate-variability", point)
 
 
-def daily_point(day: date, platform: str = "FITBIT", **fields) -> dict:
-    return {
+def store_daily(session, account, day: date, **fields) -> None:
+    point = {
         "name": f"users/me/dataTypes/daily-heart-rate-variability/dataPoints/{day.isoformat()}",
-        "dataSource": {"platform": platform},
+        "dataSource": {"platform": "FITBIT"},
         "dailyHeartRateVariability": {
             "date": {"year": day.year, "month": day.month, "day": day.day},
             **fields,
         },
     }
+    store(session, account, "daily-heart-rate-variability", point)
 
 
-def store(session, account, data_type: str, point: dict) -> None:
-    upsert_raw_and_normalized(session, account=account, data_type=data_type, data_point=point)
+def night_hour(day: date, hour: float) -> datetime:
+    return datetime.combine(day, datetime.min.time(), UTC) + timedelta(hours=hour)
 
 
 def add_main_sleep(session, account, day: date) -> None:
     session.add(
         SleepSession(
             user_id=account.user_id,
-            start_time=datetime.combine(day - timedelta(days=1), datetime.min.time(), UTC) + timedelta(hours=23),
-            end_time=datetime.combine(day, datetime.min.time(), UTC) + timedelta(hours=7),
+            start_time=night_hour(day, -1),
+            end_time=night_hour(day, 7),
             civil_date=day,
             minutes_asleep=440,
             minutes_in_sleep_period=480,
@@ -87,6 +92,54 @@ def summary_for(session, account, day: date = NIGHT) -> DailySummary:
     return session.scalar(
         select(DailySummary).where(DailySummary.user_id == account.user_id, DailySummary.summary_date == day)
     )
+
+
+def add_scored_night(
+    session,
+    account,
+    day: date,
+    measurement_type: str,
+    value: float,
+    *,
+    baseline_type: str,
+    baseline_median: float,
+) -> None:
+    session.add_all(
+        [
+            DailySummary(
+                user_id=account.user_id,
+                summary_date=day,
+                heart_rate_variability=value,
+                heart_rate_variability_type=measurement_type,
+                hrv_rmssd=value if measurement_type == RMSSD else None,
+                hrv_sdnn=value if measurement_type == SDNN else None,
+            ),
+            DailyBaseline(
+                user_id=account.user_id,
+                baseline_date=day,
+                metric="heart_rate_variability",
+                algorithm_version=BASELINE_VERSION,
+                window_days=60,
+                valid_day_count=30,
+                median_value=baseline_median,
+                spread_value=5.0,
+                confidence_phase="personalized",
+                metadata_json={
+                    "transform": f"natural_log_{baseline_type}",
+                    "log_spread": 0.1,
+                    "hrv_measurement_type": baseline_type,
+                },
+            ),
+        ]
+    )
+
+
+def loaded(session, account, day: date) -> ScoreData:
+    session.flush()
+    profile = session.scalar(select(UserProfile).where(UserProfile.user_id == account.user_id))
+    data = ScoreData(session, profile, day)
+    data.load_through(day)
+    return data
 
 
 @pytest.fixture
@@ -110,12 +163,12 @@ def test_hrv_values_come_only_from_named_fields(payload, expected) -> None:
 
 def test_every_stored_hrv_sample_records_its_measurement_type(session) -> None:
     account = connection(session)
-    when = datetime(2026, 6, 15, 3, 0, tzinfo=UTC)
+    when = night_hour(NIGHT, 3)
 
-    store(session, account, "heart-rate-variability", intraday_point(1, when, "FITBIT", rootMeanSquareOfSuccessiveDifferencesMilliseconds=64.0))
-    store(session, account, "heart-rate-variability", intraday_point(2, when, "HEALTH_KIT", standardDeviationMilliseconds=41.0))
-    store(session, account, "daily-heart-rate-variability", daily_point(NIGHT, averageHeartRateVariabilityMilliseconds=70.0))
-    store(session, account, "daily-heart-rate-variability", daily_point(NIGHT - timedelta(days=1), entropy=3.1))
+    store_intraday(session, account, 1, when, "FITBIT", rootMeanSquareOfSuccessiveDifferencesMilliseconds=64.0)
+    store_intraday(session, account, 2, when, "HEALTH_KIT", standardDeviationMilliseconds=41.0)
+    store_daily(session, account, NIGHT, averageHeartRateVariabilityMilliseconds=70.0)
+    store_daily(session, account, NIGHT - timedelta(days=1), entropy=3.1)
 
     samples = session.scalars(select(MetricSample).order_by(MetricSample.value)).all()
     assert [(sample.value, sample.measurement_type) for sample in samples] == [
@@ -127,10 +180,10 @@ def test_every_stored_hrv_sample_records_its_measurement_type(session) -> None:
 
 def test_unapproved_sources_are_kept_but_not_scored(session) -> None:
     account = connection(session)
-    when = datetime(2026, 6, 15, 3, 0, tzinfo=UTC)
+    when = night_hour(NIGHT, 3)
     add_main_sleep(session, account, NIGHT)
-    store(session, account, "heart-rate-variability", intraday_point(1, when, "HEALTH_KIT", rootMeanSquareOfSuccessiveDifferencesMilliseconds=150.0))
-    store(session, account, "heart-rate-variability", intraday_point(2, when, "HEALTH_KIT", standardDeviationMilliseconds=140.0))
+    store_intraday(session, account, 1, when, "HEALTH_KIT", rootMeanSquareOfSuccessiveDifferencesMilliseconds=150.0)
+    store_intraday(session, account, 2, when, "HEALTH_KIT", standardDeviationMilliseconds=140.0)
 
     summary = summary_for(session, account)
 
@@ -143,7 +196,7 @@ def test_unapproved_sources_are_kept_but_not_scored(session) -> None:
 
 def test_fitbit_rmssd_is_scored_as_rmssd(session) -> None:
     account = connection(session)
-    store(session, account, "daily-heart-rate-variability", daily_point(NIGHT, averageHeartRateVariabilityMilliseconds=70.0))
+    store_daily(session, account, NIGHT, averageHeartRateVariabilityMilliseconds=70.0)
 
     summary = summary_for(session, account)
 
@@ -155,9 +208,8 @@ def test_fitbit_rmssd_is_scored_as_rmssd(session) -> None:
 def test_nightly_sdnn_is_the_median_inside_the_main_sleep(session, health_kit_approved) -> None:
     account = connection(session)
     add_main_sleep(session, account, NIGHT)
-    night = datetime(2026, 6, 15, 0, 0, tzinfo=UTC)
     for index, (hour, value) in enumerate([(-0.5, 40.0), (2, 44.0), (4, 50.0), (13, 90.0)]):
-        store(session, account, "heart-rate-variability", intraday_point(index, night + timedelta(hours=hour), "HEALTH_KIT", standardDeviationMilliseconds=value))
+        store_intraday(session, account, index, night_hour(NIGHT, hour), "HEALTH_KIT", standardDeviationMilliseconds=value)
 
     summary = summary_for(session, account)
 
@@ -169,7 +221,7 @@ def test_nightly_sdnn_is_the_median_inside_the_main_sleep(session, health_kit_ap
 def test_single_sdnn_sample_in_the_sleep_window_is_the_nightly_value(session, health_kit_approved) -> None:
     account = connection(session)
     add_main_sleep(session, account, NIGHT)
-    store(session, account, "heart-rate-variability", intraday_point(1, datetime(2026, 6, 15, 3, tzinfo=UTC), "HEALTH_KIT", standardDeviationMilliseconds=47.0))
+    store_intraday(session, account, 1, night_hour(NIGHT, 3), "HEALTH_KIT", standardDeviationMilliseconds=47.0)
 
     assert summary_for(session, account).hrv_sdnn == 47.0
 
@@ -194,12 +246,9 @@ def test_scoring_switches_to_rmssd_after_28_calibrated_nights(session, health_ki
     for offset in range(30):
         day = start + timedelta(days=offset)
         add_main_sleep(session, account, day)
-        store(session, account, "daily-heart-rate-variability", daily_point(day, averageHeartRateVariabilityMilliseconds=60.0))
-        store(
-            session,
-            account,
-            "heart-rate-variability",
-            intraday_point(offset, datetime.combine(day, datetime.min.time(), UTC) + timedelta(hours=3), "HEALTH_KIT", standardDeviationMilliseconds=45.0),
+        store_daily(session, account, day, averageHeartRateVariabilityMilliseconds=60.0)
+        store_intraday(
+            session, account, offset, night_hour(day, 3), "HEALTH_KIT", standardDeviationMilliseconds=45.0
         )
 
     rebuild_daily_summaries(session, user_id=account.user_id, start=start, end=NIGHT)
@@ -255,7 +304,7 @@ def test_baselines_are_built_from_the_selected_type_only(session) -> None:
 def test_sleep_hrv_source_is_known_when_every_sample_is_before_midnight(session) -> None:
     account = connection(session)
     start = NIGHT + timedelta(days=60)
-    bedtime = datetime(NIGHT.year, NIGHT.month, NIGHT.day, 23, tzinfo=UTC) - timedelta(days=1)
+    bedtime = night_hour(NIGHT, -1)
     session.add_all(
         [
             DailySummary(user_id=account.user_id, summary_date=NIGHT, hrv_sdnn=45.0),
@@ -279,44 +328,22 @@ def test_sleep_hrv_source_is_known_when_every_sample_is_before_midnight(session)
         ]
     )
 
-    with loaded_score_data(session, account.user_id, start) as data:
-        data.load_through(start)
-        source = _metric_source_for_day(
-            session, account.user_id, NIGHT, "heart_rate_variability", hrv_type=SDNN
-        )
+    source = _metric_source_for_day(
+        loaded(session, account, start), NIGHT, "heart_rate_variability", SDNN
+    )
 
     assert source == "unknown_account:APPLE_HEALTH"
 
 
 def test_readiness_never_compares_hrv_across_measurement_types(session) -> None:
     account = connection(session)
-    day = NIGHT
-    session.add(
-        DailySummary(
-            user_id=account.user_id,
-            summary_date=day,
-            heart_rate_variability=60.0,
-            heart_rate_variability_type=RMSSD,
-            hrv_rmssd=60.0,
-        )
+    add_scored_night(
+        session, account, NIGHT, RMSSD, 60.0, baseline_type=SDNN, baseline_median=45.0
     )
-    session.add(
-        DailyBaseline(
-            user_id=account.user_id,
-            baseline_date=day,
-            metric="heart_rate_variability",
-            algorithm_version=BASELINE_VERSION,
-            window_days=60,
-            valid_day_count=30,
-            median_value=45.0,
-            spread_value=5.0,
-            confidence_phase="personalized",
-            metadata_json={"transform": "natural_log_sdnn", "log_spread": 0.1, "hrv_measurement_type": SDNN},
-        )
-    )
-    session.flush()
 
-    assert _autonomic_metric_component(session, account.user_id, day, "heart_rate_variability") is None
+    data = loaded(session, account, NIGHT)
+
+    assert _autonomic_metric_component(data, NIGHT, "heart_rate_variability") is None
 
 
 def test_migration_types_existing_values_by_their_source_field() -> None:
@@ -333,41 +360,22 @@ def test_migration_types_existing_values_by_their_source_field() -> None:
 
 def test_recent_nights_of_the_other_type_do_not_feed_todays_hrv(session) -> None:
     account = connection(session)
-    for offset in range(3, -1, -1):
-        day = NIGHT - timedelta(days=offset)
-        measurement_type = RMSSD if offset == 0 else SDNN
-        value = 60.0 if offset == 0 else 30.0
-        session.add(
-            DailySummary(
-                user_id=account.user_id,
-                summary_date=day,
-                heart_rate_variability=value,
-                heart_rate_variability_type=measurement_type,
-                hrv_rmssd=value if measurement_type == RMSSD else None,
-                hrv_sdnn=value if measurement_type == SDNN else None,
-            )
+    for offset in range(3, 0, -1):
+        add_scored_night(
+            session,
+            account,
+            NIGHT - timedelta(days=offset),
+            SDNN,
+            30.0,
+            baseline_type=SDNN,
+            baseline_median=45.0,
         )
-        session.add(
-            DailyBaseline(
-                user_id=account.user_id,
-                baseline_date=day,
-                metric="heart_rate_variability",
-                algorithm_version=BASELINE_VERSION,
-                window_days=60,
-                valid_day_count=30,
-                median_value=60.0 if measurement_type == RMSSD else 45.0,
-                spread_value=5.0,
-                confidence_phase="personalized",
-                metadata_json={
-                    "transform": f"natural_log_{measurement_type}",
-                    "log_spread": 0.1,
-                    "hrv_measurement_type": measurement_type,
-                },
-            )
-        )
-    session.flush()
+    add_scored_night(
+        session, account, NIGHT, RMSSD, 60.0, baseline_type=RMSSD, baseline_median=60.0
+    )
 
-    component = _autonomic_metric_component(session, account.user_id, NIGHT, "heart_rate_variability")
+    data = loaded(session, account, NIGHT)
+    component = _autonomic_metric_component(data, NIGHT, "heart_rate_variability")
 
     assert component["measurement_type"] == RMSSD
     assert component["recent_valid_nights"] == 0

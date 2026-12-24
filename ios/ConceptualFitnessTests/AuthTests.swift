@@ -28,35 +28,33 @@ extension AuthStore {
 }
 
 final class AuthTests: XCTestCase {
-    func testSessionDecodesASignedInUserWithoutAHealthConnection() throws {
+    private func decodeSession(
+        user: String = #"{"id": "user-1", "email": null, "first_name": null, "last_name": null}"#,
+        connection: String = #""provider": null, "status": "disconnected", "connected_at": null"#
+    ) throws -> AuthSession {
         let json = """
         {
-          "user": {"id": "user-1", "email": "person@example.com", "first_name": null, "last_name": null},
-          "health_connection": {
-            "provider": null, "status": "disconnected",
-            "connected_at": null, "last_sync_at": null, "last_error": null
-          },
+          "user": \(user),
+          "health_connection": {\(connection), "last_sync_at": null, "last_error": null},
           "profile": {"onboarding_completed_at": null, "weather_enabled": false}
         }
         """
-        let session = try JSONDecoder().decode(AuthMeResponse.self, from: Data(json.utf8)).session
+        return try JSONDecoder().decode(AuthSession.self, from: Data(json.utf8))
+    }
+
+    func testSessionDecodesASignedInUserWithoutAHealthConnection() throws {
+        let session = try decodeSession(
+            user: #"{"id": "user-1", "email": "person@example.com", "first_name": null, "last_name": null}"#
+        )
 
         XCTAssertNil(session.healthConnection.provider)
         XCTAssertEqual(session.healthConnection.status, .disconnected)
     }
 
     func testSessionDecodesAConnectedFitbit() throws {
-        let json = """
-        {
-          "user": {"id": "user-1", "email": null, "first_name": "Aryan", "last_name": null},
-          "health_connection": {
-            "provider": "google_health", "status": "connected",
-            "connected_at": "2026-11-09T08:00:00Z", "last_sync_at": null, "last_error": null
-          },
-          "profile": {"onboarding_completed_at": null, "weather_enabled": true}
-        }
-        """
-        let session = try JSONDecoder().decode(AuthMeResponse.self, from: Data(json.utf8)).session
+        let session = try decodeSession(
+            connection: #""provider": "google_health", "status": "connected", "connected_at": "2026-11-09T08:00:00Z""#
+        )
 
         XCTAssertEqual(session.healthConnection.provider, "google_health")
         XCTAssertEqual(session.healthConnection.status, .connected)
@@ -83,34 +81,15 @@ final class AuthTests: XCTestCase {
     }
 
     func testSessionDecodesTheSignInProvider() throws {
-        let json = """
-        {
-          "user": {"id": "user-1", "sign_in_provider": "apple", "email": null, "first_name": null, "last_name": null},
-          "health_connection": {
-            "provider": null, "status": "disconnected",
-            "connected_at": null, "last_sync_at": null, "last_error": null
-          },
-          "profile": {"onboarding_completed_at": null, "weather_enabled": false}
-        }
-        """
-        let session = try JSONDecoder().decode(AuthMeResponse.self, from: Data(json.utf8)).session
+        let session = try decodeSession(
+            user: #"{"id": "user-1", "sign_in_provider": "apple", "email": null, "first_name": null, "last_name": null}"#
+        )
 
         XCTAssertEqual(session.user.signInProvider, .apple)
     }
 
     func testCachedSessionsFromBeforeAppleSignInStillDecode() throws {
-        let json = """
-        {
-          "user": {"id": "user-1", "email": null, "first_name": null, "last_name": null},
-          "health_connection": {
-            "provider": null, "status": "disconnected",
-            "connected_at": null, "last_sync_at": null, "last_error": null
-          },
-          "profile": {"onboarding_completed_at": null, "weather_enabled": false}
-        }
-        """
-
-        XCTAssertNil(try JSONDecoder().decode(AuthSession.self, from: Data(json.utf8)).user.signInProvider)
+        XCTAssertNil(try decodeSession().user.signInProvider)
     }
 
     func testNonceIsHashedForApple() {

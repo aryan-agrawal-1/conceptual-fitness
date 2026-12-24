@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, UTC
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -9,18 +10,33 @@ from app.main import app
 from app.models import DailyContext, MetricSample, User, UserProfile
 
 
-def _user(session) -> User:
-    user = User(email="profile@example.com")
-    session.add(user)
-    session.commit()
-    return user
+EMAIL = "profile@example.com"
 
 
-def test_profile_get_creates_default_profile(session, auth_headers) -> None:
-    user = _user(session)
-    client = TestClient(app)
+@pytest.fixture
+def user(make_user) -> User:
+    return make_user(EMAIL)
 
-    response = client.get("/profile", headers=auth_headers(user))
+
+@pytest.fixture
+def client(user, signed_in) -> TestClient:
+    return signed_in(user)
+
+
+def _sample(user, metric: str, day: date, value: float, unit: str, source: str) -> MetricSample:
+    return MetricSample(
+        user_id=user.id,
+        metric=metric,
+        observed_at=datetime(day.year, day.month, day.day, 9, tzinfo=UTC),
+        civil_date=day,
+        value=value,
+        unit=unit,
+        source_platform=source,
+    )
+
+
+def test_profile_get_creates_default_profile(session, user, client) -> None:
+    response = client.get("/profile")
 
     assert response.status_code == 200
     payload = response.json()
@@ -50,13 +66,9 @@ def test_profile_get_creates_default_profile(session, auth_headers) -> None:
     assert session.scalar(select(UserProfile).where(UserProfile.user_id == user.id)) is not None
 
 
-def test_profile_patch_updates_supported_fields(session, auth_headers) -> None:
-    user = _user(session)
-    client = TestClient(app)
-
+def test_profile_patch_updates_supported_fields(client) -> None:
     response = client.patch(
         "/profile",
-        headers=auth_headers(user),
         json={
             "timezone": "Europe/London",
             "birth_year": 1994,
@@ -102,16 +114,9 @@ def test_profile_patch_updates_supported_fields(session, auth_headers) -> None:
     assert payload["onboarding_completed_at"] is not None
 
 
-def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(
-    session,
-    auth_headers,
-) -> None:
-    user = _user(session)
-    client = TestClient(app)
-
+def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(client) -> None:
     first = client.patch(
         "/profile",
-        headers=auth_headers(user),
         json={
             "primary_goal": "  Run a marathon  ",
             "secondary_goals": ["  Sleep better  ", "Sleep better"],
@@ -120,7 +125,6 @@ def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(
     )
     retry = client.patch(
         "/profile",
-        headers=auth_headers(user),
         json={
             "fitness_goal": " Run a marathon ",
             "primary_goal": "Run a marathon",
@@ -136,7 +140,6 @@ def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(
 
     cleared = client.patch(
         "/profile",
-        headers=auth_headers(user),
         json={"primary_goal": None, "secondary_goals": [], "constraints": None},
     )
 
@@ -146,67 +149,30 @@ def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(
     assert cleared.json()["constraints"]["equipment"] == []
 
 
-def test_profile_rejects_conflicting_goal_aliases_and_unknown_constraints(
-    session,
-    auth_headers,
-) -> None:
-    user = _user(session)
-    client = TestClient(app)
-
-    conflicting = client.patch(
-        "/profile",
-        headers=auth_headers(user),
-        json={"fitness_goal": "strength", "primary_goal": "endurance"},
-    )
-    unknown = client.patch(
-        "/profile",
-        headers=auth_headers(user),
-        json={"constraints": {"unsupported": ["value"]}},
-    )
-    null_preference = client.patch(
-        "/profile",
-        headers=auth_headers(user),
-        json={"weight_source_preference": None},
-    )
-
-    assert conflicting.status_code == 422
-    assert unknown.status_code == 422
-    assert null_preference.status_code == 422
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"fitness_goal": "strength", "primary_goal": "endurance"},
+        {"constraints": {"unsupported": ["value"]}},
+        {"weight_source_preference": None},
+        {"timezone": "Not/AZone"},
+        {"sex": "other"},
+    ],
+)
+def test_profile_rejects_invalid_updates(client, update) -> None:
+    assert client.patch("/profile", json=update).status_code == 422
 
 
-def test_profile_reports_preferred_body_metric_provenance(session, auth_headers) -> None:
-    user = _user(session)
+def test_profile_reports_preferred_body_metric_provenance(session, user, client) -> None:
     session.add_all(
         [
-            MetricSample(
-                user_id=user.id,
-                metric="weight",
-                observed_at=datetime(2026, 6, 20, 9, tzinfo=UTC),
-                civil_date=date(2026, 6, 20),
-                value=80,
-                unit="kg",
-                source_platform="FITBIT",
-            ),
-            MetricSample(
-                user_id=user.id,
-                metric="weight",
-                observed_at=datetime(2026, 6, 21, 9, tzinfo=UTC),
-                civil_date=date(2026, 6, 21),
-                value=79,
-                unit="kg",
-                source_platform="manual",
-            ),
+            _sample(user, "weight", date(2026, 6, 20), 80, "kg", "FITBIT"),
+            _sample(user, "weight", date(2026, 6, 21), 79, "kg", "manual"),
         ]
     )
     session.commit()
-    client = TestClient(app)
-
-    provider = client.get("/profile", headers=auth_headers(user))
-    manual = client.patch(
-        "/profile",
-        headers=auth_headers(user),
-        json={"weight_source_preference": "manual"},
-    )
+    provider = client.get("/profile")
+    manual = client.patch("/profile", json={"weight_source_preference": "manual"})
 
     assert provider.status_code == manual.status_code == 200
     assert provider.json()["weight_kg"] == 80
@@ -223,37 +189,9 @@ def test_profile_reports_preferred_body_metric_provenance(session, auth_headers)
     assert manual.json()["weight_kg"] == 79
 
 
-def test_profile_rejects_unknown_timezone(session, auth_headers) -> None:
-    user = _user(session)
-    client = TestClient(app)
-
-    response = client.patch(
-        "/profile",
-        headers=auth_headers(user),
-        json={"timezone": "Not/AZone"},
-    )
-
-    assert response.status_code == 422
-
-
-def test_profile_rejects_unknown_sex(session, auth_headers) -> None:
-    user = _user(session)
-    client = TestClient(app)
-
-    response = client.patch(
-        "/profile",
-        headers=auth_headers(user),
-        json={"sex": "other"},
-    )
-
-    assert response.status_code == 422
-
-
 def test_manual_body_metrics_preference_blocks_synced_profile_overwrite(
-    session,
-    auth_headers,
+    session, user, client
 ) -> None:
-    user = _user(session)
     profile = UserProfile(
         user_id=user.id,
         timezone="UTC",
@@ -266,30 +204,12 @@ def test_manual_body_metrics_preference_blocks_synced_profile_overwrite(
     session.add_all(
         [
             profile,
-            MetricSample(
-                user_id=user.id,
-                metric="height",
-                observed_at=datetime(2026, 6, 22, 9, tzinfo=UTC),
-                civil_date=date(2026, 6, 22),
-                value=1.9,
-                unit="meters",
-                source_platform="FITBIT",
-            ),
-            MetricSample(
-                user_id=user.id,
-                metric="weight",
-                observed_at=datetime(2026, 6, 22, 9, tzinfo=UTC),
-                civil_date=date(2026, 6, 22),
-                value=86,
-                unit="kg",
-                source_platform="FITBIT",
-            ),
+            _sample(user, "height", date(2026, 6, 22), 1.9, "meters", "FITBIT"),
+            _sample(user, "weight", date(2026, 6, 22), 86, "kg", "FITBIT"),
         ]
     )
     session.commit()
-    client = TestClient(app)
-
-    response = client.get("/body-metrics", headers=auth_headers(user))
+    response = client.get("/body-metrics")
 
     assert response.status_code == 200
     payload = response.json()
@@ -297,14 +217,9 @@ def test_manual_body_metrics_preference_blocks_synced_profile_overwrite(
     assert payload["weight_kg"] == 78
 
 
-def test_tags_crud_is_scoped_to_current_user(session, auth_headers) -> None:
-    user = _user(session)
-    other = _user(session)
-    client = TestClient(app)
-
+def test_tags_crud_is_scoped_to_current_user(session, client, make_user, signed_in) -> None:
     create_response = client.post(
         "/tags",
-        headers=auth_headers(user),
         json={
             "date": "2026-06-19",
             "type": "caffeine",
@@ -317,39 +232,31 @@ def test_tags_crud_is_scoped_to_current_user(session, auth_headers) -> None:
     assert tag["type"] == "caffeine"
     assert tag["source"] == "manual"
 
-    list_response = client.get(
-        "/tags",
-        params={"start": "2026-06-18", "end": "2026-06-20"},
-        headers=auth_headers(user),
-    )
+    list_response = client.get("/tags", params={"start": "2026-06-18", "end": "2026-06-20"})
     assert list_response.status_code == 200
     assert [item["id"] for item in list_response.json()] == [tag["id"]]
 
-    blocked_response = client.patch(
+    blocked_response = signed_in(make_user()).patch(
         f"/tags/{tag['id']}",
-        headers=auth_headers(other),
         json={"severity": "high"},
     )
     assert blocked_response.status_code == 404
 
     update_response = client.patch(
         f"/tags/{tag['id']}",
-        headers=auth_headers(user),
         json={"severity": "high", "value": {"amount_mg": 200}},
     )
     assert update_response.status_code == 200
     assert update_response.json()["severity"] == "high"
     assert update_response.json()["value"] == {"amount_mg": 200}
 
-    delete_response = client.delete(f"/tags/{tag['id']}", headers=auth_headers(user))
+    delete_response = client.delete(f"/tags/{tag['id']}")
     assert delete_response.status_code == 204
     assert session.get(DailyContext, tag["id"]) is None
 
 
 def test_tag_types_include_basic_manual_tags() -> None:
-    client = TestClient(app)
-
-    response = client.get("/tags/types")
+    response = TestClient(app).get("/tags/types")
 
     assert response.status_code == 200
     assert {"alcohol", "caffeine", "illness", "poor_sleep", "unusual_workout"}.issubset(

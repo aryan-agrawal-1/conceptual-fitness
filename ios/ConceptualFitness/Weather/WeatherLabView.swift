@@ -13,78 +13,35 @@ enum WeatherLabScene: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
-        switch self {
-        case .clear: "Clear"
-        case .mostlySunny: "Mostly sunny"
-        case .partlyCloudy: "Partly cloudy"
-        case .cloudy: "Cloudy"
-        case .rain: "Rain"
-        case .heavyRain: "Heavy rain"
-        case .snow: "Snow"
-        case .fog: "Fog"
-        case .storm: "Storm"
-        }
+    struct Preset {
+        let title: String
+        let symbol: String
+        let code: String
+        let cloudCover: Double
+        let precipitation: Double
+        let wind: Double
     }
 
-    var symbol: String {
+    var preset: Preset {
         switch self {
-        case .clear: "sun.max.fill"
-        case .mostlySunny: "sun.min.fill"
-        case .partlyCloudy: "cloud.sun.fill"
-        case .cloudy: "cloud.fill"
-        case .rain: "cloud.rain.fill"
-        case .heavyRain: "cloud.heavyrain.fill"
-        case .snow: "cloud.snow.fill"
-        case .fog: "cloud.fog.fill"
-        case .storm: "cloud.bolt.rain.fill"
-        }
-    }
-
-    var weatherCode: String {
-        switch self {
-        case .clear: "clear"
-        case .mostlySunny: "mostlyClear"
-        case .partlyCloudy: "partlyCloudy"
-        case .cloudy: "cloudy"
-        case .rain: "rain"
-        case .heavyRain: "heavyRain"
-        case .snow: "snow"
-        case .fog: "foggy"
-        case .storm: "thunderstorms"
-        }
-    }
-
-    var cloudCover: Double {
-        switch self {
-        case .clear: 0.02
-        case .mostlySunny: 0.22
-        case .partlyCloudy: 0.45
-        case .cloudy: 0.92
-        case .rain: 0.85
-        case .heavyRain: 0.95
-        case .snow: 0.8
-        case .fog: 0.7
-        case .storm: 0.95
-        }
-    }
-
-    var precipitation: Double {
-        switch self {
-        case .rain: 1.2
-        case .heavyRain: 4.2
-        case .snow: 2.2
-        case .storm: 3.4
-        default: 0
-        }
-    }
-
-    var wind: Double {
-        switch self {
-        case .heavyRain, .storm: 9
-        case .rain, .cloudy: 5
-        case .fog: 2
-        default: 3.5
+        case .clear:
+            Preset(title: "Clear", symbol: "sun.max.fill", code: "clear", cloudCover: 0.02, precipitation: 0, wind: 3.5)
+        case .mostlySunny:
+            Preset(title: "Mostly sunny", symbol: "sun.min.fill", code: "mostlyClear", cloudCover: 0.22, precipitation: 0, wind: 3.5)
+        case .partlyCloudy:
+            Preset(title: "Partly cloudy", symbol: "cloud.sun.fill", code: "partlyCloudy", cloudCover: 0.45, precipitation: 0, wind: 3.5)
+        case .cloudy:
+            Preset(title: "Cloudy", symbol: "cloud.fill", code: "cloudy", cloudCover: 0.92, precipitation: 0, wind: 5)
+        case .rain:
+            Preset(title: "Rain", symbol: "cloud.rain.fill", code: "rain", cloudCover: 0.85, precipitation: 1.2, wind: 5)
+        case .heavyRain:
+            Preset(title: "Heavy rain", symbol: "cloud.heavyrain.fill", code: "heavyRain", cloudCover: 0.95, precipitation: 4.2, wind: 9)
+        case .snow:
+            Preset(title: "Snow", symbol: "cloud.snow.fill", code: "snow", cloudCover: 0.8, precipitation: 2.2, wind: 3.5)
+        case .fog:
+            Preset(title: "Fog", symbol: "cloud.fog.fill", code: "foggy", cloudCover: 0.7, precipitation: 0, wind: 2)
+        case .storm:
+            Preset(title: "Storm", symbol: "cloud.bolt.rain.fill", code: "thunderstorms", cloudCover: 0.95, precipitation: 3.4, wind: 9)
         }
     }
 }
@@ -127,9 +84,9 @@ struct WeatherBackgroundDebugControlsView: View {
         _scene = State(initialValue: scene)
         _time = State(initialValue: defaults.string(forKey: "WeatherLabTime").flatMap(WeatherLabTime.init) ?? .midday)
         _heroCrop = State(initialValue: defaults.string(forKey: "WeatherLabCrop") != "full")
-        _cloudCover = State(initialValue: scene.cloudCover)
-        _precipitation = State(initialValue: scene.precipitation)
-        _wind = State(initialValue: scene.wind)
+        _cloudCover = State(initialValue: scene.preset.cloudCover)
+        _precipitation = State(initialValue: scene.preset.precipitation)
+        _wind = State(initialValue: scene.preset.wind)
     }
 
     var body: some View {
@@ -175,7 +132,7 @@ struct WeatherBackgroundDebugControlsView: View {
                             Button {
                                 select(item)
                             } label: {
-                                Label(item.title, systemImage: item.symbol)
+                                Label(item.preset.title, systemImage: item.preset.symbol)
                                     .font(.subheadline.weight(.semibold))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 9)
@@ -247,9 +204,9 @@ struct WeatherBackgroundDebugControlsView: View {
 
     private func select(_ item: WeatherLabScene) {
         scene = item
-        cloudCover = item.cloudCover
-        precipitation = item.precipitation
-        wind = item.wind
+        cloudCover = item.preset.cloudCover
+        precipitation = item.preset.precipitation
+        wind = item.preset.wind
         speed = 1.8
     }
 
@@ -265,15 +222,15 @@ extension WeatherLabScene {
         let sunset = today.addingTimeInterval(20 * 3600)
         let date = today.addingTimeInterval(time.hour * 3600)
         return WeatherData(
-            weatherCode: weatherCode,
-            cloudCover: cloudCover ?? self.cloudCover,
-            precipitationIntensity: precipitation ?? self.precipitation,
+            weatherCode: preset.code,
+            cloudCover: cloudCover ?? preset.cloudCover,
+            precipitationIntensity: precipitation ?? preset.precipitation,
             isDay: date >= sunrise && date <= sunset,
             sunrise: sunrise,
             sunset: sunset,
             date: date,
             locationName: "Weather Lab",
-            windSpeed: wind ?? self.wind
+            windSpeed: wind ?? preset.wind
         )
     }
 }

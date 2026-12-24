@@ -8,6 +8,30 @@ enum WorkoutActivityFamily {
     case strength
     case mobility
     case mixed
+
+    var symbolName: String {
+        switch self {
+        case .walking: return "figure.walk"
+        case .running: return "figure.run"
+        case .cycling: return "bicycle"
+        case .swimming: return "figure.pool.swim"
+        case .strength: return "dumbbell.fill"
+        case .mobility: return "figure.cooldown"
+        case .mixed: return "figure.mixed.cardio"
+        }
+    }
+
+    var accent: Color {
+        switch self {
+        case .walking: return Color(red: 0.10, green: 0.55, blue: 0.64)
+        case .running: return Color(red: 0.82, green: 0.22, blue: 0.28)
+        case .cycling: return Color(red: 0.08, green: 0.50, blue: 0.78)
+        case .swimming: return Color(red: 0.05, green: 0.58, blue: 0.76)
+        case .strength: return Color(red: 0.39, green: 0.37, blue: 0.46)
+        case .mobility: return Color(red: 0.10, green: 0.55, blue: 0.42)
+        case .mixed: return HealthTheme.color(for: .activity)
+        }
+    }
 }
 
 struct WorkoutPresentation {
@@ -21,19 +45,18 @@ struct WorkoutPresentation {
 
 enum WorkoutPresentationFactory {
     static func make(type: String?, intensity: String?, strainLoadPoints: Double?) -> WorkoutPresentation {
-        let displayName = normalizedName(type)
         let family = activityFamily(for: type)
         return WorkoutPresentation(
-            displayName: displayName,
-            symbolName: symbolName(for: family),
+            displayName: normalizedName(type),
+            symbolName: family.symbolName,
             family: family,
-            activityAccent: activityAccent(for: family),
+            activityAccent: family.accent,
             strainAccent: strainAccent(for: intensity, strainLoadPoints: strainLoadPoints),
             intensityLabel: normalizedIntensity(intensity)
         )
     }
 
-    static func normalizedName(_ type: String?) -> String {
+    private static func normalizedName(_ type: String?) -> String {
         guard let type else { return "Workout" }
         let normalized = type
             .replacingOccurrences(of: "_", with: " ")
@@ -61,30 +84,6 @@ enum WorkoutPresentationFactory {
         if type.contains("strength") || type.contains("weight") { return .strength }
         if type.contains("yoga") || type.contains("mobility") || type.contains("stretch") { return .mobility }
         return .mixed
-    }
-
-    private static func symbolName(for family: WorkoutActivityFamily) -> String {
-        switch family {
-        case .walking: return "figure.walk"
-        case .running: return "figure.run"
-        case .cycling: return "bicycle"
-        case .swimming: return "figure.pool.swim"
-        case .strength: return "dumbbell.fill"
-        case .mobility: return "figure.cooldown"
-        case .mixed: return "figure.mixed.cardio"
-        }
-    }
-
-    private static func activityAccent(for family: WorkoutActivityFamily) -> Color {
-        switch family {
-        case .walking: return Color(red: 0.10, green: 0.55, blue: 0.64)
-        case .running: return Color(red: 0.82, green: 0.22, blue: 0.28)
-        case .cycling: return Color(red: 0.08, green: 0.50, blue: 0.78)
-        case .swimming: return Color(red: 0.05, green: 0.58, blue: 0.76)
-        case .strength: return Color(red: 0.39, green: 0.37, blue: 0.46)
-        case .mobility: return Color(red: 0.10, green: 0.55, blue: 0.42)
-        case .mixed: return HealthTheme.color(for: .activity)
-        }
     }
 
     private static func strainAccent(for intensity: String?, strainLoadPoints: Double?) -> Color {

@@ -14,9 +14,8 @@ from app.models import (
     MetricInterval,
     MetricMinuteRollup,
     MetricSample,
-    RawHealthRecord,
 )
-from app.services.interval_totals import FITBIT_PREFERRED_ACTIVITY_METRICS
+from app.services.interval_totals import interval_totals_by_metric
 from app.services.metric_rollups import HIGH_VOLUME_METRICS
 from app.services.scores import BASELINE_VERSION
 
@@ -28,21 +27,19 @@ HOURLY_ROLLUP = MetricHourlyRollup.__table__
 INTERVAL = MetricInterval.__table__
 MINUTE_ROLLUP = MetricMinuteRollup.__table__
 SAMPLE = MetricSample.__table__
-RAW_RECORD = RawHealthRecord.__table__
-SUMMARY_COLUMNS = (
-    SUMMARY.c.summary_date,
-    SUMMARY.c.data_quality,
-    SUMMARY.c.steps,
-    SUMMARY.c.active_calories,
-    SUMMARY.c.total_calories,
-    SUMMARY.c.distance_meters,
-    SUMMARY.c.resting_heart_rate,
-    SUMMARY.c.heart_rate_variability,
-    SUMMARY.c.oxygen_saturation,
-    SUMMARY.c.respiratory_rate,
-    SUMMARY.c.sleep_minutes,
-    SUMMARY.c.workout_count,
-    SUMMARY.c.updated_at,
+SUMMARY_FIELDS = (
+    "steps",
+    "active_calories",
+    "total_calories",
+    "distance_meters",
+    "resting_heart_rate",
+    "heart_rate_variability",
+    "oxygen_saturation",
+    "respiratory_rate",
+    "sleep_minutes",
+    "workout_count",
+    "data_quality",
+    "updated_at",
 )
 
 
@@ -61,28 +58,52 @@ def load_daily_metrics(session, user_id, windows):
     start = min(window[1] for window in windows)
     end = max(window[2] for window in windows)
     summaries = summaries_by_date(session, user_id, start, end)
-    rollups = rollups_by_metric(session, user_id, windows)
+    rollups = rows_by_metric_and_day(
+        session,
+        DAILY_ROLLUP,
+        DAILY_ROLLUP.c.civil_date,
+        ("avg_value", "min_value", "max_value", "sample_count"),
+        user_id,
+        [
+            window
+            for window in windows
+            if window[0].metric in HIGH_VOLUME_METRICS and not window[0].uses_intervals
+        ],
+    )
     sample_days = {}
     interval_days = {}
     for config, window_start, window_end in windows:
-        summarised = {
+        covered = {
             day
             for day, summary in summaries.items()
-            if config.summary_field is not None and getattr(summary, config.summary_field) is not None
+            if config.summary_field and getattr(summary, config.summary_field) is not None
         }
-        if config.sample_metric is not None:
-            covered = summarised | {
-                day for day, row in rollups.get(config.sample_metric, {}).items() if row.avg_value is not None
+        if not config.uses_intervals:
+            covered |= {
+                day
+                for day, row in rollups.get(config.metric, {}).items()
+                if row.avg_value is not None
             }
-            add_uncovered_days(sample_days, config.sample_metric, window_start, window_end, covered)
-        if config.interval_metric is not None:
-            add_uncovered_days(interval_days, config.interval_metric, window_start, window_end, summarised)
+        uncovered = interval_days if config.uses_intervals else sample_days
+        add_uncovered_days(uncovered, config.metric, window_start, window_end, covered)
     return DailyMetricReads(
         summaries=summaries,
         rollups=rollups,
         samples=samples_by_metric(session, user_id, sample_days),
-        interval_totals=interval_totals_by_metric(session, user_id, interval_days),
-        baselines=baselines_by_metric(session, user_id, windows),
+        interval_totals=interval_totals_by_metric(
+            session, user_id, uncovered_days_filter(INTERVAL, interval_days)
+        )
+        if interval_days
+        else {},
+        baselines=rows_by_metric_and_day(
+            session,
+            BASELINE,
+            BASELINE.c.baseline_date,
+            ("median_value", "lower_bound", "upper_bound", "confidence_phase"),
+            user_id,
+            [window for window in windows if window[0].has_baseline],
+            BASELINE.c.algorithm_version == BASELINE_VERSION,
+        ),
     )
 
 
@@ -111,7 +132,7 @@ def uncovered_days_filter(table, uncovered):
 
 def summaries_by_date(session, user_id, start, end):
     rows = session.execute(
-        select(*SUMMARY_COLUMNS).where(
+        select(SUMMARY.c.summary_date, *[SUMMARY.c[name] for name in SUMMARY_FIELDS]).where(
             SUMMARY.c.user_id == user_id,
             SUMMARY.c.summary_date >= start,
             SUMMARY.c.summary_date <= end,
@@ -120,29 +141,22 @@ def summaries_by_date(session, user_id, start, end):
     return {row.summary_date: row for row in rows}
 
 
-def rollups_by_metric(session, user_id, windows):
-    windows = [window for window in windows if window[0].sample_metric in HIGH_VOLUME_METRICS]
+def rows_by_metric_and_day(session, table, day, fields, user_id, windows, *conditions):
     if not windows:
         return {}
     rows = session.execute(
-        select(
-            DAILY_ROLLUP.c.metric,
-            DAILY_ROLLUP.c.civil_date,
-            DAILY_ROLLUP.c.avg_value,
-            DAILY_ROLLUP.c.min_value,
-            DAILY_ROLLUP.c.max_value,
-            DAILY_ROLLUP.c.sample_count,
-        ).where(
-            DAILY_ROLLUP.c.user_id == user_id,
-            DAILY_ROLLUP.c.metric.in_([config.sample_metric for config, _, _ in windows]),
-            DAILY_ROLLUP.c.civil_date >= min(window[1] for window in windows),
-            DAILY_ROLLUP.c.civil_date <= max(window[2] for window in windows),
+        select(table.c.metric, day.label("day"), *[table.c[name] for name in fields]).where(
+            table.c.user_id == user_id,
+            table.c.metric.in_([config.metric for config, _, _ in windows]),
+            *conditions,
+            day >= min(window[1] for window in windows),
+            day <= max(window[2] for window in windows),
         )
     ).all()
-    rollups = defaultdict(dict)
+    rows_by_metric = defaultdict(dict)
     for row in rows:
-        rollups[row.metric][row.civil_date] = row
-    return rollups
+        rows_by_metric[row.metric][row.day] = row
+    return rows_by_metric
 
 
 def samples_by_metric(session, user_id, uncovered):
@@ -160,102 +174,32 @@ def samples_by_metric(session, user_id, uncovered):
     return samples
 
 
-def interval_totals_by_metric(session, user_id, uncovered):
-    if not uncovered:
-        return {}
-    rows = session.execute(
-        select(
-            INTERVAL.c.metric,
-            INTERVAL.c.civil_date,
-            INTERVAL.c.value,
-            INTERVAL.c.source_platform,
-            RAW_RECORD.c.source_platform,
-            RAW_RECORD.c.raw_json["dataSource"],
-        )
-        .outerjoin(RAW_RECORD, INTERVAL.c.raw_record_id == RAW_RECORD.c.id)
-        .where(
-            INTERVAL.c.user_id == user_id,
-            uncovered_days_filter(INTERVAL, uncovered),
-        )
-    ).all()
-    all_totals = defaultdict(lambda: defaultdict(float))
-    fitbit_totals = defaultdict(lambda: defaultdict(float))
-    for metric, day, value, platform, raw_platform, data_source in rows:
-        all_totals[metric][day] += value
-        platform = platform or raw_platform
-        if not platform and isinstance(data_source, dict):
-            platform = data_source.get("platform")
-        if metric in FITBIT_PREFERRED_ACTIVITY_METRICS and platform == "FITBIT":
-            fitbit_totals[metric][day] += value
-    return {metric: {**totals, **fitbit_totals[metric]} for metric, totals in all_totals.items()}
-
-
-def baselines_by_metric(session, user_id, windows):
-    windows = [window for window in windows if window[0].baseline_metric is not None]
-    if not windows:
-        return {}
-    rows = session.execute(
-        select(
-            BASELINE.c.metric,
-            BASELINE.c.baseline_date,
-            BASELINE.c.median_value,
-            BASELINE.c.lower_bound,
-            BASELINE.c.upper_bound,
-            BASELINE.c.confidence_phase,
-        ).where(
-            BASELINE.c.user_id == user_id,
-            BASELINE.c.metric.in_([config.baseline_metric for config, _, _ in windows]),
-            BASELINE.c.algorithm_version == BASELINE_VERSION,
-            BASELINE.c.baseline_date >= min(window[1] for window in windows),
-            BASELINE.c.baseline_date <= max(window[2] for window in windows),
-        )
-    ).all()
-    baselines = defaultdict(dict)
-    for row in rows:
-        baselines[row.metric][row.baseline_date] = row
-    return baselines
+def heart_rate_minutes_query(user_id, start, end):
+    return select(
+        MINUTE_ROLLUP.c.bucket_start,
+        MINUTE_ROLLUP.c.civil_date,
+        MINUTE_ROLLUP.c.avg_value,
+        MINUTE_ROLLUP.c.unit,
+        MINUTE_ROLLUP.c.source_platform,
+        MINUTE_ROLLUP.c.source_device,
+    ).where(
+        MINUTE_ROLLUP.c.user_id == user_id,
+        MINUTE_ROLLUP.c.metric == "heart_rate",
+        MINUTE_ROLLUP.c.civil_date >= start,
+        MINUTE_ROLLUP.c.civil_date <= end,
+        MINUTE_ROLLUP.c.avg_value.is_not(None),
+    )
 
 
 def heart_rate_minutes(session, user_id, start, end):
-    return session.execute(
-        select(
-            MINUTE_ROLLUP.c.bucket_start,
-            MINUTE_ROLLUP.c.civil_date,
-            MINUTE_ROLLUP.c.avg_value,
-            MINUTE_ROLLUP.c.unit,
-            MINUTE_ROLLUP.c.source_platform,
-            MINUTE_ROLLUP.c.source_device,
-        )
-        .where(
-            MINUTE_ROLLUP.c.user_id == user_id,
-            MINUTE_ROLLUP.c.metric == "heart_rate",
-            MINUTE_ROLLUP.c.civil_date >= start,
-            MINUTE_ROLLUP.c.civil_date <= end,
-            MINUTE_ROLLUP.c.avg_value.is_not(None),
-        )
-        .order_by(MINUTE_ROLLUP.c.bucket_start)
-    ).all()
+    query = heart_rate_minutes_query(user_id, start, end)
+    return session.execute(query.order_by(MINUTE_ROLLUP.c.bucket_start)).all()
 
 
 def latest_heart_rate_minutes(session, user_id, start, end, limit):
-    rows = session.execute(
-        select(
-            MINUTE_ROLLUP.c.bucket_start,
-            MINUTE_ROLLUP.c.civil_date,
-            MINUTE_ROLLUP.c.avg_value,
-            MINUTE_ROLLUP.c.unit,
-        )
-        .where(
-            MINUTE_ROLLUP.c.user_id == user_id,
-            MINUTE_ROLLUP.c.metric == "heart_rate",
-            MINUTE_ROLLUP.c.civil_date >= start,
-            MINUTE_ROLLUP.c.civil_date <= end,
-            MINUTE_ROLLUP.c.avg_value.is_not(None),
-        )
-        .order_by(MINUTE_ROLLUP.c.bucket_start.desc())
-        .limit(limit)
-    ).all()
-    return rows[::-1]
+    query = heart_rate_minutes_query(user_id, start, end)
+    newest_first = query.order_by(MINUTE_ROLLUP.c.bucket_start.desc()).limit(limit)
+    return session.execute(newest_first).all()[::-1]
 
 
 def activity_hours_by_metric(session, user_id, metrics, day):

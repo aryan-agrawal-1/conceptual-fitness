@@ -14,30 +14,21 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
 def expires_in(minutes: int) -> datetime:
     return utcnow() + timedelta(minutes=minutes)
-
-
-def generate_state_token() -> str:
-    return secrets.token_urlsafe(48)
 
 
 def generate_app_token() -> str:
     return secrets.token_urlsafe(48)
 
 
-def state_digest(state: str) -> str:
-    secret = get_settings().session_secret_key.encode("utf-8")
-    return hmac.new(secret, state.encode("utf-8"), hashlib.sha256).hexdigest()
-
-
 def token_digest(token: str) -> str:
     secret = get_settings().session_secret_key.encode("utf-8")
     return hmac.new(secret, token.encode("utf-8"), hashlib.sha256).hexdigest()
-
-
-def verify_state_digest(state: str, expected_digest: str) -> bool:
-    return hmac.compare_digest(state_digest(state), expected_digest)
 
 
 def verify_token_digest(token: str, expected_digest: str) -> bool:

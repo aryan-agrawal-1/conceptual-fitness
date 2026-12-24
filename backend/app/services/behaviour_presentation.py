@@ -3,10 +3,10 @@ from __future__ import annotations
 import math
 from collections import Counter
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 
 from app.services.behaviour_analysis import (
-    CHECKPOINT_DAYS, FINDING_DAYS, MIN_OUTCOME_DAYS, MIN_RECENT_OUTCOME_DAYS, PRELIMINARY_DAYS, RECENT_DAYS,
+    CHECKPOINT_DAYS, FINDING_DAYS, MIN_OUTCOME_DAYS, MIN_RECENT_OUTCOME_DAYS, PRELIMINARY_DAYS, day_counts,
 )
 from app.services.behaviour_map import BEHAVIOUR_MAP_V1, OUTCOMES
 from app.services.behaviour_safety import (
@@ -292,12 +292,6 @@ def shown_favourable(row, state, effects):
             and looks_favourable(row, effects))
 
 
-def outcome_day_counts(row, window_end):
-    days = [date.fromisoformat(item) for item in row.included_dates]
-    recent = [day for day in days if day > window_end - timedelta(days=RECENT_DAYS)]
-    return len(days), len(recent)
-
-
 def never_answered(row):
     return not row.included_dates and all(item["reason"] == "input_not_answered" for item in row.excluded_days)
 
@@ -334,7 +328,8 @@ def needs_for(row, state, words, run, next_checkpoint):
             parts.append(f"{PRELIMINARY_DAYS - row.comparison_days} more {words.without_days}")
         return f"Needs {' and '.join(parts)}, each with {noun} data."
     if state == "collecting":
-        total, recent = outcome_day_counts(row, run.window_end)
+        days = [date.fromisoformat(item) for item in row.included_dates]
+        total, recent = day_counts(days, run.window_end)
         if total < MIN_OUTCOME_DAYS:
             return f"Needs {MIN_OUTCOME_DAYS - total} more days with both an answer and a reading."
         return f"Needs {MIN_RECENT_OUTCOME_DAYS - recent} more days with a reading in the last 30 days."

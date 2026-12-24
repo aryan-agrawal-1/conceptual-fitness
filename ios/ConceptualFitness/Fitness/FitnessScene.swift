@@ -190,11 +190,7 @@ struct FitnessScene: View {
             }
             .frame(width: size.width, height: size.height, alignment: .bottomLeading)
             .mask {
-                LinearGradient(stops: [
-                    .init(color: .black, location: 0),
-                    .init(color: .black, location: 1 - Self.fade / max(size.height, 1)),
-                    .init(color: .clear, location: 1)
-                ], startPoint: .top, endPoint: .bottom)
+                LinearGradient.bottomFade(Self.fade / max(size.height, 1))
             }
         }
         .accessibilityHidden(true)
@@ -251,11 +247,10 @@ struct FitnessScene: View {
     }
 
     private func peak(index: Int, height: Double, palette: FitnessScenePalette, width: CGFloat) -> some View {
-        let count = CGFloat(max(heights.count, 1))
-        let chip = (width - FitnessHero.sideInset * 2 - FitnessHero.chipSpacing * (count - 1)) / count
+        let chip = chipWidth(in: width)
         let center = FitnessHero.sideInset + chip / 2 + CGFloat(index) * (chip + FitnessHero.chipSpacing)
         let full = Self.lowestPeak + (Self.tallestPeak - Self.lowestPeak) * min(max(height, 0), 1)
-        let shown = risen ? full : (reduceMotion ? full : full * 0.45)
+        let shown = risen || reduceMotion ? full : full * 0.45
         let isTallest = height >= 1 && full > 50
         return ZStack(alignment: .bottom) {
             FitnessPeak(height: shown)
@@ -273,8 +268,7 @@ struct FitnessScene: View {
     }
 
     private func fillerPeak(index: Int, height: CGFloat, palette: FitnessScenePalette, width: CGFloat) -> some View {
-        let count = CGFloat(max(heights.count, 1))
-        let chip = (width - FitnessHero.sideInset * 2 - FitnessHero.chipSpacing * (count - 1)) / count
+        let chip = chipWidth(in: width)
         let center = FitnessHero.sideInset - FitnessHero.chipSpacing / 2 + CGFloat(index) * (chip + FitnessHero.chipSpacing)
         let shown = risen || reduceMotion ? height : height * 0.45
         return FitnessPeak(height: shown)
@@ -283,6 +277,11 @@ struct FitnessScene: View {
             .opacity(risen ? 1 : 0)
             .offset(x: center - 26, y: -Self.peakBase + 1)
             .animation(riseAnimation(index: index), value: risen)
+    }
+
+    private func chipWidth(in width: CGFloat) -> CGFloat {
+        let count = CGFloat(max(heights.count, 1))
+        return (width - FitnessHero.sideInset * 2 - FitnessHero.chipSpacing * (count - 1)) / count
     }
 
     private func riseAnimation(index: Int) -> Animation {

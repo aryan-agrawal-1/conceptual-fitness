@@ -20,11 +20,7 @@ final class PatternsStore: ObservableObject {
     @Published private(set) var isShowingLastResponse = false
     @Published private(set) var phase = Phase.idle
     @Published private(set) var refreshFailed = false
-    private let authStore: AuthStore
-    private let dataEpoch: Int
-    private let perform: @MainActor (URLRequest) async throws -> Data
-    private let cache: ResponseCache
-    private let currentUserID: @MainActor () -> String?
+    private let connection: InsightsConnection
     private var isLoading = false
     private var boards: [PatternGroup: PatternBoard] = [:]
     private var knownPreferredGroup: PatternGroup?
@@ -34,21 +30,17 @@ final class PatternsStore: ObservableObject {
 
     init(authStore: AuthStore, cache: ResponseCache? = nil, currentUserID: (@MainActor () -> String?)? = nil,
          perform: (@MainActor (URLRequest) async throws -> Data)? = nil) {
-        self.authStore = authStore
-        self.cache = cache ?? .shared
-        self.currentUserID = currentUserID ?? { authStore.connectedSession?.user.id }
-        self.perform = perform ?? { try await authStore.authenticatedData(for: $0) }
-        dataEpoch = authStore.localDataEpoch
+        connection = InsightsConnection(authStore: authStore, cache: cache, currentUserID: currentUserID, perform: perform)
     }
 
     var newFindings: Int {
         (response?.stories ?? []).filter { story in
-            story.findings.contains { $0.unseen && !reported.contains(PatternSeenKey(pairId: $0.pairId, stratum: $0.stratum)) }
+            story.findings.contains { $0.unseen && isUnreported($0) }
         }.count
     }
 
     func isUnreported(_ finding: PatternFinding) -> Bool {
-        !reported.contains(PatternSeenKey(pairId: finding.pairId, stratum: finding.stratum))
+        !reported.contains(PatternSeenKey(finding))
     }
 
     var preferredGroup: PatternGroup {
@@ -66,41 +58,36 @@ final class PatternsStore: ObservableObject {
     }
 
     func showLastResponse() {
-        guard response == nil, authStore.localDataEpoch == dataEpoch, let userID = currentUserID(),
-              let last: PatternsResponse = cache.value(for: Self.path, userID: userID, decoder: JournalCoding.decoder())
-        else { return }
+        guard response == nil, connection.isCurrent,
+              let last: PatternsResponse = connection.lastResponse(for: Self.path) else { return }
         isShowingLastResponse = true
         response = last.withNothingNew
         phase = .loaded
     }
 
     func load() async {
-        guard authStore.localDataEpoch == dataEpoch, !isLoading else { return }
+        guard connection.isCurrent, !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
         showLastResponse()
         if response == nil { phase = .loading }
-        let userID = currentUserID()
+        let userID = connection.currentUserID()
         do {
-            let request = URLRequest(url: authStore.baseURL.appendingPathComponent("insights/patterns"))
-            let data = try await perform(request)
+            let data = try await connection.perform(URLRequest(url: connection.url("insights/patterns")))
             let next = try await JournalCoding.decodeInBackground(PatternsResponse.self, from: data)
-            guard authStore.localDataEpoch == dataEpoch else { return }
-            if let userID, currentUserID() == userID {
-                cache.store(data, decoded: next, for: Self.path, userID: userID)
-            }
+            guard connection.isCurrent else { return }
+            connection.remember(data, decoded: next, for: Self.path, userID: userID)
             if response != next { response = next }
             if isShowingLastResponse { isShowingLastResponse = false }
             if refreshFailed { refreshFailed = false }
             if phase != .loaded { phase = .loaded }
             logger.info("Patterns loaded; status=\(next.status, privacy: .public); stories=\(next.stories.count)")
-        } catch where error is CancellationError || (error as? URLError)?.code == .cancelled {
+        } catch where InsightsConnection.isCancellation(error) {
             if response == nil { phase = .idle }
         } catch {
-            let status = (error as? HTTPResponseError)?.statusCode ?? 0
             if !refreshFailed { refreshFailed = true }
             if response == nil { phase = .failed }
-            logger.error("Patterns load failed; status=\(status); reason=request_failure")
+            logger.error("Patterns load failed; status=\(InsightsConnection.status(error)); reason=request_failure")
         }
     }
 
@@ -109,22 +96,16 @@ final class PatternsStore: ObservableObject {
     }
 
     func markSeen(_ findings: [PatternFinding]) async {
-        let keys = findings.filter { $0.unseen && $0.state.isFinding }
-            .map { PatternSeenKey(pairId: $0.pairId, stratum: $0.stratum) }
-            .filter { !reported.contains($0) }
-        guard !keys.isEmpty, authStore.localDataEpoch == dataEpoch else { return }
+        let keys = findings.filter { $0.unseen && $0.state.isFinding && isUnreported($0) }.map(PatternSeenKey.init)
+        guard !keys.isEmpty, connection.isCurrent else { return }
         reported.formUnion(keys)
         do {
-            var request = URLRequest(url: authStore.baseURL.appendingPathComponent("insights/patterns/seen"))
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JournalCoding.encoder().encode(PatternSeenRequest(patterns: keys))
-            _ = try await perform(request)
+            _ = try await connection.perform(
+                connection.post("insights/patterns/seen", body: PatternSeenRequest(patterns: keys)))
             logger.info("Patterns marked seen; count=\(keys.count)")
         } catch {
             reported.subtract(keys)
-            let status = (error as? HTTPResponseError)?.statusCode ?? 0
-            logger.error("Patterns seen failed; status=\(status); reason=request_failure")
+            logger.error("Patterns seen failed; status=\(InsightsConnection.status(error)); reason=request_failure")
         }
     }
 }

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession
+from app.api.routes.text_fields import required_text
 from app.models import DailyContext
 from app.services.scores import rebuild_after_health_edit
 
@@ -68,7 +69,7 @@ def list_tags(
     if end is not None:
         statement = statement.where(DailyContext.context_date <= end)
     if type is not None:
-        statement = statement.where(DailyContext.context_type == _clean_string(type))
+        statement = statement.where(DailyContext.context_type == required_text(type))
     tags = session.scalars(
         statement.order_by(DailyContext.context_date.desc(), DailyContext.created_at.desc())
     ).all()
@@ -80,9 +81,9 @@ def create_tag(payload: TagCreate, session: DbSession, user: CurrentUser) -> Tag
     tag = DailyContext(
         user_id=user.id,
         context_date=payload.date,
-        context_type=_clean_string(payload.type),
+        context_type=required_text(payload.type),
         source="manual",
-        severity=_clean_optional_string(payload.severity),
+        severity=_optional_text(payload.severity),
         value=payload.value,
     )
     session.add(tag)
@@ -105,9 +106,9 @@ def update_tag(
     if "date" in updates:
         tag.context_date = updates["date"]
     if "type" in updates:
-        tag.context_type = _clean_string(updates["type"])
+        tag.context_type = required_text(updates["type"])
     if "severity" in updates:
-        tag.severity = _clean_optional_string(updates["severity"])
+        tag.severity = _optional_text(updates["severity"])
     if "value" in updates:
         tag.value = updates["value"] or {}
     session.add(tag)
@@ -144,14 +145,5 @@ def _tag_payload(tag: DailyContext) -> TagPayload:
     )
 
 
-def _clean_string(value: str) -> str:
-    cleaned = value.strip()
-    if not cleaned:
-        raise HTTPException(status_code=422, detail="String fields cannot be blank")
-    return cleaned
-
-
-def _clean_optional_string(value: str | None) -> str | None:
-    if value is None:
-        return None
-    return _clean_string(value)
+def _optional_text(value: str | None) -> str | None:
+    return None if value is None else required_text(value)

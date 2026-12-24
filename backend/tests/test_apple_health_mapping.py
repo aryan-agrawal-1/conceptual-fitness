@@ -14,14 +14,12 @@ from app.models import (
     RawHealthRecord,
     SleepSession,
 )
-from app.services.apple_health_mapping import (
-    rebuild_apple_health_derived,
-)
+from app.services.apple_health_mapping import rebuild_apple_health_derived
 from app.services.health_dates import get_or_create_profile
 from app.services.score_baselines import rebuild_daily_baselines
 from app.services.summaries import rebuild_daily_summaries
 from app.tasks import sync as sync_tasks
-from tests.test_device_uploads import connected, rebuilds  # noqa: F401
+from tests.test_device_uploads import batch, connected, post_batch, rebuilds  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("rebuilds")
 
@@ -52,31 +50,18 @@ def reading(record_id, start, value, unit, *, minutes=1, source=WATCH, **extra) 
     } | extra
 
 
-def stage(record_id, start, minutes, category_value, source=WATCH) -> dict:
-    begin = at(start)
-    return {
-        "id": record_id,
-        "start": begin.isoformat(),
-        "end": (begin + timedelta(minutes=minutes)).isoformat(),
-        "category_value": category_value,
-        "source": source,
-    }
+def stage(record_id, start, minutes, category_value) -> dict:
+    segment = reading(record_id, start, None, None, minutes=minutes, category_value=category_value)
+    return {key: value for key, value in segment.items() if value is not None}
 
 
 def upload(client, data_type, samples, *, start="2026-11-01", end="2026-11-10", deleted_ids=()) -> None:
-    response = client.post(
-        "/ingest/apple-health/batches",
-        json={
-            "data_type": data_type,
-            "phase": "current",
-            "range_start": start,
-            "range_end": end,
-            "samples": samples,
-            "deleted_ids": list(deleted_ids),
-            "final": True,
-        },
-    )
-    assert response.status_code == 200, response.text
+    window = {"range_start": start, "range_end": end}
+    post_batch(client, batch(samples, deleted_ids, data_type=data_type, final=True, **window))
+
+
+def rows_for(session, model, user, *conditions) -> list:
+    return session.scalars(select(model).where(model.user_id == user.id, *conditions)).all()
 
 
 def night(prefix: str, bedtime: str, *, unspecified: bool = False) -> list[dict]:
@@ -96,7 +81,7 @@ def test_watch_vitals_become_metric_samples_in_score_units(session) -> None:
     upload(client, SDNN, [reading("H1", "2026-11-09T02:00:00+00:00", 41, "ms")])
     upload(client, BODY_MASS, [reading("B1", "2026-11-09T07:00:00+00:00", 71.5, "kg", source=PHONE)])
 
-    samples = {item.metric: item for item in session.scalars(select(MetricSample).where(MetricSample.user_id == user.id))}
+    samples = {item.metric: item for item in rows_for(session, MetricSample, user)}
 
     assert samples["resting_heart_rate"].value == 52
     assert samples["resting_heart_rate"].unit == "bpm"
@@ -117,8 +102,8 @@ def test_readings_from_other_sources_or_units_are_kept_raw_but_not_scored(sessio
         ],
     )
 
-    assert session.scalars(select(MetricSample).where(MetricSample.user_id == user.id)).all() == []
-    assert len(session.scalars(select(RawHealthRecord).where(RawHealthRecord.user_id == user.id)).all()) == 2
+    assert rows_for(session, MetricSample, user) == []
+    assert len(rows_for(session, RawHealthRecord, user)) == 2
 
 
 def test_a_changed_reading_replaces_its_metric_sample(session) -> None:
@@ -126,9 +111,7 @@ def test_a_changed_reading_replaces_its_metric_sample(session) -> None:
     upload(client, RESTING_HR, [reading("R1", "2026-11-09T08:00:00+00:00", 52, "count/min")])
     upload(client, RESTING_HR, [reading("R1", "2026-11-09T08:00:00+00:00", 54, "count/min")])
 
-    values = session.scalars(select(MetricSample.value).where(MetricSample.user_id == user.id)).all()
-
-    assert values == [54]
+    assert [item.value for item in rows_for(session, MetricSample, user)] == [54]
 
 
 def test_stage_segments_become_one_main_sleep_session_dated_by_wake(session) -> None:
@@ -137,7 +120,7 @@ def test_stage_segments_become_one_main_sleep_session_dated_by_wake(session) -> 
     upload(client, SLEEP, night("n1", "2026-11-08T23:00:00+00:00") + nap)
 
     rebuild_apple_health_derived(session, user_id=user.id, start=date(2026, 11, 9), end=date(2026, 11, 9))
-    sleeps = session.scalars(select(SleepSession).where(SleepSession.user_id == user.id)).all()
+    sleeps = rows_for(session, SleepSession, user)
     main = next(sleep for sleep in sleeps if sleep.is_main_sleep)
 
     assert len(sleeps) == 2
@@ -154,7 +137,7 @@ def test_unstaged_sleep_keeps_stages_unknown(session) -> None:
     upload(client, SLEEP, night("n1", "2026-11-08T23:00:00+00:00", unspecified=True))
 
     rebuild_apple_health_derived(session, user_id=user.id, start=date(2026, 11, 9), end=date(2026, 11, 9))
-    sleep = session.scalar(select(SleepSession).where(SleepSession.user_id == user.id))
+    [sleep] = rows_for(session, SleepSession, user)
 
     assert sleep.minutes_asleep == 90
     assert sleep.stages == [] and sleep.stages_summary == []
@@ -167,7 +150,7 @@ def test_deleting_a_segment_rebuilds_the_session(session) -> None:
 
     sync_tasks.rebuild_scores(user.id, "2026-11-09", "2026-11-09")
     session.expire_all()
-    sleep = session.scalar(select(SleepSession).where(SleepSession.user_id == user.id))
+    [sleep] = rows_for(session, SleepSession, user)
 
     assert sleep.minutes_asleep == 155
     assert len(sleep.stages) == 4
@@ -199,8 +182,8 @@ def test_nightly_vitals_use_the_main_sleep_window_only(session) -> None:
 
     sync_tasks.rebuild_scores(user.id, "2026-11-09", "2026-11-09")
     session.expire_all()
-    summary = session.scalar(
-        select(DailySummary).where(DailySummary.user_id == user.id, DailySummary.summary_date == date(2026, 11, 9))
+    [summary] = rows_for(
+        session, DailySummary, user, DailySummary.summary_date == date(2026, 11, 9)
     )
 
     assert summary.hrv_sdnn == 44
@@ -223,15 +206,12 @@ def test_wrist_temperature_becomes_variation_from_a_personal_rolling_median(sess
     )
 
     rebuild_apple_health_derived(session, user_id=user.id, start=date(2026, 11, 1), end=date(2026, 11, 7))
-    variations = session.scalars(
-        select(MetricSample).where(
-            MetricSample.user_id == user.id, MetricSample.metric == "skin_temperature_variation"
-        )
-    ).all()
+    [variation] = rows_for(
+        session, MetricSample, user, MetricSample.metric == "skin_temperature_variation"
+    )
 
-    assert len(variations) == 1
-    assert variations[0].civil_date == date(2026, 11, 7)
-    assert round(variations[0].value, 3) == 0.6
+    assert variation.civil_date == date(2026, 11, 7)
+    assert round(variation.value, 3) == 0.6
 
 
 def test_apple_temperature_reference_is_not_re_centred(session) -> None:
@@ -258,10 +238,8 @@ def test_apple_temperature_reference_is_not_re_centred(session) -> None:
 
     profile = get_or_create_profile(session, user.id)
     rebuild_daily_baselines(session, user_id=user.id, profile=profile, baseline_date=date(2026, 11, 1))
-    baseline = session.scalar(
-        select(DailyBaseline).where(
-            DailyBaseline.user_id == user.id, DailyBaseline.metric == "skin_temperature_variation"
-        )
+    [baseline] = rows_for(
+        session, DailyBaseline, user, DailyBaseline.metric == "skin_temperature_variation"
     )
 
     assert baseline.median_value == 0
@@ -310,10 +288,7 @@ def test_switching_to_apple_watch_restarts_device_measured_baselines(session) ->
 
     profile = get_or_create_profile(session, user.id)
     rebuild_daily_baselines(session, user_id=user.id, profile=profile, baseline_date=date(2026, 10, 21))
-    baselines = {
-        item.metric: item
-        for item in session.scalars(select(DailyBaseline).where(DailyBaseline.user_id == user.id))
-    }
+    baselines = {item.metric: item for item in rows_for(session, DailyBaseline, user)}
 
     assert baselines["resting_heart_rate"].valid_day_count == 10
     assert baselines["resting_heart_rate"].median_value == 50

@@ -68,7 +68,7 @@ final class WeatherSceneHostView: UIView {
     private let cloudGroup = CALayer()
     private let fogGroup = CALayer()
     private let precipitationGroup = CALayer()
-    private var builtKeys: [ObjectIdentifier: AnyHashable] = [:]
+    private var builtKeys: [ObjectIdentifier: [Double]] = [:]
     private var builtFrame = CGRect.zero
 
     override init(frame: CGRect) {
@@ -104,38 +104,27 @@ final class WeatherSceneHostView: UIView {
         if layer.speed != Float(spec.speed) {
             layer.speed = Float(spec.speed)
         }
-        for group in [starGroup, sunGroup, cloudGroup, fogGroup, precipitationGroup] {
-            group.frame = sceneFrame
-        }
-        rebuild(starGroup, key: [spec.isNight ? spec.stars : 0], resized: resized) {
-            WeatherSceneBuilder.stars(in: $0, size: size, spec: spec)
-        }
-        rebuild(sunGroup, key: [spec.isNight ? 1 : 0, spec.sunVisibility, spec.golden, spec.sunProgress], resized: resized) {
-            WeatherSceneBuilder.sun(in: $0, size: size, spec: spec)
-        }
-        rebuild(cloudGroup, key: [spec.cloudCover, spec.wind, Double(spec.cloudTone.rawValue)], resized: resized) {
-            WeatherSceneBuilder.clouds(in: $0, size: size, spec: spec)
-        }
-        rebuild(fogGroup, key: [spec.fog, spec.wind, spec.isNight ? 1 : 0], resized: resized) {
-            WeatherSceneBuilder.fog(in: $0, size: size, spec: spec)
-        }
-        rebuild(precipitationGroup, key: [spec.rain, spec.snow, spec.wind, spec.isNight ? 1 : 0], resized: resized) {
-            WeatherSceneBuilder.precipitation(in: $0, size: size, spec: spec)
+        let night = spec.isNight ? 1.0 : 0
+        let parts: [(group: CALayer, key: [Double], build: (CALayer, CGSize, WeatherSceneSpec) -> Void)] = [
+            (starGroup, [night * spec.stars], WeatherSceneBuilder.stars),
+            (sunGroup, [night, spec.sunVisibility, spec.golden, spec.sunProgress], WeatherSceneBuilder.sun),
+            (cloudGroup, [spec.cloudCover, spec.wind, Double(spec.cloudTone.rawValue)], WeatherSceneBuilder.clouds),
+            (fogGroup, [spec.fog, spec.wind, night], WeatherSceneBuilder.fog),
+            (precipitationGroup, [spec.rain, spec.snow, spec.wind, night], WeatherSceneBuilder.precipitation)
+        ]
+        for part in parts {
+            part.group.frame = sceneFrame
+            guard resized || builtKeys[ObjectIdentifier(part.group)] != part.key else { continue }
+            builtKeys[ObjectIdentifier(part.group)] = part.key
+            part.group.sublayers = nil
+            part.build(part.group, size, spec)
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.9
+            part.group.add(fade, forKey: "fadeIn")
         }
         CATransaction.commit()
-    }
-
-    private func rebuild(_ group: CALayer, key: [Double], resized: Bool, build: (CALayer) -> Void) {
-        let id = ObjectIdentifier(group)
-        guard resized || builtKeys[id] != AnyHashable(key) else { return }
-        builtKeys[id] = AnyHashable(key)
-        group.sublayers = nil
-        build(group)
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0
-        fade.toValue = 1
-        fade.duration = 0.9
-        group.add(fade, forKey: "fadeIn")
     }
 }
 
@@ -157,14 +146,12 @@ enum WeatherSceneBuilder {
 
         for index in 0..<5 {
             let seed = Double(index) + 41
-            let star = CALayer()
             let side = 14.0 + WeatherSeed.value(seed, 0.2) * 6
-            star.bounds = CGRect(x: 0, y: 0, width: side, height: side)
-            star.position = CGPoint(
+            let position = CGPoint(
                 x: size.width * (0.08 + WeatherSeed.value(seed, 0.4) * 0.84),
                 y: size.height * (0.06 + WeatherSeed.value(seed, 0.6) * 0.42)
             )
-            star.contents = WeatherSprites.brightStar
+            let star = sprite(WeatherSprites.brightStar, width: side, height: side, at: position)
             star.add(loop(keyframes("opacity", [0.35, 1, 0.55, 0.9, 0.35]), duration: 3.2 + WeatherSeed.value(seed, 0.8) * 3, phase: WeatherSeed.value(seed, 0.9)), forKey: "twinkle")
             group.addSublayer(star)
         }
@@ -177,14 +164,8 @@ enum WeatherSceneBuilder {
         meteors.emitterShape = .rectangle
         meteors.emitterPosition = CGPoint(x: span / 2, y: span / 2)
         meteors.emitterSize = CGSize(width: span * 0.5, height: size.height * 0.4)
-        let meteor = CAEmitterCell()
-        meteor.contents = WeatherSprites.meteor
-        meteor.contentsScale = WeatherSprites.spriteScale
-        meteor.birthRate = 1 / 22
-        meteor.lifetime = 0.8
-        meteor.velocity = 560
+        let meteor = cell(WeatherSprites.meteor, birthRate: 1 / 22, velocity: 560, lifetime: 0.8)
         meteor.alphaSpeed = -1.2
-        meteor.scale = 1
         meteors.emitterCells = [meteor]
         group.addSublayer(meteors)
     }
@@ -202,50 +183,54 @@ enum WeatherSceneBuilder {
         group.opacity = Float((visibility * 1.6).clamped(to: 0.35...1))
         group.compositingFilter = "screenBlendMode"
 
-        let haze = radial(colors: [
-            (warm, 0.38 + spec.golden * 0.2), (warm, 0.14 + spec.golden * 0.1), (warm, 0)
-        ], locations: [0, 0.38, 1])
-        let hazeRadius = 420 * unit * (1 + spec.golden * 0.35)
-        haze.frame = CGRect(x: center.x - hazeRadius, y: center.y - hazeRadius, width: hazeRadius * 2, height: hazeRadius * 2)
-        group.addSublayer(haze)
+        group.addSublayer(radial(
+            colors: [(warm, 0.38 + spec.golden * 0.2), (warm, 0.14 + spec.golden * 0.1), (warm, 0)],
+            locations: [0, 0.38, 1],
+            center: center,
+            radius: 420 * unit * (1 + spec.golden * 0.35)
+        ))
 
-        let bloom = radial(colors: [
-            (RGBColor(1, 1, 1), 0.95), (warm, 0.62), (warm, 0.24), (warm, 0.07), (warm, 0)
-        ], locations: [0, 0.12, 0.32, 0.6, 1])
-        let bloomRadius = 200 * unit * (1 + spec.golden * 0.25)
-        bloom.frame = CGRect(x: center.x - bloomRadius, y: center.y - bloomRadius, width: bloomRadius * 2, height: bloomRadius * 2)
+        let bloom = radial(
+            colors: [(.white, 0.95), (warm, 0.62), (warm, 0.24), (warm, 0.07), (warm, 0)],
+            locations: [0, 0.12, 0.32, 0.6, 1],
+            center: center,
+            radius: 200 * unit * (1 + spec.golden * 0.25)
+        )
         bloom.add(loop(keyframes("transform.scale", [1, 1.035, 0.99, 1.02, 1]), duration: 9), forKey: "breathe")
         group.addSublayer(bloom)
 
         let rayColor = RGBColor(1, 0.98, 0.92).blended(with: warm, amount: 0.6)
-        for (index, ring) in [(count: 9, length: 165.0, width: 30.0, period: 7.0, turn: 210.0), (count: 7, length: 115.0, width: 24.0, period: 5.4, turn: -160.0)].enumerated() {
+        let rings = [
+            (count: 9, length: 165.0, width: 30.0, period: 7.0, turn: 210.0),
+            (count: 7, length: 115.0, width: 24.0, period: 5.4, turn: -160.0)
+        ]
+        for (index, ring) in rings.enumerated() {
+            let tilt = CGFloat(index) * 0.31
             let replicator = CAReplicatorLayer()
             replicator.bounds = .zero
             replicator.position = center
             replicator.instanceCount = ring.count
             replicator.instanceTransform = CATransform3DMakeRotation(.pi * 2 / CGFloat(ring.count), 0, 0, 1)
             replicator.instanceDelay = ring.period / Double(ring.count) * 1.7
-            replicator.transform = CATransform3DMakeRotation(CGFloat(index) * 0.31, 0, 0, 1)
+            replicator.transform = CATransform3DMakeRotation(tilt, 0, 0, 1)
             replicator.opacity = Float(0.42 + spec.golden * 0.15)
 
-            let ray = CALayer()
-            ray.bounds = CGRect(x: 0, y: 0, width: ring.width * unit, height: ring.length * unit)
+            let ray = sprite(WeatherSprites.ray(color: rayColor), width: ring.width * unit, height: ring.length * unit, at: .zero)
             ray.anchorPoint = CGPoint(x: 0.5, y: 1)
-            ray.position = .zero
-            ray.contents = WeatherSprites.ray(color: rayColor)
             ray.add(loop(keyframes("opacity", [0.1, 0.85, 0.3, 0.7, 0.1]), duration: ring.period), forKey: "shimmer")
             ray.add(loop(keyframes("transform.scale.y", [0.82, 1.12, 0.92, 1.05, 0.82]), duration: ring.period * 1.3), forKey: "reach")
             replicator.addSublayer(ray)
-            replicator.add(loop(rotation(from: CGFloat(index) * 0.31, turns: ring.turn > 0 ? 1 : -1), duration: abs(ring.turn)), forKey: "turn")
+            let turn = change("transform.rotation.z", from: tilt, to: tilt + .pi * 2 * (ring.turn > 0 ? 1 : -1))
+            replicator.add(loop(turn, duration: abs(ring.turn)), forKey: "turn")
             group.addSublayer(replicator)
         }
 
-        let core = radial(colors: [
-            (RGBColor(1, 1, 0.97), 1), (RGBColor(1, 1, 0.95), 1), (RGBColor(1, 0.97, 0.86), 0.6), (warm, 0)
-        ], locations: [0, 0.22, 0.38, 1])
-        let coreRadius = 34 * unit
-        core.frame = CGRect(x: center.x - coreRadius, y: center.y - coreRadius, width: coreRadius * 2, height: coreRadius * 2)
-        group.addSublayer(core)
+        group.addSublayer(radial(
+            colors: [(RGBColor(1, 1, 0.97), 1), (RGBColor(1, 1, 0.95), 1), (RGBColor(1, 0.97, 0.86), 0.6), (warm, 0)],
+            locations: [0, 0.22, 0.38, 1],
+            center: center,
+            radius: 34 * unit
+        ))
 
         let flare = CALayer()
         flare.frame = CGRect(origin: .zero, size: size)
@@ -259,11 +244,9 @@ enum WeatherSceneBuilder {
             (1.55, 24, RGBColor(1.0, 0.74, 0.90), 0.14)
         ]
         for aperture in apertures {
-            let piece = CALayer()
             let side = aperture.side * unit
-            piece.bounds = CGRect(x: 0, y: 0, width: side, height: side)
-            piece.position = CGPoint(x: center.x + (focus.x - center.x) * aperture.t, y: center.y + (focus.y - center.y) * aperture.t)
-            piece.contents = WeatherSprites.aperture(tint: aperture.tint)
+            let position = CGPoint(x: center.x + (focus.x - center.x) * aperture.t, y: center.y + (focus.y - center.y) * aperture.t)
+            let piece = sprite(WeatherSprites.aperture(tint: aperture.tint), width: side, height: side, at: position)
             piece.opacity = Float(aperture.alpha * 2.2)
             flare.addSublayer(piece)
         }
@@ -276,16 +259,12 @@ enum WeatherSceneBuilder {
         let base = min(size.width, size.height)
         group.opacity = Float(0.25 + spec.sunVisibility.clamped(to: 0...1) * 0.75)
         let glow = RGBColor(0.74, 0.84, 0.98)
-        let halo = radial(colors: [(glow, 0.22), (glow, 0.06), (glow, 0)], locations: [0, 0.4, 1])
-        let haloRadius = base * 0.36
-        halo.frame = CGRect(x: center.x - haloRadius, y: center.y - haloRadius, width: haloRadius * 2, height: haloRadius * 2)
-        group.addSublayer(halo)
-        let disc = CALayer()
+        group.addSublayer(radial(
+            colors: [(glow, 0.22), (glow, 0.06), (glow, 0)], locations: [0, 0.4, 1], center: center, radius: base * 0.36
+        ))
         let diameter = max(26, base * 0.075)
-        disc.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
-        disc.position = center
-        disc.contents = WeatherSprites.moon
-        disc.shadowColor = UIColor(red: 0.80, green: 0.88, blue: 1, alpha: 1).cgColor
+        let disc = sprite(WeatherSprites.moon, width: diameter, height: diameter, at: center)
+        disc.shadowColor = RGBColor(0.80, 0.88, 1).uiColor(1).cgColor
         disc.shadowOpacity = 0.55
         disc.shadowRadius = diameter * 0.35
         disc.shadowOffset = .zero
@@ -313,20 +292,16 @@ enum WeatherSceneBuilder {
         for (depth, layerSpec) in layers.enumerated() where layerSpec.count > 0 {
             for index in 0..<layerSpec.count {
                 let seed = Double(depth * 10 + index) + layerSpec.salt
-                let width = (layerSpec.width.lowerBound + WeatherSeed.value(seed, 0.21) * (layerSpec.width.upperBound - layerSpec.width.lowerBound)) * unit
+                let width = WeatherSeed.value(seed, 0.21, in: layerSpec.width) * unit
                 let height = width * (0.42 + WeatherSeed.value(seed, 0.71) * 0.16)
-                let y = size.height * (layerSpec.y.lowerBound + WeatherSeed.value(seed, 0.33) * (layerSpec.y.upperBound - layerSpec.y.lowerBound))
-                let cloud = CALayer()
-                cloud.bounds = CGRect(x: 0, y: 0, width: width, height: height)
-                cloud.contents = WeatherSprites.cloud(shape: (depth * 3 + index * 2 + Int(layerSpec.salt * 10)) % 8, tone: tone)
+                let y = size.height * WeatherSeed.value(seed, 0.33, in: layerSpec.y)
+                let image = WeatherSprites.cloud(shape: (depth * 3 + index * 2 + Int(layerSpec.salt * 10)) % 8, tone: tone)
+                let cloud = sprite(image, width: width, height: height, at: CGPoint(x: -width, y: y))
                 if WeatherSeed.value(seed, 0.83) > 0.5 { cloud.transform = CATransform3DMakeScale(-1, 1, 1) }
                 cloud.opacity = Float(layerSpec.opacity)
                 let travel = size.width + width + 40
-                let drift = CABasicAnimation(keyPath: "position")
-                drift.fromValue = CGPoint(x: -width / 2 - 20, y: y)
-                drift.toValue = CGPoint(x: size.width + width / 2 + 20, y: y)
+                let drift = change("position", from: CGPoint(x: -width / 2 - 20, y: y), to: CGPoint(x: size.width + width / 2 + 20, y: y))
                 let phase = (Double(index) + WeatherSeed.value(seed, 0.47) * 0.7) / Double(layerSpec.count)
-                cloud.position = CGPoint(x: -width, y: y)
                 cloud.add(loop(drift, duration: travel / layerSpec.speed, phase: phase), forKey: "drift")
                 group.addSublayer(cloud)
             }
@@ -345,9 +320,7 @@ enum WeatherSceneBuilder {
             tile.contents = WeatherSprites.deck(tone: tone)
             strip.addSublayer(tile)
         }
-        let scroll = CABasicAnimation(keyPath: "transform.translation.x")
-        scroll.fromValue = -tileWidth
-        scroll.toValue = 0
+        let scroll = change("transform.translation.x", from: -tileWidth, to: 0)
         strip.add(loop(scroll, duration: tileWidth / (2.5 + wind * 0.4)), forKey: "scroll")
         group.addSublayer(strip)
     }
@@ -362,22 +335,17 @@ enum WeatherSceneBuilder {
         veil.locations = [0.2, 0.55, 1]
         group.addSublayer(veil)
 
-        let emitter = CAEmitterLayer()
-        emitter.frame = CGRect(origin: .zero, size: size)
-        emitter.emitterShape = .rectangle
-        emitter.emitterPosition = CGPoint(x: size.width + 190, y: size.height * 0.58)
-        emitter.emitterSize = CGSize(width: 10, height: size.height * 0.8)
-        let patch = CAEmitterCell()
-        patch.contents = WeatherSprites.fogPatch
-        patch.contentsScale = WeatherSprites.spriteScale
+        let emitter = areaEmitter(
+            frame: CGRect(origin: .zero, size: size),
+            position: CGPoint(x: size.width + 190, y: size.height * 0.58),
+            size: CGSize(width: 10, height: size.height * 0.8)
+        )
         let speed = 14 + spec.wind * 1.6
-        patch.velocity = speed
-        patch.velocityRange = 5
+        let patch = cell(
+            WeatherSprites.fogPatch, birthRate: 0.05 + spec.fog * 0.11, velocity: speed, velocityRange: 5,
+            lifetime: (size.width + 420) / (speed - 5), scale: 1.3, scaleRange: 0.5
+        )
         patch.emissionLongitude = .pi
-        patch.lifetime = Float((size.width + 420) / (speed - 5))
-        patch.birthRate = Float(0.05 + spec.fog * 0.11)
-        patch.scale = 1.3
-        patch.scaleRange = 0.5
         patch.alphaRange = 0.06
         patch.color = tint.withAlphaComponent(spec.isNight ? 0.08 + spec.fog * 0.16 : 0.04 + spec.fog * 0.09).cgColor
         patch.spinRange = 0.05
@@ -397,11 +365,11 @@ enum WeatherSceneBuilder {
         group.addSublayer(container)
         let density = side / size.width
 
-        let emitter = CAEmitterLayer()
-        emitter.frame = container.bounds
-        emitter.emitterShape = .rectangle
-        emitter.emitterPosition = CGPoint(x: -12, y: side / 2)
-        emitter.emitterSize = CGSize(width: 1, height: side)
+        let emitter = areaEmitter(
+            frame: container.bounds,
+            position: CGPoint(x: -12, y: side / 2),
+            size: CGSize(width: 1, height: side)
+        )
 
         if spec.rain > 0.01 {
             let amount = spec.rain
@@ -413,34 +381,22 @@ enum WeatherSceneBuilder {
             sheet.frame = CGRect(x: -tile, y: 0, width: side + tile, height: side)
             sheet.backgroundColor = UIColor(patternImage: WeatherSprites.rainSheet).cgColor
             sheet.opacity = Float((0.05 + amount * 0.09) * dim)
-            let fall = CABasicAnimation(keyPath: "transform.translation.x")
-            fall.fromValue = 0
-            fall.toValue = tile
+            let fall = change("transform.translation.x", from: 0, to: tile)
             sheet.add(loop(fall, duration: 0.42), forKey: "fall")
             container.addSublayer(sheet)
 
-            let small = CAEmitterCell()
-            small.contents = WeatherSprites.rainStreak
-            small.contentsScale = WeatherSprites.spriteScale
-            small.birthRate = Float((70 + amount * 230) * density)
-            small.velocity = 680
-            small.velocityRange = 160
-            small.lifetime = Float(side / 520)
-            small.scale = 0.6
-            small.scaleRange = 0.15
+            let small = cell(
+                WeatherSprites.rainStreak, birthRate: (70 + amount * 230) * density, velocity: 680, velocityRange: 160,
+                lifetime: side / 520, scale: 0.6, scaleRange: 0.15
+            )
             small.color = tint.withAlphaComponent(0.5 * dim).cgColor
             small.alphaRange = 0.14
             small.alphaSpeed = -0.12
 
-            let large = CAEmitterCell()
-            large.contents = WeatherSprites.rainStreak
-            large.contentsScale = WeatherSprites.spriteScale
-            large.birthRate = Float((18 + amount * 85) * density)
-            large.velocity = 1080
-            large.velocityRange = 260
-            large.lifetime = Float(side / 820)
-            large.scale = 1.05
-            large.scaleRange = 0.2
+            let large = cell(
+                WeatherSprites.rainStreak, birthRate: (18 + amount * 85) * density, velocity: 1080, velocityRange: 260,
+                lifetime: side / 820, scale: 1.05, scaleRange: 0.2
+            )
             large.color = tint.withAlphaComponent(0.6 * dim).cgColor
             large.alphaRange = 0.16
 
@@ -448,21 +404,19 @@ enum WeatherSceneBuilder {
         } else {
             let amount = spec.snow
             let tint = spec.isNight ? UIColor(red: 0.80, green: 0.85, blue: 0.95, alpha: 1) : UIColor.white
-            func flake(_ birth: Double, velocity: CGFloat, range: CGFloat, scale: CGFloat, alpha: CGFloat, spin: CGFloat, sprite: CGImage = WeatherSprites.snowflake) -> CAEmitterCell {
-                let cell = CAEmitterCell()
-                cell.contents = sprite
-                cell.contentsScale = WeatherSprites.spriteScale
-                cell.birthRate = Float(birth * density)
-                cell.velocity = velocity
-                cell.velocityRange = range
-                cell.lifetime = Float(side / max(12, velocity - range))
-                cell.emissionRange = 0.12
-                cell.scale = scale
-                cell.scaleRange = scale * 0.3
-                cell.spinRange = spin
-                cell.color = tint.withAlphaComponent(alpha).cgColor
-                cell.alphaRange = 0.2
-                return cell
+            func flake(
+                _ birthRate: Double, velocity: CGFloat, range: CGFloat, scale: CGFloat, alpha: CGFloat, spin: CGFloat,
+                sprite: CGImage = WeatherSprites.snowflake
+            ) -> CAEmitterCell {
+                let flake = cell(
+                    sprite, birthRate: birthRate * density, velocity: velocity, velocityRange: range,
+                    lifetime: side / max(12, velocity - range), scale: scale, scaleRange: scale * 0.3
+                )
+                flake.emissionRange = 0.12
+                flake.spinRange = spin
+                flake.color = tint.withAlphaComponent(alpha).cgColor
+                flake.alphaRange = 0.2
+                return flake
             }
             emitter.emitterCells = [
                 flake(8 + amount * 18, velocity: 46, range: 14, scale: 0.42, alpha: 0.7, spin: 1.6),
@@ -480,11 +434,7 @@ enum WeatherSceneBuilder {
     private static func fill(_ source: CAEmitterLayer, area: CGRect, travel: CGFloat) {
         guard let cells = source.emitterCells, let parent = source.superlayer else { return }
         let window = 0.25
-        let burst = CAEmitterLayer()
-        burst.frame = source.frame
-        burst.emitterShape = .rectangle
-        burst.emitterPosition = CGPoint(x: area.midX, y: area.midY)
-        burst.emitterSize = area.size
+        let burst = areaEmitter(frame: source.frame, position: CGPoint(x: area.midX, y: area.midY), size: area.size)
         burst.emitterCells = cells.compactMap { cell in
             guard let copy = cell.copy() as? CAEmitterCell else { return nil }
             let crossing = Double(travel / max(cell.velocity, 1))
@@ -502,13 +452,27 @@ enum WeatherSceneBuilder {
         parent.insertSublayer(burst, below: source)
     }
 
-    private static func radial(colors: [(RGBColor, Double)], locations: [Double]) -> CAGradientLayer {
+    private static func sprite(_ image: CGImage, width: CGFloat, height: CGFloat, at position: CGPoint) -> CALayer {
+        let layer = CALayer()
+        layer.bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        layer.position = position
+        layer.contents = image
+        return layer
+    }
+
+    private static func radial(
+        colors: [(RGBColor, Double)],
+        locations: [NSNumber],
+        center: CGPoint,
+        radius: CGFloat
+    ) -> CAGradientLayer {
         let layer = CAGradientLayer()
         layer.type = .radial
         layer.startPoint = CGPoint(x: 0.5, y: 0.5)
         layer.endPoint = CGPoint(x: 1, y: 1)
-        layer.colors = colors.map { UIColor(red: $0.0.r, green: $0.0.g, blue: $0.0.b, alpha: $0.1).cgColor }
-        layer.locations = locations.map { NSNumber(value: $0) }
+        layer.colors = colors.map { $0.0.uiColor($0.1).cgColor }
+        layer.locations = locations
+        layer.frame = CGRect(center: center, radius: radius)
         return layer
     }
 
@@ -519,11 +483,41 @@ enum WeatherSceneBuilder {
         return animation
     }
 
-    private static func rotation(from start: CGFloat, turns: CGFloat) -> CABasicAnimation {
-        let animation = CABasicAnimation(keyPath: "transform.rotation.z")
+    private static func change(_ keyPath: String, from start: Any, to end: Any) -> CABasicAnimation {
+        let animation = CABasicAnimation(keyPath: keyPath)
         animation.fromValue = start
-        animation.toValue = start + .pi * 2 * turns
+        animation.toValue = end
         return animation
+    }
+
+    private static func cell(
+        _ sprite: CGImage,
+        birthRate: Double,
+        velocity: CGFloat,
+        velocityRange: CGFloat = 0,
+        lifetime: Double,
+        scale: CGFloat = 1,
+        scaleRange: CGFloat = 0
+    ) -> CAEmitterCell {
+        let cell = CAEmitterCell()
+        cell.contents = sprite
+        cell.contentsScale = WeatherSprites.spriteScale
+        cell.birthRate = Float(birthRate)
+        cell.velocity = velocity
+        cell.velocityRange = velocityRange
+        cell.lifetime = Float(lifetime)
+        cell.scale = scale
+        cell.scaleRange = scaleRange
+        return cell
+    }
+
+    private static func areaEmitter(frame: CGRect, position: CGPoint, size: CGSize) -> CAEmitterLayer {
+        let emitter = CAEmitterLayer()
+        emitter.frame = frame
+        emitter.emitterShape = .rectangle
+        emitter.emitterPosition = position
+        emitter.emitterSize = size
+        return emitter
     }
 
     private static func loop(_ animation: CAAnimation, duration: Double, phase: Double = 0) -> CAAnimation {
@@ -545,28 +539,30 @@ enum CloudTone: Int {
     case sunset
     case overcast
 
-    var lit: RGBColor {
+    var colors: (lit: RGBColor, shade: RGBColor) {
         switch self {
-        case .day: RGBColor(1, 1, 1)
-        case .grey: RGBColor(0.82, 0.85, 0.89)
-        case .storm: RGBColor(0.50, 0.54, 0.60)
-        case .night: RGBColor(0.36, 0.40, 0.52)
-        case .nightGrey: RGBColor(0.28, 0.31, 0.38)
-        case .sunset: RGBColor(0.95, 0.77, 0.66)
-        case .overcast: RGBColor(0.93, 0.94, 0.96)
+        case .day: (RGBColor(1, 1, 1), RGBColor(0.79, 0.84, 0.92))
+        case .grey: (RGBColor(0.82, 0.85, 0.89), RGBColor(0.63, 0.67, 0.73))
+        case .storm: (RGBColor(0.50, 0.54, 0.60), RGBColor(0.33, 0.36, 0.42))
+        case .night: (RGBColor(0.36, 0.40, 0.52), RGBColor(0.17, 0.20, 0.29))
+        case .nightGrey: (RGBColor(0.28, 0.31, 0.38), RGBColor(0.16, 0.18, 0.23))
+        case .sunset: (RGBColor(0.95, 0.77, 0.66), RGBColor(0.45, 0.36, 0.48))
+        case .overcast: (RGBColor(0.93, 0.94, 0.96), RGBColor(0.70, 0.74, 0.80))
         }
     }
+}
 
-    var shade: RGBColor {
-        switch self {
-        case .day: RGBColor(0.79, 0.84, 0.92)
-        case .grey: RGBColor(0.63, 0.67, 0.73)
-        case .storm: RGBColor(0.33, 0.36, 0.42)
-        case .night: RGBColor(0.17, 0.20, 0.29)
-        case .nightGrey: RGBColor(0.16, 0.18, 0.23)
-        case .sunset: RGBColor(0.45, 0.36, 0.48)
-        case .overcast: RGBColor(0.70, 0.74, 0.80)
-        }
+private extension RGBColor {
+    static let white = RGBColor(1, 1, 1)
+
+    func uiColor(_ alpha: Double) -> UIColor {
+        UIColor(red: r, green: g, blue: b, alpha: alpha)
+    }
+}
+
+private extension CGRect {
+    init(center: CGPoint, radius: CGFloat) {
+        self.init(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
     }
 }
 
@@ -590,6 +586,12 @@ enum WeatherSprites {
         return cgImage
     }
 
+    private typealias Stop = (alpha: Double, location: CGFloat)
+
+    private static func gradient(_ rgb: RGBColor, _ stops: [Stop]) -> CGGradient {
+        gradient(stops.map { (rgb.uiColor($0.alpha), $0.location) })
+    }
+
     private static func gradient(_ stops: [(UIColor, CGFloat)]) -> CGGradient {
         CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
@@ -598,12 +600,22 @@ enum WeatherSprites {
         )!
     }
 
-    private static func color(_ rgb: RGBColor, _ alpha: CGFloat) -> UIColor {
-        UIColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: alpha)
+    private static func blob(_ context: CGContext, center: CGPoint, radius: CGFloat, color: RGBColor, stops: [Stop]) {
+        context.drawRadialGradient(
+            gradient(color, stops), startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: []
+        )
     }
 
-    private static func blob(_ context: CGContext, center: CGPoint, radius: CGFloat, stops: [(UIColor, CGFloat)]) {
-        context.drawRadialGradient(gradient(stops), startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
+    private static func streak(_ context: CGContext, in rect: CGRect, alpha: Double) {
+        context.saveGState()
+        context.clip(to: rect)
+        context.drawLinearGradient(
+            gradient(.white, [(0, 0), (alpha, 1)]),
+            start: CGPoint(x: rect.minX, y: rect.midY),
+            end: CGPoint(x: rect.maxX, y: rect.midY),
+            options: []
+        )
+        context.restoreGState()
     }
 
     static func starField(size: CGSize, seed: Int) -> CGImage {
@@ -618,10 +630,10 @@ enum WeatherSprites {
                 let tint = pick < 0.18 ? RGBColor(0.80, 0.88, 1.0) : pick < 0.28 ? RGBColor(1.0, 0.92, 0.80) : RGBColor(1, 1, 1)
                 let alpha = (0.45 + WeatherSeed.value(s, 0.63) * 0.55) * fade
                 if radius > 0.85 {
-                    blob(context, center: point, radius: radius * 4, stops: [(color(tint, alpha * 0.3), 0), (color(tint, 0), 1)])
+                    blob(context, center: point, radius: radius * 4, color: tint, stops: [(alpha * 0.3, 0), (0, 1)])
                 }
-                context.setFillColor(color(tint, alpha).cgColor)
-                context.fillEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+                context.setFillColor(tint.uiColor(alpha).cgColor)
+                context.fillEllipse(in: CGRect(center: point, radius: radius))
             }
         }
     }
@@ -629,11 +641,14 @@ enum WeatherSprites {
     static var brightStar: CGImage {
         cached("bright-star", size: CGSize(width: 20, height: 20), scale: screenScale) { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            blob(context, center: center, radius: size.width / 2, stops: [
-                (UIColor.white.withAlphaComponent(0.55), 0), (UIColor(red: 0.8, green: 0.88, blue: 1, alpha: 0.18), 0.25), (UIColor.white.withAlphaComponent(0), 1)
+            let glow = gradient([
+                (RGBColor.white.uiColor(0.55), 0), (RGBColor(0.8, 0.88, 1).uiColor(0.18), 0.25), (RGBColor.white.uiColor(0), 1)
             ])
+            context.drawRadialGradient(
+                glow, startCenter: center, startRadius: 0, endCenter: center, endRadius: size.width / 2, options: []
+            )
             context.setFillColor(UIColor.white.cgColor)
-            context.fillEllipse(in: CGRect(x: center.x - 1.1, y: center.y - 1.1, width: 2.2, height: 2.2))
+            context.fillEllipse(in: CGRect(center: center, radius: 1.1))
         }
     }
 
@@ -643,23 +658,28 @@ enum WeatherSprites {
             context.addEllipse(in: rect)
             context.clip()
             let light = CGPoint(x: size.width * 0.35, y: size.height * 0.35)
-            context.drawRadialGradient(gradient([(UIColor(red: 0.99, green: 0.99, blue: 0.96, alpha: 1), 0), (UIColor(red: 0.86, green: 0.89, blue: 0.95, alpha: 1), 1)]), startCenter: light, startRadius: 0, endCenter: light, endRadius: size.width * 0.75, options: [.drawsAfterEndLocation])
-            let maria = UIColor(red: 0.36, green: 0.42, blue: 0.56, alpha: 1)
+            let surface = gradient([(RGBColor(0.99, 0.99, 0.96).uiColor(1), 0), (RGBColor(0.86, 0.89, 0.95).uiColor(1), 1)])
+            context.drawRadialGradient(
+                surface,
+                startCenter: light,
+                startRadius: 0,
+                endCenter: light,
+                endRadius: size.width * 0.75,
+                options: [.drawsAfterEndLocation]
+            )
+            let maria = RGBColor(0.36, 0.42, 0.56)
             for (x, y, r, a) in [(0.38, 0.40, 0.17, 0.14), (0.66, 0.56, 0.12, 0.11), (0.46, 0.72, 0.09, 0.13)] {
-                blob(context, center: CGPoint(x: size.width * x, y: size.height * y), radius: size.width * r, stops: [(maria.withAlphaComponent(a), 0), (maria.withAlphaComponent(a * 0.6), 0.5), (maria.withAlphaComponent(0), 1)])
+                let center = CGPoint(x: size.width * x, y: size.height * y)
+                blob(context, center: center, radius: size.width * r, color: maria, stops: [(a, 0), (a * 0.6, 0.5), (0, 1)])
             }
         }
     }
 
     static var meteor: CGImage {
         cached("meteor", size: CGSize(width: 120, height: 8)) { context, size in
-            let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let tail = CGPoint(x: center.x - 56, y: center.y)
             for (width, alpha) in [(3.2, 0.18), (1.3, 1.0)] {
-                context.saveGState()
-                context.clip(to: CGRect(x: tail.x, y: center.y - width / 2, width: 56, height: width))
-                context.drawLinearGradient(gradient([(UIColor.white.withAlphaComponent(0), 0), (UIColor.white.withAlphaComponent(alpha), 1)]), start: tail, end: center, options: [])
-                context.restoreGState()
+                let rect = CGRect(x: size.width / 2 - 56, y: (size.height - width) / 2, width: 56, height: width)
+                streak(context, in: rect, alpha: alpha)
             }
         }
     }
@@ -676,9 +696,8 @@ enum WeatherSprites {
                 path.closeSubpath()
                 context.addPath(path)
                 context.clip()
-                context.drawLinearGradient(gradient([
-                    (color(rgb, 0), 0), (color(rgb, alpha * 0.5), 0.45), (color(rgb, alpha), 0.78), (color(rgb, 0), 1)
-                ]), start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+                let fade = gradient(rgb, [(0, 0), (alpha * 0.5, 0.45), (alpha, 0.78), (0, 1)])
+                context.drawLinearGradient(fade, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
                 context.restoreGState()
             }
         }
@@ -697,10 +716,10 @@ enum WeatherSprites {
             context.saveGState()
             context.addPath(path)
             context.clip()
-            blob(context, center: center, radius: 32, stops: [(color(tint, 0.35), 0), (color(tint, 0.55), 0.8), (color(tint, 0.9), 1)])
+            blob(context, center: center, radius: 32, color: tint, stops: [(0.35, 0), (0.55, 0.8), (0.9, 1)])
             context.restoreGState()
             context.addPath(path)
-            context.setStrokeColor(color(tint, 0.5).cgColor)
+            context.setStrokeColor(tint.uiColor(0.5).cgColor)
             context.setLineWidth(1.2)
             context.strokePath()
         }
@@ -716,10 +735,9 @@ enum WeatherSprites {
 
     static func deck(tone: CloudTone) -> CGImage {
         cached("deck-\(tone.rawValue)", size: CGSize(width: 720, height: 300), scale: 1.5) { context, size in
-            let lit = tone.lit
-            let shade = tone.shade
+            let (lit, shade) = tone.colors
             context.drawLinearGradient(
-                gradient([(color(shade, 0.95), 0), (color(shade.blended(with: lit, amount: 0.3), 0.85), 0.55), (color(shade, 0), 1)]),
+                gradient([(shade.uiColor(0.95), 0), (shade.blended(with: lit, amount: 0.3).uiColor(0.85), 0.55), (shade.uiColor(0), 1)]),
                 start: .zero,
                 end: CGPoint(x: 0, y: size.height * 0.8),
                 options: []
@@ -734,9 +752,11 @@ enum WeatherSprites {
                     for shift in [-size.width, 0, size.width] {
                         let center = CGPoint(x: size.width * fx + shift, y: size.height * fy)
                         if pass == 0 {
-                            blob(context, center: CGPoint(x: center.x, y: center.y + radius * 0.25), radius: radius, stops: [(color(shade, 0.8), 0), (color(shade, 0.5), 0.5), (color(shade, 0), 1)])
+                            let shadow = CGPoint(x: center.x, y: center.y + radius * 0.25)
+                            blob(context, center: shadow, radius: radius, color: shade, stops: [(0.8, 0), (0.5, 0.5), (0, 1)])
                         } else {
-                            blob(context, center: CGPoint(x: center.x - radius * 0.15, y: center.y - radius * 0.25), radius: radius * 0.75, stops: [(color(lit, 0.55), 0), (color(lit, 0.25), 0.5), (color(lit, 0), 1)])
+                            let highlight = CGPoint(x: center.x - radius * 0.15, y: center.y - radius * 0.25)
+                            blob(context, center: highlight, radius: radius * 0.75, color: lit, stops: [(0.55, 0), (0.25, 0.5), (0, 1)])
                         }
                     }
                 }
@@ -783,25 +803,23 @@ enum WeatherSprites {
             details.append((CGPoint(x: size.width * fx, y: top + radius * (1.0 + WeatherSeed.value(s, 0.61) * 1.2)), radius))
         }
 
-        let lit = tone.lit
-        let shade = tone.shade
-
+        let (lit, shade) = tone.colors
         for puff in puffs {
             let center = CGPoint(x: puff.center.x + puff.radius * 0.08, y: puff.center.y + puff.radius * 0.16)
-            blob(context, center: center, radius: puff.radius, stops: [(color(shade, 0.85), 0), (color(shade, 0.7), 0.55), (color(shade, 0), 1)])
+            blob(context, center: center, radius: puff.radius, color: shade, stops: [(0.85, 0), (0.7, 0.55), (0, 1)])
         }
         for puff in puffs {
             let center = CGPoint(x: puff.center.x - puff.radius * 0.16, y: puff.center.y - puff.radius * 0.22)
-            blob(context, center: center, radius: puff.radius * 0.9, stops: [(color(lit, 0.95), 0), (color(lit, 0.78), 0.5), (color(lit, 0), 1)])
+            blob(context, center: center, radius: puff.radius * 0.9, color: lit, stops: [(0.95, 0), (0.78, 0.5), (0, 1)])
         }
         for detail in details {
-            blob(context, center: detail.center, radius: detail.radius, stops: [(color(lit, 0.85), 0), (color(lit, 0.5), 0.5), (color(lit, 0), 1)])
+            blob(context, center: detail.center, radius: detail.radius, color: lit, stops: [(0.85, 0), (0.5, 0.5), (0, 1)])
         }
 
         context.saveGState()
         context.setBlendMode(.destinationOut)
         context.drawLinearGradient(
-            gradient([(UIColor.black.withAlphaComponent(0), 0), (UIColor.black, 1)]),
+            gradient(RGBColor(0, 0, 0), [(0, 0), (1, 1)]),
             start: CGPoint(x: 0, y: base - size.height * 0.14),
             end: CGPoint(x: 0, y: base + size.height * 0.05),
             options: [.drawsAfterEndLocation]
@@ -815,7 +833,7 @@ enum WeatherSprites {
                 let s = Double(index) + 0.3
                 let center = CGPoint(x: size.width * (0.22 + WeatherSeed.value(s, 0.2) * 0.56), y: size.height * (0.36 + WeatherSeed.value(s, 0.4) * 0.28))
                 let radius = size.height * (0.30 + WeatherSeed.value(s, 0.6) * 0.22)
-                blob(context, center: center, radius: radius, stops: [(UIColor.white.withAlphaComponent(0.45), 0), (UIColor.white.withAlphaComponent(0.2), 0.5), (UIColor.white.withAlphaComponent(0), 1)])
+                blob(context, center: center, radius: radius, color: .white, stops: [(0.45, 0), (0.2, 0.5), (0, 1)])
             }
         }
     }
@@ -823,10 +841,7 @@ enum WeatherSprites {
     static var rainStreak: CGImage {
         cached("rain-streak", size: CGSize(width: 48, height: 4)) { context, size in
             for (width, alpha) in [(3.4, 0.35), (1.7, 1.0)] {
-                context.saveGState()
-                context.clip(to: CGRect(x: 0, y: (size.height - width) / 2, width: size.width, height: width))
-                context.drawLinearGradient(gradient([(UIColor.white.withAlphaComponent(0), 0), (UIColor.white.withAlphaComponent(alpha), 1)]), start: .zero, end: CGPoint(x: size.width, y: 0), options: [])
-                context.restoreGState()
+                streak(context, in: CGRect(x: 0, y: (size.height - width) / 2, width: size.width, height: width), alpha: alpha)
             }
         }
     }
@@ -839,12 +854,7 @@ enum WeatherSprites {
                 let length = 30 + WeatherSeed.value(s, 0.3) * 50
                 let x = size.width * WeatherSeed.value(s, 0.5)
                 for offset in [-size.width, 0] {
-                    let start = CGPoint(x: x + offset, y: y)
-                    let end = CGPoint(x: x + offset + length, y: y)
-                    context.saveGState()
-                    context.clip(to: CGRect(x: start.x, y: y - 0.5, width: length, height: 1))
-                    context.drawLinearGradient(gradient([(UIColor.white.withAlphaComponent(0), 0), (UIColor.white, 1)]), start: start, end: end, options: [])
-                    context.restoreGState()
+                    streak(context, in: CGRect(x: x + offset, y: y - 0.5, width: length, height: 1), alpha: 1)
                 }
             }
         }, scale: spriteScale, orientation: .up)
@@ -852,17 +862,15 @@ enum WeatherSprites {
 
     static var snowflake: CGImage {
         cached("snowflake", size: CGSize(width: 28, height: 28)) { context, size in
-            blob(context, center: CGPoint(x: size.width / 2 + 8, y: size.height / 2), radius: 3.4, stops: [
-                (UIColor.white, 0), (UIColor.white.withAlphaComponent(0.85), 0.45), (UIColor.white.withAlphaComponent(0), 1)
-            ])
+            let center = CGPoint(x: size.width / 2 + 8, y: size.height / 2)
+            blob(context, center: center, radius: 3.4, color: .white, stops: [(1, 0), (0.85, 0.45), (0, 1)])
         }
     }
 
     static var bokeh: CGImage {
         cached("bokeh", size: CGSize(width: 40, height: 40)) { context, size in
-            blob(context, center: CGPoint(x: size.width / 2, y: size.height / 2), radius: size.width / 2, stops: [
-                (UIColor.white.withAlphaComponent(0.7), 0), (UIColor.white.withAlphaComponent(0.6), 0.65), (UIColor.white.withAlphaComponent(0), 1)
-            ])
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            blob(context, center: center, radius: size.width / 2, color: .white, stops: [(0.7, 0), (0.6, 0.65), (0, 1)])
         }
     }
 }

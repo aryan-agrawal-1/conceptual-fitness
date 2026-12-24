@@ -134,9 +134,8 @@ struct JournalFireBackground: View {
             let start = 1 - lean * 0.5 - 0.3 * (1 - lean)
             let center = CGPoint(x: size.width * (start * (1 - lean) + (1 - start * (1 - lean)) * across) + sin(time * 1.6 + seed * 6) * 6,
                                  y: size.height * (1 - climb * reach))
-            let dot = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
             embers.opacity = context.opacity * (1 - climb) * 0.95
-            embers.fill(Path(ellipseIn: dot), with: gold)
+            embers.fill(Path(center: center, radius: radius), with: gold)
         }
     }
 }
@@ -260,21 +259,14 @@ struct JournalKindling: View {
         var glow = context
         glow.translateBy(x: hearth.x, y: hearth.y - 14)
         glow.scaleBy(x: 1, y: 0.42)
-        let radius = 200.0
-        glow.fill(Path(ellipseIn: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2)),
-                  with: .radialGradient(
-                    Gradient(colors: [JournalFirePalette.orange.opacity(0.5 * heat), JournalFirePalette.flame.opacity(0)]),
-                    center: .zero, startRadius: 0, endRadius: radius))
+        glow.fillGlow([JournalFirePalette.orange.opacity(0.5 * heat), JournalFirePalette.flame.opacity(0)],
+                      center: .zero, radius: 200)
     }
 
     private func drawHeart(time: Double, heat: Double, hearth: CGPoint, in context: inout GraphicsContext) {
         let core = CGPoint(x: hearth.x - 2, y: hearth.y - 16)
-        let radius = 46.0
-        context.fill(Path(ellipseIn: CGRect(x: core.x - radius, y: core.y - radius, width: radius * 2, height: radius * 2)),
-                     with: .radialGradient(
-                        Gradient(colors: [JournalFirePalette.gold.opacity(heat), JournalFirePalette.orange.opacity(0.8 * heat),
-                                          JournalFirePalette.flame.opacity(0)]),
-                        center: core, startRadius: 0, endRadius: radius))
+        context.fillGlow([JournalFirePalette.gold.opacity(heat), JournalFirePalette.orange.opacity(0.8 * heat),
+                          JournalFirePalette.flame.opacity(0)], center: core, radius: 46)
         for lick in 0..<5 {
             let phase = Double(lick) * 2.399
             let x = core.x + (Double(lick) - 2) * 15
@@ -304,11 +296,9 @@ struct JournalKindling: View {
                                  y: hearth.y - 30 - climb * (size.height - Self.spill) * 0.8)
             let color = climb < 0.45 ? JournalFirePalette.gold : JournalFirePalette.amber
             let fade = 1 - climb * climb
-            context.fill(Path(ellipseIn: CGRect(x: center.x - radius * 3, y: center.y - radius * 3, width: radius * 6, height: radius * 6)),
-                         with: .radialGradient(Gradient(colors: [JournalFirePalette.orange.opacity(fade * 0.5), JournalFirePalette.orange.opacity(0)]),
-                                               center: center, startRadius: 0, endRadius: radius * 3))
-            context.fill(Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)),
-                         with: .color(color.opacity(fade)))
+            context.fillGlow([JournalFirePalette.orange.opacity(fade * 0.5), JournalFirePalette.orange.opacity(0)],
+                             center: center, radius: radius * 3)
+            context.fill(Path(center: center, radius: radius), with: .color(color.opacity(fade)))
         }
     }
 }
@@ -328,15 +318,15 @@ struct JournalStreakHero<Calendar: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 10) {
-                details.fadesNearTop(from: 122, to: 96)
+                details.fadesNearTop()
                     .padding(.top, 10)
                 if let action = summary.action {
-                    actionButton(action).fadesNearTop(from: 122, to: 96)
+                    actionButton(action).fadesNearTop()
                 }
             }
             .foregroundStyle(.white)
             calendar
-                .fadesNearTop(from: 122, to: 96)
+                .fadesNearTop()
                 .padding(.top, 2)
         }
         .padding(.bottom, lit ? 38 : 54)
@@ -384,11 +374,7 @@ struct JournalStreakHero<Calendar: View>: View {
     }
 
     private func fade(height: CGFloat) -> LinearGradient {
-        LinearGradient(stops: [
-            .init(color: .black, location: 0),
-            .init(color: .black, location: 1 - Self.calendarFade / (height + Self.overscroll)),
-            .init(color: .clear, location: 1)
-        ], startPoint: .top, endPoint: .bottom)
+        .bottomFade(Self.calendarFade / (height + Self.overscroll))
     }
 
     private var details: some View {
@@ -515,7 +501,7 @@ struct JournalStreakMark: View {
 }
 
 extension View {
-    func fadesNearTop(from start: CGFloat, to end: CGFloat) -> some View {
+    func fadesNearTop(from start: CGFloat = 122, to end: CGFloat = 96) -> some View {
         visualEffect { content, proxy in
             let progress = (proxy.frame(in: .global).minY - end) / (start - end)
             return content.opacity(min(max(progress, 0), 1))

@@ -2,29 +2,29 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 
-from fastapi.testclient import TestClient
-
-from app.main import app
-from app.models import DailyScore, MetricSample, User, UserProfile, Workout
+from app.models import DailyScore, MetricSample, UserProfile, Workout
 
 
-def test_body_metrics_returns_profile_values_and_bmi(session, auth_headers) -> None:
-    user = User()
-    session.add(user)
-    session.flush()
-    session.add(
-        UserProfile(
-            user_id=user.id,
-            timezone="UTC",
-            height_cm=180,
-            weight_kg=81,
-            sleep_target_minutes=480,
-        )
+PROFILE = {"timezone": "UTC", "height_cm": 180, "sleep_target_minutes": 480}
+
+
+def _sample(user, metric: str, day: date, value: float, unit: str, **fields) -> MetricSample:
+    return MetricSample(
+        user_id=user.id,
+        metric=metric,
+        observed_at=datetime(day.year, day.month, day.day, 8, tzinfo=UTC),
+        civil_date=day,
+        value=value,
+        unit=unit,
+        **fields,
     )
-    session.commit()
-    client = TestClient(app)
 
-    response = client.get("/body-metrics", headers=auth_headers(user))
+
+def test_body_metrics_returns_profile_values_and_bmi(make_user, signed_in) -> None:
+    user = make_user(profile={**PROFILE, "weight_kg": 81})
+    client = signed_in(user)
+
+    response = client.get("/body-metrics")
 
     assert response.status_code == 200
     payload = response.json()
@@ -35,47 +35,14 @@ def test_body_metrics_returns_profile_values_and_bmi(session, auth_headers) -> N
     assert payload["bmi_history"] == []
 
 
-def test_body_metrics_returns_synced_history(session, auth_headers) -> None:
-    user = User()
-    session.add(user)
-    session.flush()
-    session.add(
-        UserProfile(
-            user_id=user.id,
-            timezone="UTC",
-            height_cm=180,
-            weight_kg=81,
-            sleep_target_minutes=480,
-        )
-    )
-    session.add(
-        MetricSample(
-            user_id=user.id,
-            metric="height",
-            observed_at=datetime(2026, 6, 1, 8, tzinfo=UTC),
-            civil_date=date(2026, 6, 1),
-            value=1.82,
-            unit="meters",
-        )
-    )
-    session.add(
-        MetricSample(
-            user_id=user.id,
-            metric="weight",
-            observed_at=datetime(2026, 6, 15, 8, tzinfo=UTC),
-            civil_date=date(2026, 6, 15),
-            value=79.5,
-            unit="kg",
-        )
-    )
+def test_body_metrics_returns_synced_history(session, make_user, signed_in) -> None:
+    user = make_user(profile={**PROFILE, "weight_kg": 81})
+    session.add(_sample(user, "height", date(2026, 6, 1), 1.82, "meters"))
+    session.add(_sample(user, "weight", date(2026, 6, 15), 79.5, "kg"))
     session.commit()
-    client = TestClient(app)
+    client = signed_in(user)
 
-    response = client.get(
-        "/body-metrics",
-        params={"start": "2026-06-01", "end": "2026-06-30"},
-        headers=auth_headers(user),
-    )
+    response = client.get("/body-metrics", params={"start": "2026-06-01", "end": "2026-06-30"})
 
     assert response.status_code == 200
     payload = response.json()
@@ -113,15 +80,14 @@ def test_body_metrics_returns_synced_history(session, auth_headers) -> None:
     ]
 
 
-def test_manual_body_metrics_update_creates_history_and_updates_profile(session, auth_headers) -> None:
-    user = User()
-    session.add(user)
-    session.commit()
-    client = TestClient(app)
+def test_manual_body_metrics_update_creates_history_and_updates_profile(
+    session, make_user, signed_in
+) -> None:
+    user = make_user()
+    client = signed_in(user)
 
     response = client.post(
         "/body-metrics",
-        headers=auth_headers(user),
         json={
             "date": "2026-06-19",
             "height_cm": 181,
@@ -146,14 +112,11 @@ def test_manual_body_metrics_update_creates_history_and_updates_profile(session,
     assert profile.weight_kg == 78.5
 
 
-def test_manual_body_metrics_update_skips_scores_without_a_workout(session, auth_headers):
-    user = User()
-    session.add(user)
-    session.commit()
+def test_manual_body_metrics_update_skips_scores_without_a_workout(session, make_user, signed_in):
+    user = make_user()
 
-    response = TestClient(app).post(
+    response = signed_in(user).post(
         "/body-metrics",
-        headers=auth_headers(user),
         json={"date": "2026-06-19", "height_cm": 181, "weight_kg": 78.5},
     )
 
@@ -161,10 +124,8 @@ def test_manual_body_metrics_update_skips_scores_without_a_workout(session, auth
     assert session.query(DailyScore).filter_by(user_id=user.id).count() == 0
 
 
-def test_manual_weight_update_rebuilds_scores_for_a_workout_day(session, auth_headers):
-    user = User()
-    session.add(user)
-    session.commit()
+def test_manual_weight_update_rebuilds_scores_for_a_workout_day(session, make_user, signed_in):
+    user = make_user()
     start = datetime(2026, 6, 19, 17, 0, tzinfo=UTC)
     session.add(
         Workout(
@@ -181,32 +142,20 @@ def test_manual_weight_update_rebuilds_scores_for_a_workout_day(session, auth_he
     )
     session.commit()
 
-    response = TestClient(app).post(
-        "/body-metrics",
-        headers=auth_headers(user),
-        json={"date": "2026-06-19", "weight_kg": 78.5},
-    )
+    response = signed_in(user).post("/body-metrics", json={"date": "2026-06-19", "weight_kg": 78.5})
 
     assert response.status_code == 200
     assert session.query(DailyScore).filter_by(user_id=user.id, score_date=date(2026, 6, 19)).count() > 0
 
 
-def test_manual_body_metrics_update_reuses_same_day_manual_sample(session, auth_headers) -> None:
-    user = User()
-    session.add(user)
-    session.commit()
-    client = TestClient(app)
+def test_manual_body_metrics_update_reuses_same_day_manual_sample(
+    session, make_user, signed_in
+) -> None:
+    user = make_user()
+    client = signed_in(user)
 
-    first = client.post(
-        "/body-metrics",
-        headers=auth_headers(user),
-        json={"date": "2026-06-19", "weight_kg": 78.5},
-    )
-    second = client.post(
-        "/body-metrics",
-        headers=auth_headers(user),
-        json={"date": "2026-06-19", "weight_kg": 79.2},
-    )
+    first = client.post("/body-metrics", json={"date": "2026-06-19", "weight_kg": 78.5})
+    second = client.post("/body-metrics", json={"date": "2026-06-19", "weight_kg": 79.2})
 
     assert first.status_code == 200
     assert second.status_code == 200
@@ -216,38 +165,15 @@ def test_manual_body_metrics_update_reuses_same_day_manual_sample(session, auth_
     assert second.json()["weight_kg"] == 79.2
 
 
-def test_backdated_manual_body_metric_does_not_replace_newer_current_value(session, auth_headers) -> None:
-    user = User()
-    session.add(user)
-    session.flush()
-    session.add(
-        UserProfile(
-            user_id=user.id,
-            timezone="UTC",
-            height_cm=180,
-            weight_kg=80,
-            sleep_target_minutes=480,
-        )
-    )
-    session.add(
-        MetricSample(
-            user_id=user.id,
-            metric="weight",
-            observed_at=datetime(2026, 6, 19, 8, tzinfo=UTC),
-            civil_date=date(2026, 6, 19),
-            value=80,
-            unit="kg",
-            source_platform="FITBIT",
-        )
-    )
+def test_backdated_manual_body_metric_does_not_replace_newer_current_value(
+    session, make_user, signed_in
+) -> None:
+    user = make_user(profile={**PROFILE, "weight_kg": 80})
+    session.add(_sample(user, "weight", date(2026, 6, 19), 80, "kg", source_platform="FITBIT"))
     session.commit()
-    client = TestClient(app)
+    client = signed_in(user)
 
-    response = client.post(
-        "/body-metrics",
-        headers=auth_headers(user),
-        json={"date": "2026-06-01", "weight_kg": 82},
-    )
+    response = client.post("/body-metrics", json={"date": "2026-06-01", "weight_kg": 82})
 
     assert response.status_code == 200
     payload = response.json()
@@ -256,16 +182,10 @@ def test_backdated_manual_body_metric_does_not_replace_newer_current_value(sessi
     assert session.query(MetricSample).filter_by(user_id=user.id, metric="weight").count() == 2
 
 
-def test_manual_body_metrics_update_requires_a_metric(session, auth_headers) -> None:
-    user = User()
-    session.add(user)
-    session.commit()
-    client = TestClient(app)
+def test_manual_body_metrics_update_requires_a_metric(make_user, signed_in) -> None:
+    user = make_user()
+    client = signed_in(user)
 
-    response = client.post(
-        "/body-metrics",
-        headers=auth_headers(user),
-        json={"date": "2026-06-19"},
-    )
+    response = client.post("/body-metrics", json={"date": "2026-06-19"})
 
     assert response.status_code == 422

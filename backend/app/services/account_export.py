@@ -185,6 +185,15 @@ def by_user(model):
     return lambda user_id: select(model).where(model.user_id == user_id).order_by(model.id)
 
 
+def by_parent(model, foreign_key, parent):
+    return (
+        lambda user_id: select(model)
+        .join(parent, foreign_key == parent.id)
+        .where(parent.user_id == user_id)
+        .order_by(model.id)
+    )
+
+
 def category_specs(category: str) -> tuple[TableExport, ...]:
     if category == "personalization":
         return (
@@ -202,26 +211,17 @@ def category_specs(category: str) -> tuple[TableExport, ...]:
             ),
             TableExport(
                 SyncCursor,
-                lambda user_id: select(SyncCursor)
-                .join(HealthConnection, SyncCursor.connection_id == HealthConnection.id)
-                .where(HealthConnection.user_id == user_id)
-                .order_by(SyncCursor.id),
+                by_parent(SyncCursor, SyncCursor.connection_id, HealthConnection),
                 frozenset({"last_page_token", "last_error"}),
             ),
             TableExport(
                 HistoricalBackfill,
-                lambda user_id: select(HistoricalBackfill)
-                .join(HealthConnection, HistoricalBackfill.connection_id == HealthConnection.id)
-                .where(HealthConnection.user_id == user_id)
-                .order_by(HistoricalBackfill.id),
+                by_parent(HistoricalBackfill, HistoricalBackfill.connection_id, HealthConnection),
                 frozenset({"last_page_token", "last_error"}),
             ),
             TableExport(
                 DeviceSyncProgress,
-                lambda user_id: select(DeviceSyncProgress)
-                .join(HealthConnection, DeviceSyncProgress.connection_id == HealthConnection.id)
-                .where(HealthConnection.user_id == user_id)
-                .order_by(DeviceSyncProgress.id),
+                by_parent(DeviceSyncProgress, DeviceSyncProgress.connection_id, HealthConnection),
                 frozenset({"anchor"}),
             ),
         )
@@ -258,10 +258,7 @@ def category_specs(category: str) -> tuple[TableExport, ...]:
         )),
         TableExport(
             WorkoutExercise,
-            lambda user_id: select(WorkoutExercise)
-            .join(Workout, WorkoutExercise.workout_id == Workout.id)
-            .where(Workout.user_id == user_id)
-            .order_by(WorkoutExercise.id),
+            by_parent(WorkoutExercise, WorkoutExercise.workout_id, Workout),
         ),
         TableExport(
             WorkoutSet,
@@ -274,9 +271,6 @@ def category_specs(category: str) -> tuple[TableExport, ...]:
         TableExport(ExerciseCatalogItem, by_user(ExerciseCatalogItem)),
         TableExport(
             RoutineExercise,
-            lambda user_id: select(RoutineExercise)
-            .join(WorkoutRoutine, RoutineExercise.routine_id == WorkoutRoutine.id)
-            .where(WorkoutRoutine.user_id == user_id)
-            .order_by(RoutineExercise.id),
+            by_parent(RoutineExercise, RoutineExercise.routine_id, WorkoutRoutine),
         ),
     )

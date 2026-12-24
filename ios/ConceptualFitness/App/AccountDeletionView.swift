@@ -11,26 +11,18 @@ struct AccountDeletionView: View {
     @State private var errorMessage: String?
 
     private let logger = Logger(subsystem: "ConceptualFitness", category: "AccountDeletion")
+    fileprivate static let failureMessage = "Account deletion couldn’t be scheduled. Check your connection and try again."
 
-    init(authStore: AuthStore, userID: String) {
+    init(
+        authStore: AuthStore, userID: String,
+        confirmation: String = "", isScheduling: Bool = false, errorMessage: String? = nil
+    ) {
         self.authStore = authStore
         self.userID = userID
+        _confirmation = State(initialValue: confirmation)
+        _isScheduling = State(initialValue: isScheduling)
+        _errorMessage = State(initialValue: errorMessage)
     }
-
-    #if DEBUG
-    init(authStore: AuthStore, userID: String, previewState: AccountDeletionPreviewState) {
-        self.authStore = authStore
-        self.userID = userID
-        _confirmation = State(initialValue: previewState == .idle ? "" : "DELETE")
-        _isScheduling = State(initialValue: previewState == .loading)
-        let previewError: String? = switch previewState {
-            case .error: "Account deletion couldn’t be scheduled. Check your connection and try again."
-            case .hardwareUnavailable: "Face ID or device passcode confirmation requires a physical device with Secure Enclave support."
-            default: nil
-        }
-        _errorMessage = State(initialValue: previewError)
-    }
-    #endif
 
     var body: some View {
         Form {
@@ -39,16 +31,14 @@ struct AccountDeletionView: View {
                     .font(.headline)
                 Text("Scheduling deletion signs you out everywhere and stops syncing immediately. During the next 14 days, your account stays suspended and inaccessible.")
                 Text("You can restore it during that period by choosing Restore account and signing in the same way on any device.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .secondaryNote()
             }
 
             Section("What will be deleted") {
                 Text("At the deadline, all data currently stored for your account is permanently erased from the app: imported health records, workouts, journal and tags, scores and baselines, profile and preferences, sessions, and sign-in and device connection credentials.")
                 Text("Data stored in Apple Health or your Google account isn’t touched.")
                 Text("The app has no retention exceptions. Infrastructure backups are managed separately and their retention policy is not available in the app.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .secondaryNote()
             }
 
             Section("Confirm deletion") {
@@ -111,11 +101,11 @@ struct AccountDeletionView: View {
             let response: DeletionStatusResponse = try await authStore.authenticatedJSON(
                 path: "/account/deletion",
                 method: "POST",
-                body: ScheduleDeletionBody(
-                    confirmation: confirmation,
-                    sensitiveActionGrant: grant,
-                    deviceID: authStore.sensitiveActionDeviceID
-                )
+                body: [
+                    "confirmation": confirmation,
+                    "sensitive_action_grant": grant,
+                    "device_id": authStore.sensitiveActionDeviceID,
+                ]
             )
             guard let scheduledFor = response.scheduledDate else {
                 throw URLError(.cannotParseResponse)
@@ -124,23 +114,11 @@ struct AccountDeletionView: View {
         } catch {
             guard let message = AuthStore.sensitiveActionMessage(
                 for: error,
-                fallback: "Account deletion couldn’t be scheduled. Check your connection and try again."
+                fallback: Self.failureMessage
             ) else { return }
             logger.error("Account deletion scheduling failed: \(String(describing: type(of: error)), privacy: .public)")
             errorMessage = message
         }
-    }
-}
-
-private struct ScheduleDeletionBody: Encodable {
-    let confirmation: String
-    let sensitiveActionGrant: String
-    let deviceID: String
-
-    enum CodingKeys: String, CodingKey {
-        case confirmation
-        case sensitiveActionGrant = "sensitive_action_grant"
-        case deviceID = "device_id"
     }
 }
 
@@ -153,12 +131,8 @@ private struct DeletionStatusResponse: Decodable {
 
     var scheduledDate: Date? {
         guard let scheduledFor else { return nil }
-        if let date = ISO8601DateFormatter().date(from: scheduledFor) {
-            return date
-        }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: scheduledFor)
+        return DashboardFormatters.internetDateTime.date(from: scheduledFor)
+            ?? DashboardFormatters.fractionalInternetDateTime.date(from: scheduledFor)
     }
 }
 
@@ -167,28 +141,31 @@ enum AccountDeletionPreviewState: String {
     case idle, loading, error, hardwareUnavailable, scheduled, expired
 
     static var current: Self? {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-AccountDeletionPreview"),
-              arguments.indices.contains(index + 1)
-        else { return nil }
-        return Self(rawValue: arguments[index + 1])
+        LaunchArguments.value(after: "-AccountDeletionPreview").flatMap(Self.init)
     }
 
-    @MainActor var view: AnyView {
-        let authStore = AuthStore()
+    @MainActor @ViewBuilder var view: some View {
         switch self {
+        case .scheduled: AuthGateView(authStore: .deletionPreview(deadline: Date().addingTimeInterval(7 * 24 * 60 * 60)))
+        case .expired: AuthGateView(authStore: .deletionPreview(deadline: Date().addingTimeInterval(-60)))
         case .idle, .loading, .error, .hardwareUnavailable:
-            return AnyView(
-                NavigationStack {
-                    AccountDeletionView(authStore: authStore, userID: "preview", previewState: self)
-                }
-            )
-        case .scheduled:
-            authStore.setDeletionPreview(deadline: Date().addingTimeInterval(7 * 24 * 60 * 60))
-            return AnyView(AuthGateView(authStore: authStore))
-        case .expired:
-            authStore.setDeletionPreview(deadline: Date().addingTimeInterval(-60))
-            return AnyView(AuthGateView(authStore: authStore))
+            NavigationStack {
+                AccountDeletionView(
+                    authStore: AuthStore(),
+                    userID: "preview",
+                    confirmation: self == .idle ? "" : "DELETE",
+                    isScheduling: self == .loading,
+                    errorMessage: errorMessage
+                )
+            }
+        }
+    }
+
+    @MainActor private var errorMessage: String? {
+        switch self {
+        case .error: AccountDeletionView.failureMessage
+        case .hardwareUnavailable: SensitiveActionError.secureEnclaveUnavailable.errorDescription
+        default: nil
         }
     }
 }

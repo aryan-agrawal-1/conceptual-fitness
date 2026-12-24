@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.core.security import generate_app_token, token_digest, utcnow
+from app.core.security import token_digest, utcnow
 from app.main import app
 from app.models import (
     AppSession,
@@ -32,7 +32,6 @@ from app.services.sensitive_actions import (
     SensitiveActionError,
     consume_sensitive_action_grant,
 )
-from app.services.app_auth import device_id_digest
 from app.services.oauth import complete_google_oauth, create_authorization_url
 from tests.oauth_fakes import FakeGoogleClient, state_from
 
@@ -40,62 +39,70 @@ from tests.oauth_fakes import FakeGoogleClient, state_from
 DEVICE_ID = f"test-device-{uuid4()}"
 
 
-def user(session, email: str) -> User:
-    item = User(email=email)
-    session.add(item)
-    session.commit()
-    return item
+@pytest.fixture
+def owner(make_user) -> User:
+    return make_user("owner@example.com")
 
 
-def grant(
-    session,
-    account_user: User,
-    purpose: str = "export",
-    session_id: str | None = None,
-) -> str:
-    token = generate_app_token()
-    session.add(
-        SensitiveActionGrant(
-        user_id=account_user.id,
-        device_id_hash=device_id_digest(DEVICE_ID),
-        purpose=purpose,
-            session_id=session_id,
-            token_hash=token_digest(token),
-            expires_at=utcnow() + timedelta(minutes=5),
-            verified_at=utcnow(),
+@pytest.fixture
+def other(make_user) -> User:
+    return make_user("other@example.com")
+
+
+@pytest.fixture
+def client(owner, signed_in) -> TestClient:
+    return signed_in(owner)
+
+
+@pytest.fixture
+def grant(owner, verified_grant):
+    def _grant(purpose: str = "export", session_id: str | None = None) -> str:
+        return verified_grant(owner, purpose, device_id=DEVICE_ID, session_id=session_id)
+
+    return _grant
+
+
+@pytest.fixture
+def request_export(client):
+    def _request(categories: list[str], token: str, **fields):
+        return client.post(
+            "/account/export",
+            json={
+                "categories": categories,
+                "sensitive_action_grant": token,
+                "device_id": DEVICE_ID,
+                **fields,
+            },
         )
-    )
-    session.commit()
-    return token
+
+    return _request
 
 
-def test_sensitive_action_grant_is_user_purpose_expiry_and_replay_bound(session) -> None:
-    owner = user(session, "owner@example.com")
-    other = user(session, "other@example.com")
+def session_id_for(session, user: User) -> str:
+    return session.scalar(select(AppSession.id).where(AppSession.user_id == user.id))
 
-    wrong_purpose = grant(session, owner, "delete_account")
-    with pytest.raises(SensitiveActionError):
+
+def test_sensitive_action_grant_is_user_purpose_expiry_and_replay_bound(
+    session, owner, other, grant
+) -> None:
+    def consume(token: str, **changes) -> None:
         consume_sensitive_action_grant(
-            session, token=wrong_purpose, purpose="export", user_id=owner.id
+            session, token=token, **({"purpose": "export", "user_id": owner.id} | changes)
         )
 
-    wrong_user = grant(session, owner)
+    wrong_purpose = grant("delete_account")
     with pytest.raises(SensitiveActionError):
-        consume_sensitive_action_grant(
-            session, token=wrong_user, purpose="export", user_id=other.id
-        )
+        consume(wrong_purpose)
 
-    wrong_device = grant(session, owner)
+    wrong_user = grant()
     with pytest.raises(SensitiveActionError):
-        consume_sensitive_action_grant(
-            session,
-            token=wrong_device,
-            purpose="export",
-            user_id=owner.id,
-            device_id="different-device-id-00000000",
-        )
+        consume(wrong_user, user_id=other.id)
 
-    expired = grant(session, owner)
+    wrong_device = grant()
+    with pytest.raises(SensitiveActionError):
+        consume(wrong_device, device_id="different-device-id-00000000")
+
+    expired = grant()
     expired_row = session.scalar(
         select(SensitiveActionGrant).where(
             SensitiveActionGrant.token_hash == token_digest(expired)
@@ -104,39 +111,27 @@ def test_sensitive_action_grant_is_user_purpose_expiry_and_replay_bound(session)
     expired_row.expires_at = utcnow() - timedelta(seconds=1)
     session.commit()
     with pytest.raises(SensitiveActionError):
-        consume_sensitive_action_grant(session, token=expired, purpose="export", user_id=owner.id)
+        consume(expired)
 
-    one_time = grant(session, owner)
-    consume_sensitive_action_grant(session, token=one_time, purpose="export", user_id=owner.id)
+    one_time = grant()
+    consume(one_time)
     with pytest.raises(SensitiveActionError):
-        consume_sensitive_action_grant(session, token=one_time, purpose="export", user_id=owner.id)
+        consume(one_time)
 
 
 def test_sensitive_start_requires_session_and_requests_fresh_authentication(
-    session, auth_headers, device_key
+    session, owner, client, device_key
 ) -> None:
-    owner = user(session, "owner@example.com")
-    client = TestClient(app)
+    path = "/auth/google/sensitive-start-url"
+    params = {
+        "device_id": DEVICE_ID,
+        "purpose": "enroll_device",
+        "device_public_key": device_key.public_key,
+    }
 
-    unauthorized = client.get(
-        "/auth/google/sensitive-start-url",
-        params={
-            "device_id": DEVICE_ID,
-            "purpose": "enroll_device",
-            "device_public_key": device_key.public_key,
-        },
-    )
-    assert unauthorized.status_code == 401
+    assert TestClient(app).get(path, params=params).status_code == 401
 
-    response = client.get(
-        "/auth/google/sensitive-start-url",
-        params={
-            "device_id": DEVICE_ID,
-            "purpose": "enroll_device",
-            "device_public_key": device_key.public_key,
-        },
-        headers=auth_headers(owner),
-    )
+    response = client.get(path, params=params)
     assert response.status_code == 200
     query = parse_qs(urlparse(response.json()["authorization_url"]).query)
     assert query["prompt"] == ["select_account"]
@@ -152,9 +147,9 @@ def test_sensitive_start_requires_session_and_requests_fresh_authentication(
     assert state.source_session_id is not None
 
 
-def test_export_is_selectable_scoped_documented_and_secret_free(session, auth_headers) -> None:
-    owner = user(session, "owner@example.com")
-    other = user(session, "other@example.com")
+def test_export_is_selectable_scoped_documented_and_secret_free(
+    session, owner, other, grant, request_export
+) -> None:
     account = HealthConnection(
         user_id=owner.id,
         external_user_id="owner-health-id",
@@ -234,30 +229,18 @@ def test_export_is_selectable_scoped_documented_and_secret_free(session, auth_he
     )
     session.commit()
 
-    headers = auth_headers(owner)
-    app_session = session.scalar(select(AppSession).where(AppSession.user_id == owner.id))
-    response = TestClient(app).post(
-        "/account/export",
-        headers=headers,
-        json={
-            "categories": [
-                "health_and_workouts",
-                "journal",
-                "derived_insights",
-                "personalization",
-            ],
-            "sensitive_action_grant": grant(session, owner, session_id=app_session.id),
-            "device_id": DEVICE_ID,
-            "local_insights": [
-                {
-                    "date": "2026-09-19",
-                    "slot": "daytime",
-                    "kind": "dailyBrief",
-                    "text": "A cached on-device brief.",
-                    "generated_at": "2026-09-19T08:00:00Z",
-                }
-            ],
-        },
+    response = request_export(
+        ["health_and_workouts", "journal", "derived_insights", "personalization"],
+        grant(session_id=session_id_for(session, owner)),
+        local_insights=[
+            {
+                "date": "2026-09-19",
+                "slot": "daytime",
+                "kind": "dailyBrief",
+                "text": "A cached on-device brief.",
+                "generated_at": "2026-09-19T08:00:00Z",
+            }
+        ],
     )
 
     assert response.status_code == 200
@@ -298,59 +281,26 @@ def test_export_is_selectable_scoped_documented_and_secret_free(session, auth_he
         assert "must-not-export" not in personalization
 
 
-def test_export_rejects_wrong_purpose_and_empty_selection(session, auth_headers) -> None:
-    owner = user(session, "owner@example.com")
-    client = TestClient(app)
-    headers = auth_headers(owner)
-    app_session = session.scalar(select(AppSession).where(AppSession.user_id == owner.id))
+def test_export_rejects_wrong_purpose_and_empty_selection(
+    session, owner, grant, request_export
+) -> None:
+    session_id = session_id_for(session, owner)
 
-    wrong_purpose = client.post(
-        "/account/export",
-        headers=headers,
-        json={
-            "categories": ["journal"],
-            "sensitive_action_grant": grant(
-                session,
-                owner,
-                "delete_account",
-                session_id=app_session.id,
-            ),
-            "device_id": DEVICE_ID,
-        },
-    )
+    wrong_purpose = request_export(["journal"], grant("delete_account", session_id))
     assert wrong_purpose.status_code == 403
 
-    legacy_unbound = client.post(
-        "/account/export",
-        headers=headers,
-        json={
-            "categories": ["journal"],
-            "sensitive_action_grant": grant(session, owner),
-            "device_id": DEVICE_ID,
-        },
-    )
+    legacy_unbound = request_export(["journal"], grant())
     assert legacy_unbound.status_code == 403
 
-    empty = client.post(
-        "/account/export",
-        headers=headers,
-        json={
-            "categories": [],
-            "sensitive_action_grant": grant(session, owner, session_id=app_session.id),
-            "device_id": DEVICE_ID,
-        },
-    )
+    empty = request_export([], grant(session_id=session_id))
     assert empty.status_code == 422
 
 
 @pytest.mark.asyncio
 async def test_enrollment_oauth_needs_same_google_account_but_not_auth_time(
-    session,
-    device_key,
+    session, make_identity_user, device_key
 ) -> None:
-    owner = user(session, "owner@example.com")
-    session.add(SignInIdentity(user_id=owner.id, provider="google", subject="google-sub"))
-    session.commit()
+    owner = make_identity_user("google", "google-sub", email="owner@example.com")
     url = create_authorization_url(
         session,
         device_id=DEVICE_ID,

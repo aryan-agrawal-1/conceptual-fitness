@@ -47,7 +47,7 @@ struct ProfileBodyEditor: View {
             LabeledContent("Measured", value: DashboardFormatters.parseBackendDateTime(provenance.updatedAt)?.formatted(date: .abbreviated, time: .shortened) ?? "Timestamp unavailable")
             if provenance.activeSource == nil {
                 Text(value == nil ? "Add a manual value or sync a measurement from your connected device." : "This is a saved profile value. The selected source has no matching measurement yet.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .secondaryNote()
             }
         }
     }
@@ -71,12 +71,10 @@ struct ProfileBodyEditor: View {
             var fields: [String: ProfileValue] = ["observed_at": .text(measurementTime)]
             if let value = ProfileInput.decimal(height) { fields["height_cm"] = .number(units.centimeters(value)) }
             if let value = ProfileInput.decimal(weight) { fields["weight_kg"] = .number(units.kilograms(value)) }
-            let _: BodyResponse = try await store.authStore.authenticatedJSON(path: "/body-metrics", method: "POST", body: fields)
+            let _: EmptyResponse = try await store.authStore.authenticatedJSON(path: "/body-metrics", method: "POST", body: fields)
         }
         try await store.update(["height_source_preference": .text(heightSource), "weight_source_preference": .text(weightSource)])
     }
-
-    private struct BodyResponse: Decodable { let bmi: Double? }
 }
 
 struct ProfileWeatherEditor: View {
@@ -99,7 +97,7 @@ struct ProfileWeatherEditor: View {
             Section {
                 Toggle("Weather on dashboard", isOn: $weatherEnabled)
                 Text("Uses local weather for the dashboard background. When weather or location is unavailable, the dashboard uses its plain background.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .secondaryNote()
             }
             Section("Location permission") {
                 LabeledContent("iOS permission", value: permissionTitle)
@@ -109,7 +107,7 @@ struct ProfileWeatherEditor: View {
                     Button("Open iOS Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
                 }
                 Text("Turning weather off does not revoke iOS permission. Change permission in Settings. Choose your health-data timezone in Personal details.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .secondaryNote()
             }
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { location.refreshAuthorizationStatus() } }

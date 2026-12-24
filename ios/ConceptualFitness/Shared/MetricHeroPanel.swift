@@ -68,9 +68,7 @@ struct MetricHeroPanel: View {
                 }
             }
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 24)
+        .paddedPanel(cornerRadius: 24)
     }
 }
 
@@ -115,7 +113,6 @@ struct MetricHeroRing: View {
 struct MetricHeroStat: View {
     let title: String
     let value: String
-    let tint: Color
 
     private var parts: (number: String, unit: String) {
         let tokens = value.split(separator: " ")

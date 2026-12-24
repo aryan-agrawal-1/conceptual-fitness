@@ -18,7 +18,7 @@ struct HistoricalBackfillView: View {
                 ))
                 .disabled(!coordinator.historyLoaded)
                 Text("Optional local notification. Delivery may wait until the next background check or app opening.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .secondaryNote(.caption)
                 if let message = coordinator.notificationMessage { Text(message).font(.caption) }
             }
             if let history = coordinator.history, history.coverageState == "untracked" {
@@ -28,7 +28,7 @@ struct HistoricalBackfillView: View {
                         .font(.subheadline)
                 }
                 Text("Your saved history is available. Older imports weren’t recorded by this progress tracker.")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .secondaryNote(.subheadline)
             } else if let history = coordinator.history {
                 Text(history.status == "complete" ? "Import complete" : history.status == "failed" ? "Import needs attention" : "Calibrating your history")
                     .font(.subheadline.weight(.semibold))
@@ -50,7 +50,7 @@ struct HistoricalBackfillView: View {
                 }
             } else if coordinator.historyLoaded {
                 Text("History import hasn’t started yet. Recent data syncs first.")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .secondaryNote(.subheadline)
             } else if coordinator.historyError == nil {
                 ProgressView("Checking import progress…")
             }
@@ -74,7 +74,7 @@ struct HistoricalBackfillView: View {
                         Text("\(source.pageInProgress == true ? "Processing" : "Checked"): \(dateLabel(start)) – \(dateLabel(end))")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Text("No date coverage confirmed yet").font(.caption).foregroundStyle(.secondary)
+                        Text("No date coverage confirmed yet").secondaryNote(.caption)
                     }
                     if source.status == "failed" {
                         Button(coordinator.retryingSource == source.id ? "Retrying…" : "Retry \(source.title)") {
@@ -101,15 +101,13 @@ enum HistoryPreviewState: String {
     case loading, waiting, running, failed, complete, empty, offline
 
     static var current: Self? {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-HistoryPreviewState"), arguments.indices.contains(index + 1) else { return nil }
-        return Self(rawValue: arguments[index + 1])
+        LaunchArguments.value(after: "-HistoryPreviewState").flatMap(Self.init)
     }
 
     @MainActor var view: some View {
         let coordinator = AppSyncCoordinator.historyPreview(self)
         return NavigationStack {
-            if ProcessInfo.processInfo.arguments.contains("-HistoryProfile") {
+            if LaunchArguments.contains("-HistoryProfile") {
                 HistoricalBackfillView(coordinator: coordinator, expanded: true).padding().navigationTitle("Profile")
             } else {
                 DashboardView(

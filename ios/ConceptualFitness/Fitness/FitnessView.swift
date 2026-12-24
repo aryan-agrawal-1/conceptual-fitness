@@ -83,13 +83,11 @@ struct FitnessView: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(draft.isEditingExistingWorkout ? "Editing workout" : "Workout in progress")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(HealthTheme.secondaryInk)
-                    Text(draft.title ?? "Strength Workout")
+                        .secondaryInk(.footnote.weight(.semibold))
+                    Text(draft.displayTitle)
                         .font(.system(.title3, design: .rounded, weight: .bold))
                     Text(resumeSummary(draft))
-                        .font(.subheadline)
-                        .foregroundStyle(HealthTheme.secondaryInk)
+                        .secondaryInk(.subheadline)
                 }
                 Spacer()
                 if !draft.isRetrospective {
@@ -125,33 +123,36 @@ struct FitnessView: View {
             .accessibilityHint("Opens an empty live strength workout")
 
             HStack(spacing: 10) {
-                Button {
+                secondaryAction("Log past", symbol: "calendar.badge.plus") {
                     showPastWorkout = true
-                } label: {
-                    secondaryAction("Log past", symbol: "calendar.badge.plus")
                 }
-                .buttonStyle(.pressScale)
                 if let last = store.overview?.recentWorkouts.first {
-                    Button {
-                        Task {
-                            await store.repeatWorkout(last)
-                            if store.draft != nil { showEditor = true }
-                        }
-                    } label: {
-                        secondaryAction("Repeat last", symbol: "arrow.counterclockwise")
+                    secondaryAction("Repeat last", symbol: "arrow.counterclockwise") {
+                        openEditor { await store.repeatWorkout(last) }
                     }
-                    .buttonStyle(.pressScale)
                 }
             }
         }
     }
 
-    private func secondaryAction(_ title: String, symbol: String) -> some View {
-        Label(title, systemImage: symbol)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(HealthTheme.ink)
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .panelSurface(cornerRadius: 16)
+    private func openEditor(after prepare: @escaping () async -> Void) {
+        Task {
+            await prepare()
+            if store.draft != nil { showEditor = true }
+        }
+    }
+
+    private func secondaryAction(
+        _ title: String, symbol: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(HealthTheme.ink)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .panelSurface(cornerRadius: 16)
+        }
+        .buttonStyle(.pressScale)
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -171,15 +172,11 @@ struct FitnessView: View {
                         Text("Possible duplicate workout")
                             .font(.headline)
                         Text("\(suggestion.targetWorkout.title) and \(suggestion.candidate.workout.title) overlap in time and may be the same activity.")
-                            .font(.subheadline)
-                            .foregroundStyle(HealthTheme.secondaryInk)
+                            .secondaryInk(.subheadline)
                         HStack(spacing: 10) {
-                            Button {
+                            secondaryAction("Keep separate", symbol: "square.split.2x1") {
                                 Task { await store.keepSeparate(suggestion) }
-                            } label: {
-                                secondaryAction("Keep separate", symbol: "square.split.2x1")
                             }
-                            .buttonStyle(.pressScale)
                             Button {
                                 Task { await store.merge(suggestion) }
                             } label: {
@@ -206,18 +203,13 @@ struct FitnessView: View {
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("Saved workouts")
             if store.isAwaitingOverview {
-                placeholder(height: 132)
+                FitnessPlaceholder(height: 132)
             } else if routines.isEmpty {
-                Text("Finish a workout and save it as a routine to start it from here.")
-                    .font(.subheadline)
-                    .foregroundStyle(HealthTheme.secondaryInk)
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .panelSurface(cornerRadius: 22)
+                emptyNote("Finish a workout and save it as a routine to start it from here.")
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(routines.enumerated()), id: \.element.id) { index, routine in
-                        if index > 0 { rowDivider }
+                        if index > 0 { FitnessDivider(leading: 66) }
                         routineRow(routine)
                     }
                 }
@@ -227,18 +219,12 @@ struct FitnessView: View {
         .padding(.top, Self.sectionSpacing)
     }
 
-    private var rowDivider: some View {
-        Rectangle()
-            .fill(HealthTheme.hairline)
-            .frame(height: 1)
-            .padding(.leading, 66)
-    }
-
-    private func placeholder(height: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .fill(HealthTheme.track)
-            .frame(height: height)
-            .accessibilityHidden(true)
+    private func emptyNote(_ text: String) -> some View {
+        Text(text)
+            .secondaryInk(.subheadline)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .panelSurface(cornerRadius: 22)
     }
 
     private func rowIcon(_ symbol: String, tint: Color) -> some View {
@@ -253,10 +239,7 @@ struct FitnessView: View {
         let isDue = store.overview?.dueRoutines.contains(where: { $0.id == routine.id }) == true
         let tint = HealthTheme.color(for: .recovery)
         return Button {
-            Task {
-                await store.startRoutine(routine)
-                if store.draft != nil { showEditor = true }
-            }
+            openEditor { await store.startRoutine(routine) }
         } label: {
             HStack(spacing: 12) {
                 rowIcon("dumbbell.fill", tint: tint)
@@ -275,8 +258,7 @@ struct FitnessView: View {
                         }
                     }
                     Text(routineSummary(routine))
-                        .font(.subheadline)
-                        .foregroundStyle(HealthTheme.secondaryInk)
+                        .secondaryInk(.subheadline)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
@@ -284,13 +266,7 @@ struct FitnessView: View {
                     .font(.footnote.weight(.bold))
                     .foregroundStyle(isDue ? HealthTheme.inverseInk : HealthTheme.ink)
                     .frame(width: 44, height: 44)
-                    .background {
-                        if isDue {
-                            Circle().fill(HealthTheme.ink)
-                        } else {
-                            Circle().strokeBorder(HealthTheme.ink.opacity(0.14), lineWidth: 1)
-                        }
-                    }
+                    .choiceBackground(Circle(), isSelected: isDue, strokeOpacity: 0.14, lineWidth: 1)
             }
             .padding(.leading, 14)
             .padding(.trailing, 10)
@@ -304,7 +280,7 @@ struct FitnessView: View {
     }
 
     private func routineSummary(_ routine: FitnessRoutine) -> String {
-        let exercises = "\(routine.exercises.count) exercise\(routine.exercises.count == 1 ? "" : "s")"
+        let exercises = FitnessNumber.counted(routine.exercises.count, "exercise")
         guard !routine.scheduledWeekdays.isEmpty else { return exercises }
         return "\(exercises) · \(weekdaySummary(routine.scheduledWeekdays))"
     }
@@ -316,17 +292,12 @@ struct FitnessView: View {
             .padding(.top, Self.sectionSpacing)
         Group {
             if store.isAwaitingOverview {
-                placeholder(height: 196)
+                FitnessPlaceholder(height: 196)
             } else if case .failed(let message) = store.loadState, recent.isEmpty {
                 ContentUnavailableView("Couldn’t load activities", systemImage: "wifi.slash", description: Text(message))
                     .frame(maxWidth: .infinity)
             } else if recent.isEmpty {
-                Text("Logged and wearable workouts appear here.")
-                    .font(.subheadline)
-                    .foregroundStyle(HealthTheme.secondaryInk)
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .panelSurface(cornerRadius: 22)
+                emptyNote("Logged and wearable workouts appear here.")
             } else {
                 ForEach(recentGroups(recent), id: \.workouts.last?.id) { group in
                     recentGroup(group.title, workouts: group.workouts)
@@ -339,31 +310,24 @@ struct FitnessView: View {
     private func recentGroup(_ title: String, workouts: [FitnessWorkout]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(HealthTheme.secondaryInk)
+                .secondaryInk(.footnote.weight(.semibold))
                 .padding(.horizontal, 4)
                 .padding(.top, 2)
             VStack(spacing: 0) {
                 ForEach(Array(workouts.enumerated()), id: \.element.id) { index, workout in
-                    if index > 0 { rowDivider }
+                    if index > 0 { FitnessDivider(leading: 66) }
                     NavigationLink(value: AppRoute.workout(workout.id)) {
                         recentRow(workout)
                     }
                     .buttonStyle(.pressScale)
                     .contextMenu {
                         Button {
-                            Task {
-                                await store.editWorkout(workout)
-                                if store.draft != nil { showEditor = true }
-                            }
+                            openEditor { await store.editWorkout(workout) }
                         } label: {
                             Label("Edit workout", systemImage: "pencil")
                         }
                         Button {
-                            Task {
-                                await store.repeatWorkout(workout)
-                                if store.draft != nil { showEditor = true }
-                            }
+                            openEditor { await store.repeatWorkout(workout) }
                         } label: {
                             Label("Repeat workout", systemImage: "arrow.counterclockwise")
                         }
@@ -411,13 +375,11 @@ struct FitnessView: View {
                     .foregroundStyle(HealthTheme.ink)
                     .lineLimit(1)
                 Text(recentSummary(workout, distanceMeters: extra?.distanceMeters))
-                    .font(.subheadline)
-                    .foregroundStyle(HealthTheme.secondaryInk)
+                    .secondaryInk(.subheadline)
                     .lineLimit(1)
                 if workout.awaitingWearable {
                     Text("Waiting for wearable data")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(HealthTheme.secondaryInk)
+                        .secondaryInk(.caption.weight(.medium))
                 }
             }
             Spacer(minLength: 8)
@@ -428,8 +390,7 @@ struct FitnessView: View {
                         .monospacedDigit()
                         .foregroundStyle(HealthTheme.ink)
                     Text("strain")
-                        .font(.caption)
-                        .foregroundStyle(HealthTheme.secondaryInk)
+                        .secondaryInk(.caption)
                 }
             }
         }
@@ -452,7 +413,7 @@ struct FitnessView: View {
         }
         parts.append(duration(workout.durationSeconds))
         if workout.summary.completedSetCount > 0 {
-            parts.append(workout.summary.completedSetCount == 1 ? "1 set" : "\(workout.summary.completedSetCount) sets")
+            parts.append(FitnessNumber.counted(workout.summary.completedSetCount, "set"))
         } else if let distanceMeters, distanceMeters > 0 {
             parts.append(units.distanceText(distanceMeters))
         }
@@ -461,22 +422,17 @@ struct FitnessView: View {
 
     private func syncBanner(_ message: String) -> some View {
         Label(message, systemImage: "icloud.and.arrow.up")
-            .font(.caption)
-            .foregroundStyle(HealthTheme.secondaryInk)
+            .secondaryInk(.caption)
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(HealthTheme.track, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private func completedSets(in draft: LocalWorkoutDraft) -> Int {
-        draft.exercises.reduce(0) { $0 + $1.sets.filter(\.isCompleted).count }
     }
 
     private func resumeSummary(_ draft: LocalWorkoutDraft) -> String {
         if draft.isEditingExistingWorkout {
             return "From \(draft.startTime.formatted(date: .abbreviated, time: .shortened))"
         }
-        return "\(draft.exercises.count) exercises · \(completedSets(in: draft)) sets logged"
+        return "\(draft.exercises.count) exercises · \(draft.completedSetCount) sets logged"
     }
 
     private func elapsed(from start: Date, to end: Date) -> String {
@@ -509,7 +465,8 @@ private final class FitnessWeekStore: ObservableObject {
     }
 
     func load() async {
-        guard let detail = try? await client.loadStrainDetail(timeframe: .week) else { return }
+        let detail: StrainDetail? = try? await client.loadDetail(.strain, date: Date(), timeframe: .week)
+        guard let detail else { return }
         let loaded = FitnessWeek(detail: detail)
         if loaded != week { week = loaded }
     }
@@ -541,9 +498,7 @@ private struct PastWorkoutSheet: View {
                     VStack(spacing: 0) {
                         DatePicker("Started", selection: $startDate, in: ...Date())
                             .frame(minHeight: 54)
-                        Rectangle()
-                            .fill(HealthTheme.hairline)
-                            .frame(height: 1)
+                        FitnessDivider()
                         Stepper("Duration: \(durationMinutes) min", value: $durationMinutes, in: 5...360, step: 5)
                             .frame(minHeight: 54)
                     }
@@ -551,8 +506,7 @@ private struct PastWorkoutSheet: View {
                     .panelSurface(cornerRadius: 22)
 
                     Text("You’ll log sets in the usual editor, with the time fixed to this window.")
-                        .font(.footnote)
-                        .foregroundStyle(HealthTheme.secondaryInk)
+                        .secondaryInk(.footnote)
                         .padding(.horizontal, 4)
 
                     Spacer()

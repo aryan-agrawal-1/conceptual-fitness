@@ -16,9 +16,7 @@ struct DetailErrorPanel: View {
                 .buttonStyle(.borderedProminent)
                 .padding(.top, 4)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: 18)
+        .paddedPanel(cornerRadius: 18)
     }
 }
 
@@ -40,19 +38,13 @@ struct DetailSection<Content: View>: View {
             }
             content
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panelSurface(cornerRadius: cornerRadius)
+        .paddedPanel(cornerRadius: cornerRadius)
     }
 }
 
 struct MetricSummaryRow: View {
     let title: String
     let value: String?
-    var tint: Color = .primary
-    var placeholder: String = "--"
-    var monospaced: Bool = false
-    var multilineValue: Bool = false
 
     var body: some View {
         HStack {
@@ -63,71 +55,50 @@ struct MetricSummaryRow: View {
                 .minimumScaleFactor(0.78)
                 .layoutPriority(1)
             Spacer()
-            Text(value ?? placeholder)
+            Text(value ?? "--")
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(tint)
+                .foregroundStyle(.primary)
                 .multilineTextAlignment(.trailing)
-                .lineLimit(multilineValue ? 2 : 1)
+                .lineLimit(1)
                 .minimumScaleFactor(0.72)
-                .modifier(MonospacedDigitsModifier(enabled: monospaced))
         }
     }
 }
 
-struct MetricTrendRow: View {
-    let trend: String?
-    var upColor: Color = HealthTheme.color(for: .positive)
-    var downColor: Color = HealthTheme.color(for: .caution)
-    var flatColor: Color = .secondary
-    var unknownColor: Color = .secondary
-    var flatTitle: String = "Steady"
-    var unknownTitle: String = "No prior data"
+typealias MetricSummaryItem = (title: String, value: String?)
+
+struct MetricSummaryRows: View {
+    let rows: [MetricSummaryItem]
 
     var body: some View {
-        HStack {
-            Text("Trend")
+        VStack(spacing: 10) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                MetricSummaryRow(title: row.title, value: row.value)
+            }
+        }
+    }
+}
+
+struct MetricExplanationPanel: View {
+    let title: String
+    let systemImage: String
+    let paragraphs: [String]
+
+    var body: some View {
+        DetailSection(title: title, systemImage: systemImage, spacing: 10) {
+            ExplanationParagraphs(paragraphs: paragraphs)
+        }
+    }
+}
+
+struct ExplanationParagraphs: View {
+    let paragraphs: [String]
+
+    var body: some View {
+        ForEach(paragraphs, id: \.self) { paragraph in
+            Text(paragraph)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.78)
-                .layoutPriority(1)
-            Spacer()
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.caption.weight(.bold))
-                Text(title)
-                    .font(.subheadline.weight(.bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-            .foregroundStyle(color)
-        }
-    }
-
-    private var title: String {
-        switch trend {
-        case "up": return "Up"
-        case "down": return "Down"
-        case "flat": return flatTitle
-        default: return unknownTitle
-        }
-    }
-
-    private var icon: String {
-        switch trend {
-        case "up": return "chart.line.uptrend.xyaxis"
-        case "down": return "chart.line.downtrend.xyaxis"
-        case "flat": return "minus"
-        default: return "questionmark"
-        }
-    }
-
-    private var color: Color {
-        switch trend {
-        case "up": return upColor
-        case "down": return downColor
-        case "flat": return flatColor
-        default: return unknownColor
         }
     }
 }
@@ -146,42 +117,13 @@ struct StatusPill: View {
     }
 }
 
-struct HeroMetricValue: View {
-    let value: String?
-    let unit: String?
-    let caption: String
-    let accessibilityLabel: String
-    var valueSize: CGFloat = 48
-    var placeholder: String = "--"
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(value ?? placeholder)
-                    .font(.system(size: valueSize, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.62)
-                if let unit {
-                    Text(unit)
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Text(caption)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.secondary)
-        }
-        .accessibilityLabel(accessibilityLabel)
-    }
-}
-
-struct SelectedChartReadout: View {
+struct ChartReadout: View {
     let title: String
     let subtitle: String
+    var subtitleTint: Color = .secondary
+    var subtitleWeight: Font.Weight = .bold
     let value: String
-    var valueTint: Color = .primary
-    var monospaced: Bool = true
+    var unit: String?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
@@ -189,29 +131,22 @@ struct SelectedChartReadout: View {
                 Text(title)
                     .font(.subheadline.weight(.bold))
                 Text(subtitle)
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
+                    .font(.caption.weight(subtitleWeight))
+                    .foregroundStyle(subtitleTint)
             }
             Spacer()
-            Text(value)
-                .font(.title3.weight(.bold))
-                .foregroundStyle(valueTint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .modifier(MonospacedDigitsModifier(enabled: monospaced))
-        }
-        .padding(.top, 2)
-    }
-}
-
-private struct MonospacedDigitsModifier: ViewModifier {
-    let enabled: Bool
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.monospacedDigit()
-        } else {
-            content
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(value)
+                    .font(.title3.weight(.bold))
+                    .monospacedDigit()
+                    .lineLimit(unit == nil ? 1 : nil)
+                    .minimumScaleFactor(unit == nil ? 0.72 : 1)
+                if let unit {
+                    Text(unit)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }
@@ -246,5 +181,18 @@ extension ClosedRange where Bound == Double {
             upper += step
         }
         return lower...upper
+    }
+}
+
+struct TintedCircleIcon: View {
+    let systemImage: String
+    let tint: Color
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.subheadline.weight(.bold))
+            .foregroundStyle(tint)
+            .frame(width: 28, height: 28)
+            .background(tint.opacity(0.13), in: Circle())
     }
 }

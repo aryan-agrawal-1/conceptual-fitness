@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import AsyncIterator
-from datetime import date, timedelta
+from collections.abc import AsyncIterator, Awaitable, Callable
 import json
 from typing import Any
 
@@ -13,7 +12,6 @@ from app.core.config import Settings, get_settings
 from app.google_health.data_types import (
     GOOGLE_HEALTH_API_BASE_URL,
     GOOGLE_OAUTH_REVOKE_URL,
-    GOOGLE_OAUTH_USERINFO_URL,
     GOOGLE_OAUTH_TOKEN_URL,
     GOOGLE_OAUTH_TOKENINFO_URL,
     WEARABLES_DATA_SOURCE_FAMILY,
@@ -48,6 +46,7 @@ def merge_verified_id_token_claims(
         return {**verified_claims, "auth_time": token_claims["auth_time"]}
     return verified_claims
 
+
 class GoogleHealthClient:
     def __init__(self, settings: Settings | None = None, timeout: float | None = None) -> None:
         self.settings = settings or get_settings()
@@ -81,31 +80,6 @@ class GoogleHealthClient:
     async def get_identity(self, access_token: str) -> dict[str, Any]:
         return await self._get_json("/users/me/identity", access_token)
 
-    async def get_userinfo(self, access_token: str) -> dict[str, Any]:
-        try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout)) as client:
-                response = await asyncio.wait_for(
-                    client.get(
-                        GOOGLE_OAUTH_USERINFO_URL,
-                        headers={
-                            "Authorization": f"Bearer {access_token}",
-                            "Accept": "application/json",
-                        },
-                    ),
-                    timeout=self.timeout,
-                )
-        except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
-            raise GoogleHealthAPIError(
-                f"Google userinfo request timed out after {self.timeout:g}s",
-                payload={"timeout_seconds": self.timeout},
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise GoogleHealthAPIError(
-                "Google userinfo request failed before receiving a response",
-                payload={"error": str(exc)},
-            ) from exc
-        return self._handle_response(response)
-
     async def verify_id_token(self, id_token: str) -> dict[str, Any]:
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout)) as client:
@@ -118,87 +92,6 @@ class GoogleHealthClient:
         except httpx.HTTPError as exc:
             raise GoogleHealthAPIError("Google ID token verification failed") from exc
         return merge_verified_id_token_claims(id_token, self._handle_response(response))
-
-    async def list_data_points(
-        self,
-        data_type: str,
-        access_token: str,
-        *,
-        filter_expr: str | None = None,
-        page_token: str | None = None,
-        page_size: int | None = None,
-    ) -> dict[str, Any]:
-        params: dict[str, Any] = {
-            "pageSize": page_size if page_size is not None else self.settings.google_health_page_size
-        }
-        if filter_expr:
-            params["filter"] = filter_expr
-        if page_token:
-            params["pageToken"] = page_token
-        return await self._get_json(
-            f"/users/me/dataTypes/{data_type}/dataPoints",
-            access_token,
-            params=params,
-        )
-
-    async def reconcile_data_points(
-        self,
-        data_type: str,
-        access_token: str,
-        *,
-        data_source_family: str = WEARABLES_DATA_SOURCE_FAMILY,
-        filter_expr: str | None = None,
-        page_token: str | None = None,
-        page_size: int | None = None,
-    ) -> dict[str, Any]:
-        params: dict[str, Any] = {
-            "dataSourceFamily": data_source_family,
-            "pageSize": page_size if page_size is not None else self.settings.google_health_page_size,
-        }
-        if filter_expr:
-            params["filter"] = filter_expr
-        if page_token:
-            params["pageToken"] = page_token
-        return await self._get_json(
-            f"/users/me/dataTypes/{data_type}/dataPoints:reconcile",
-            access_token,
-            params=params,
-        )
-
-    async def daily_rollup(
-        self,
-        data_type: str,
-        access_token: str,
-        *,
-        start: date,
-        end: date,
-        window_size_days: int = 1,
-        page_size: int = 14,
-    ) -> dict[str, Any]:
-        exclusive_end = end + timedelta(days=1)
-        body = {
-            "range": {
-                "start": {
-                    "date": {"year": start.year, "month": start.month, "day": start.day},
-                    "time": {"hours": 0, "minutes": 0, "seconds": 0, "nanos": 0},
-                },
-                "end": {
-                    "date": {
-                        "year": exclusive_end.year,
-                        "month": exclusive_end.month,
-                        "day": exclusive_end.day,
-                    },
-                    "time": {"hours": 0, "minutes": 0, "seconds": 0, "nanos": 0},
-                },
-            },
-            "windowSizeDays": window_size_days,
-            "pageSize": page_size,
-        }
-        return await self._post_json(
-            f"/users/me/dataTypes/{data_type}/dataPoints:dailyRollUp",
-            access_token,
-            body,
-        )
 
     async def roll_up(
         self,
@@ -217,7 +110,7 @@ class GoogleHealthClient:
                 "endTime": end_time,
             },
             "windowSize": window_size,
-            "pageSize": page_size if page_size is not None else self.settings.google_health_page_size,
+            "pageSize": self._page_size(page_size),
         }
         if page_token:
             body["pageToken"] = page_token
@@ -227,7 +120,7 @@ class GoogleHealthClient:
             body,
         )
 
-    async def iter_rollup_data_point_pages_with_tokens(
+    def iter_rollup_data_point_pages_with_tokens(
         self,
         data_type: str,
         access_token: str,
@@ -238,64 +131,20 @@ class GoogleHealthClient:
         page_size: int | None = None,
         page_token: str | None = None,
     ) -> AsyncIterator[tuple[list[dict[str, Any]], str | None]]:
-        while True:
-            payload = await self.roll_up(
+        async def fetch(token: str | None) -> dict[str, Any]:
+            return await self.roll_up(
                 data_type,
                 access_token,
                 start_time=start_time,
                 end_time=end_time,
                 window_size=window_size,
                 page_size=page_size,
-                page_token=page_token,
+                page_token=token,
             )
-            next_page_token = payload.get("nextPageToken") or None
-            yield payload.get("rollupDataPoints", []), next_page_token
-            page_token = next_page_token
-            if not next_page_token:
-                return
-            await asyncio.sleep(0.1)
 
-    async def iter_data_points(
-        self,
-        data_type: str,
-        access_token: str,
-        *,
-        filter_expr: str | None = None,
-        prefer_reconcile: bool = False,
-        page_size: int | None = None,
-    ) -> list[dict[str, Any]]:
-        data_points: list[dict[str, Any]] = []
-        async for page in self.iter_data_point_pages(
-            data_type,
-            access_token,
-            filter_expr=filter_expr,
-            prefer_reconcile=prefer_reconcile,
-            page_size=page_size,
-        ):
-            data_points.extend(page)
-        return data_points
+        return iter_pages(fetch, "rollupDataPoints", page_token)
 
-    async def iter_data_point_pages(
-        self,
-        data_type: str,
-        access_token: str,
-        *,
-        filter_expr: str | None = None,
-        prefer_reconcile: bool = False,
-        page_size: int | None = None,
-        page_token: str | None = None,
-    ) -> AsyncIterator[list[dict[str, Any]]]:
-        async for points, _next_page_token in self.iter_data_point_pages_with_tokens(
-            data_type,
-            access_token,
-            filter_expr=filter_expr,
-            prefer_reconcile=prefer_reconcile,
-            page_size=page_size,
-            page_token=page_token,
-        ):
-            yield points
-
-    async def iter_data_point_pages_with_tokens(
+    def iter_data_point_pages_with_tokens(
         self,
         data_type: str,
         access_token: str,
@@ -305,48 +154,27 @@ class GoogleHealthClient:
         page_size: int | None = None,
         page_token: str | None = None,
     ) -> AsyncIterator[tuple[list[dict[str, Any]], str | None]]:
-        while True:
-            if prefer_reconcile:
-                payload = await self.reconcile_data_points(
-                    data_type,
-                    access_token,
-                    filter_expr=filter_expr,
-                    page_token=page_token,
-                    page_size=page_size,
-                )
-            else:
-                payload = await self.list_data_points(
-                    data_type,
-                    access_token,
-                    filter_expr=filter_expr,
-                    page_token=page_token,
-                    page_size=page_size,
-                )
-            next_page_token = payload.get("nextPageToken") or None
-            yield payload.get("dataPoints", []), next_page_token
-            page_token = next_page_token
-            if not next_page_token:
-                return
-            await asyncio.sleep(0.1)
+        path = f"/users/me/dataTypes/{data_type}/dataPoints"
+        params: dict[str, Any] = {}
+        if prefer_reconcile:
+            path = f"{path}:reconcile"
+            params["dataSourceFamily"] = WEARABLES_DATA_SOURCE_FAMILY
+        params["pageSize"] = self._page_size(page_size)
+        if filter_expr:
+            params["filter"] = filter_expr
+
+        async def fetch(token: str | None) -> dict[str, Any]:
+            page_params = {**params, "pageToken": token} if token else params
+            return await self._get_json(path, access_token, params=page_params)
+
+        return iter_pages(fetch, "dataPoints", page_token)
+
+    def _page_size(self, page_size: int | None) -> int:
+        return page_size if page_size is not None else self.settings.google_health_page_size
 
     async def _post_form(self, url: str, data: dict[str, str]) -> dict[str, Any]:
-        try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout)) as client:
-                response = await asyncio.wait_for(
-                    client.post(url, data=data, headers={"Accept": "application/json"}),
-                    timeout=self.timeout,
-                )
-        except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
-            raise GoogleHealthAPIError(
-                f"Google Health API request timed out after {self.timeout:g}s",
-                payload={"url": url, "timeout_seconds": self.timeout},
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise GoogleHealthAPIError(
-                "Google Health API request failed before receiving a response",
-                payload={"url": url, "error": str(exc)},
-            ) from exc
-        return self._handle_response(response)
+        headers = {"Accept": "application/json"}
+        return await self._request("POST", url, {"url": url}, data=data, headers=headers)
 
     async def _get_json(
         self,
@@ -355,57 +183,45 @@ class GoogleHealthClient:
         *,
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        url = f"{GOOGLE_HEALTH_API_BASE_URL}{path}"
-        try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout)) as client:
-                response = await asyncio.wait_for(
-                    client.get(
-                        url,
-                        headers={
-                            "Authorization": f"Bearer {access_token}",
-                            "Accept": "application/json",
-                        },
-                        params=params,
-                    ),
-                    timeout=self.timeout,
-                )
-        except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
-            raise GoogleHealthAPIError(
-                f"Google Health API request timed out after {self.timeout:g}s",
-                payload={"path": path, "params": params, "timeout_seconds": self.timeout},
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise GoogleHealthAPIError(
-                "Google Health API request failed before receiving a response",
-                payload={"path": path, "params": params, "error": str(exc)},
-            ) from exc
-        return self._handle_response(response)
+        return await self._request(
+            "GET",
+            f"{GOOGLE_HEALTH_API_BASE_URL}{path}",
+            {"path": path, "params": params},
+            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+            params=params,
+        )
 
     async def _post_json(self, path: str, access_token: str, body: dict[str, Any]) -> dict[str, Any]:
-        url = f"{GOOGLE_HEALTH_API_BASE_URL}{path}"
+        return await self._request(
+            "POST",
+            f"{GOOGLE_HEALTH_API_BASE_URL}{path}",
+            {"path": path},
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+            json=body,
+        )
+
+    async def _request(
+        self, method: str, url: str, error_context: dict[str, Any], **options: Any
+    ) -> dict[str, Any]:
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout)) as client:
                 response = await asyncio.wait_for(
-                    client.post(
-                        url,
-                        headers={
-                            "Authorization": f"Bearer {access_token}",
-                            "Accept": "application/json",
-                            "Content-Type": "application/json",
-                        },
-                        json=body,
-                    ),
+                    client.request(method, url, **options),
                     timeout=self.timeout,
                 )
         except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
             raise GoogleHealthAPIError(
                 f"Google Health API request timed out after {self.timeout:g}s",
-                payload={"path": path, "timeout_seconds": self.timeout},
+                payload={**error_context, "timeout_seconds": self.timeout},
             ) from exc
         except httpx.HTTPError as exc:
             raise GoogleHealthAPIError(
                 "Google Health API request failed before receiving a response",
-                payload={"path": path, "error": str(exc)},
+                payload={**error_context, "error": str(exc)},
             ) from exc
         return self._handle_response(response)
 
@@ -422,3 +238,17 @@ class GoogleHealthClient:
         if isinstance(payload, dict):
             message = payload.get("error_description") or payload.get("error") or message
         raise GoogleHealthAPIError(message, response.status_code, payload)
+
+
+async def iter_pages(
+    fetch: Callable[[str | None], Awaitable[dict[str, Any]]],
+    points_key: str,
+    page_token: str | None,
+) -> AsyncIterator[tuple[list[dict[str, Any]], str | None]]:
+    while True:
+        payload = await fetch(page_token)
+        page_token = payload.get("nextPageToken") or None
+        yield payload.get(points_key, []), page_token
+        if not page_token:
+            return
+        await asyncio.sleep(0.1)

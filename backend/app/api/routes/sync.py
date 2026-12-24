@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
+from collections import Counter
 from datetime import UTC, date, timedelta
 
 from fastapi import APIRouter, HTTPException, Query
@@ -17,6 +18,7 @@ from app.models import (
 from app.services.sync import (
     SYNC_LEASE,
     SyncAlreadyRunningError,
+    SyncResult,
     account_has_running_sync,
     is_account_sync_fresh,
     prepare_historical_backfill,
@@ -34,42 +36,23 @@ router = APIRouter(prefix="/sync", tags=["sync"])
 @router.get("/current/status")
 def current_sync_status(session: DbSession, user: CurrentUser) -> dict[str, object]:
     account = _current_connected_account(session, user.id)
-    if account is None:
-        raise HTTPException(status_code=404, detail="Connected Google Health account not found")
-    cursors = _account_cursors(session, account.id)
-    return _current_status_payload(session, account, cursors)
+    return _current_status_payload(session, account, _account_cursors(session, account.id))
 
 
 @router.post("/current")
 def current_sync(session: DbSession, user: CurrentUser) -> dict[str, object]:
     account = _current_connected_account(session, user.id)
-    if account is None:
-        raise HTTPException(status_code=404, detail="Connected Google Health account not found")
     _require_google_connection(account)
     cursors = _account_cursors(session, account.id)
-    failed_types = tuple(
-        cursor.data_type for cursor in cursors
-        if cursor.status.value == "failed"
-        and cursor.data_type in DATA_TYPE_SPECS
-        and DATA_TYPE_SPECS[cursor.data_type].fail_sync_on_error
-    )
+    failed_types = tuple(cursor.data_type for cursor in cursors if _is_required_failure(cursor))
     fresh = is_account_sync_fresh(account, session=session)
-    if account_has_running_sync(
-        session,
-        account,
-    ):
-        return {
-            **_current_status_payload(session, account, cursors),
-            "status": "already_running",
-        }
+    if account_has_running_sync(session, account):
+        return {**_current_status_payload(session, account, cursors), "status": "already_running"}
     if fresh and not failed_types:
-        return {
-            **_current_status_payload(session, account, cursors),
-            "status": "skipped_fresh",
-        }
+        return {**_current_status_payload(session, account, cursors), "status": "skipped_fresh"}
 
     today = date.today()
-    requested_types = failed_types if fresh and failed_types else MVP_SYNC_DATA_TYPES
+    requested_types = failed_types if fresh else MVP_SYNC_DATA_TYPES
     window = sync_window_from_cursors(
         session,
         account=account,
@@ -95,11 +78,7 @@ def current_sync(session: DbSession, user: CurrentUser) -> dict[str, object]:
     return {
         **_current_status_payload(session, account, _account_cursors(session, account.id)),
         "status": "synced",
-        "start": result.start,
-        "end": result.end,
-        "records_seen": result.records_seen,
-        "records_stored": result.records_stored,
-        "data_types": result.data_types,
+        **_result_payload(result),
     }
 
 
@@ -110,8 +89,6 @@ def retry_current_historical_backfill(
     data_type: str | None = Query(default=None),
 ) -> dict[str, object]:
     account = _current_connected_account(session, user.id)
-    if account is None:
-        raise HTTPException(status_code=404, detail="Connected Google Health account not found")
     _require_google_connection(account)
     if data_type is not None and data_type not in MVP_SYNC_DATA_TYPES:
         raise HTTPException(status_code=422, detail="Unknown historical source")
@@ -121,8 +98,8 @@ def retry_current_historical_backfill(
     progress = _historical_backfill_payload(rows)
     if progress is not None and progress["status"] in {"running", "complete"}:
         return {"status": progress["status"], "account_id": account.id}
-    queued = enqueue_historical_backfill(account.id) if data_type is None else enqueue_historical_backfill(account.id, data_type)
-    if not queued:
+    requested_type = () if data_type is None else (data_type,)
+    if not enqueue_historical_backfill(account.id, *requested_type):
         raise HTTPException(status_code=503, detail="Historical backfill could not be queued")
     return {"status": "queued", "account_id": account.id}
 
@@ -163,14 +140,7 @@ async def manual_sync(
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return {
-        "connection_id": result.connection_id,
-        "start": result.start,
-        "end": result.end,
-        "records_seen": result.records_seen,
-        "records_stored": result.records_stored,
-        "data_types": result.data_types,
-    }
+    return {"connection_id": result.connection_id, **_result_payload(result)}
 
 
 @router.get("/status")
@@ -179,18 +149,34 @@ def sync_status(session: DbSession, account_id: str | None = Query(default=None)
     if account_id:
         statement = statement.where(SyncCursor.connection_id == account_id)
     cursors = session.scalars(statement.order_by(SyncCursor.updated_at.desc())).all()
-    return [
-        {
-            "connection_id": cursor.connection_id,
-            "data_type": cursor.data_type,
-            "status": cursor.status.value,
-            "last_successful_start": cursor.last_successful_start,
-            "last_successful_end": cursor.last_successful_end,
-            "last_error": cursor.last_error,
-            "updated_at": cursor.updated_at,
-        }
-        for cursor in cursors
-    ]
+    return [_cursor_payload(cursor) for cursor in cursors]
+
+
+def _cursor_payload(cursor: SyncCursor) -> dict[str, object]:
+    return {
+        "connection_id": cursor.connection_id,
+        "data_type": cursor.data_type,
+        "status": cursor.status.value,
+        "last_successful_start": cursor.last_successful_start,
+        "last_successful_end": cursor.last_successful_end,
+        "last_error": cursor.last_error,
+        "updated_at": cursor.updated_at,
+    }
+
+
+def _result_payload(result: SyncResult) -> dict[str, object]:
+    return {
+        "start": result.start,
+        "end": result.end,
+        "records_seen": result.records_seen,
+        "records_stored": result.records_stored,
+        "data_types": result.data_types,
+    }
+
+
+def _is_required_failure(cursor: SyncCursor) -> bool:
+    spec = DATA_TYPE_SPECS.get(cursor.data_type)
+    return cursor.status.value == "failed" and spec is not None and spec.fail_sync_on_error
 
 
 def _require_google_connection(account: HealthConnection) -> None:
@@ -198,8 +184,8 @@ def _require_google_connection(account: HealthConnection) -> None:
         raise HTTPException(status_code=409, detail={"code": "device_upload_connection"})
 
 
-def _current_connected_account(session: DbSession, user_id: str) -> HealthConnection | None:
-    return session.scalar(
+def _current_connected_account(session: DbSession, user_id: str) -> HealthConnection:
+    account = session.scalar(
         select(HealthConnection)
         .where(
             HealthConnection.user_id == user_id,
@@ -207,6 +193,9 @@ def _current_connected_account(session: DbSession, user_id: str) -> HealthConnec
         )
         .order_by(HealthConnection.connected_at.desc())
     )
+    if account is None:
+        raise HTTPException(status_code=404, detail="Connected Google Health account not found")
+    return account
 
 
 def _account_cursors(session: DbSession, account_id: str) -> list[SyncCursor]:
@@ -253,12 +242,7 @@ def _current_status_payload(
         "account_id": account.id,
         "is_running": account_has_running_sync(session, account),
         "is_fresh": is_account_sync_fresh(account, session=session),
-        "has_failure": account.last_error is not None or any(
-            cursor.status.value == "failed"
-            and cursor.data_type in DATA_TYPE_SPECS
-            and DATA_TYPE_SPECS[cursor.data_type].fail_sync_on_error
-            for cursor in cursors
-        ),
+        "has_failure": account.last_error is not None or any(map(_is_required_failure, cursors)),
         "last_sync_at": account.last_sync_at,
         "historical_backfill": historical_backfill,
         "current_scores_available": session.scalar(select(DailyScore.id).where(
@@ -267,18 +251,7 @@ def _current_status_payload(
             DailyScore.score_date <= today,
             DailyScore.value.is_not(None),
         ).limit(1)) is not None,
-        "cursors": [
-            {
-                "connection_id": cursor.connection_id,
-                "data_type": cursor.data_type,
-                "status": cursor.status.value,
-                "last_successful_start": cursor.last_successful_start,
-                "last_successful_end": cursor.last_successful_end,
-                "last_error": cursor.last_error,
-                "updated_at": cursor.updated_at,
-            }
-            for cursor in cursors
-        ],
+        "cursors": [_cursor_payload(cursor) for cursor in cursors],
     }
 
 
@@ -301,15 +274,15 @@ def _historical_backfill_payload(rows: list[HistoricalBackfill]) -> dict[str, ob
         else row.status.value
         for row in latest
     }
-    completed = sum(status == "succeeded" for status in source_statuses.values())
-    failed = sum(status == "failed" for status in source_statuses.values())
-    running = any(status in {"pending", "running"} for status in source_statuses.values())
+    counts = Counter(source_statuses.values())
+    completed = counts["succeeded"]
+    running = counts["pending"] or counts["running"]
     return {
         "range_start": min(row.range_start for row in latest),
         "range_end": latest_end,
         "completed_sources": completed,
         "total_sources": len(latest),
-        "status": "running" if running else "failed" if failed else "complete",
+        "status": "running" if running else "failed" if counts["failed"] else "complete",
         "calibration_state": "complete" if completed == len(latest) else "calibrating",
         "checkpoint_at": max((row.completed_at for row in latest if row.completed_at), default=None),
         "sources": [

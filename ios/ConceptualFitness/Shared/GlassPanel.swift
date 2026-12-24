@@ -40,6 +40,12 @@ extension View {
             .overlay { shape.strokeBorder(HealthTheme.hairline, lineWidth: 1) }
     }
 
+    func paddedPanel(_ padding: CGFloat = 18, cornerRadius: CGFloat = 20) -> some View {
+        self.padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .panelSurface(cornerRadius: cornerRadius)
+    }
+
     func scenePanelSurface(cornerRadius: CGFloat = 22) -> some View {
         modifier(ScenePanelSurface(cornerRadius: cornerRadius))
     }

@@ -2,25 +2,11 @@ from __future__ import annotations
 
 import enum
 from datetime import date, datetime
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
 
-from sqlalchemy import (
-    Boolean,
-    Date,
-    DateTime,
-    Enum,
-    Float,
-    ForeignKey,
-    Index,
-    Integer,
-    JSON,
-    String,
-    Text,
-    UniqueConstraint,
-    text,
-)
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import ForeignKey, Index, String, Text, UniqueConstraint, text
+from sqlalchemy.orm import Mapped, MappedColumn, mapped_column, relationship
 
 from app.core.security import utcnow
 from app.db.sealed_json import SealedJSON
@@ -29,6 +15,23 @@ from app.db.session import Base
 
 def new_uuid() -> str:
     return str(uuid4())
+
+
+def cascading_key(target: str, **options: Any) -> MappedColumn[Any]:
+    return mapped_column(ForeignKey(target, ondelete="CASCADE"), **options)
+
+
+Identifier = Annotated[str, mapped_column(String(36), primary_key=True, default=new_uuid)]
+OwnerId = Annotated[str, cascading_key("users.id", index=True)]
+ConnectionId = Annotated[str, cascading_key("health_connections.id", index=True)]
+RawRecordId = Annotated[
+    str, mapped_column(ForeignKey("raw_health_records.id", ondelete="SET NULL"))
+]
+CatalogItemId = Annotated[
+    str, mapped_column(ForeignKey("exercise_catalog.id", ondelete="SET NULL"), index=True)
+]
+CreatedAt = Annotated[datetime, mapped_column(default=utcnow)]
+UpdatedAt = Annotated[datetime, mapped_column(default=utcnow, onupdate=utcnow)]
 
 
 class ConnectionStatus(str, enum.Enum):
@@ -55,20 +58,14 @@ class ScoreStatus(str, enum.Enum):
 class User(Base):
     __tablename__ = "users"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
-    first_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    last_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
-    deletion_requested_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    deletion_scheduled_for: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, index=True
-    )
+    id: Mapped[Identifier]
+    email: Mapped[str | None] = mapped_column(String(320))
+    first_name: Mapped[str | None] = mapped_column(String(80))
+    last_name: Mapped[str | None] = mapped_column(String(80))
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
+    deletion_requested_at: Mapped[datetime | None]
+    deletion_scheduled_for: Mapped[datetime | None] = mapped_column(index=True)
 
     sign_in_identities: Mapped[list[SignInIdentity]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
@@ -90,12 +87,10 @@ class User(Base):
 class JournalState(Base):
     __tablename__ = "journal_states"
 
-    user_id: Mapped[str] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True,
-    )
-    revision: Mapped[int] = mapped_column(Integer, default=0)
-    analysis_revision: Mapped[int] = mapped_column(Integer, default=0)
-    analysis_dirty_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    user_id: Mapped[str] = cascading_key("users.id", primary_key=True)
+    revision: Mapped[int] = mapped_column(default=0)
+    analysis_revision: Mapped[int] = mapped_column(default=0)
+    analysis_dirty_from: Mapped[date | None]
 
 
 class JournalEntry(Base):
@@ -105,16 +100,16 @@ class JournalEntry(Base):
         Index("ix_journal_entries_user_revision", "user_id", "revision"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    journal_date: Mapped[date] = mapped_column(Date)
+    id: Mapped[Identifier]
+    user_id: Mapped[str] = cascading_key("users.id")
+    journal_date: Mapped[date]
     behaviour_id: Mapped[str] = mapped_column(String(80))
-    edited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    edited_at: Mapped[datetime]
     mutation_id: Mapped[str] = mapped_column(String(36))
-    deleted: Mapped[bool] = mapped_column(Boolean, default=False)
-    response: Mapped[dict | None] = mapped_column(SealedJSON, nullable=True)
-    normalized: Mapped[dict | None] = mapped_column(SealedJSON, nullable=True)
-    revision: Mapped[int] = mapped_column(Integer)
+    deleted: Mapped[bool] = mapped_column(default=False)
+    response: Mapped[dict | None] = mapped_column(SealedJSON)
+    normalized: Mapped[dict | None] = mapped_column(SealedJSON)
+    revision: Mapped[int]
 
 
 class JournalPreference(Base):
@@ -124,13 +119,13 @@ class JournalPreference(Base):
         Index("ix_journal_preferences_user_revision", "user_id", "revision"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    id: Mapped[Identifier]
+    user_id: Mapped[str] = cascading_key("users.id")
     key: Mapped[str] = mapped_column(String(100))
-    value: Mapped[bool] = mapped_column(Boolean)
-    edited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    value: Mapped[bool]
+    edited_at: Mapped[datetime]
     mutation_id: Mapped[str] = mapped_column(String(36))
-    revision: Mapped[int] = mapped_column(Integer)
+    revision: Mapped[int]
 
 
 class JournalCompletion(Base):
@@ -140,45 +135,41 @@ class JournalCompletion(Base):
         Index("ix_journal_completions_user_revision", "user_id", "revision"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    journal_date: Mapped[date] = mapped_column(Date)
-    completed: Mapped[bool] = mapped_column(Boolean)
-    first_completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    id: Mapped[Identifier]
+    user_id: Mapped[str] = cascading_key("users.id")
+    journal_date: Mapped[date]
+    completed: Mapped[bool]
+    first_completed_at: Mapped[datetime]
     timezone: Mapped[str] = mapped_column(String(80))
-    edited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    edited_at: Mapped[datetime]
     mutation_id: Mapped[str] = mapped_column(String(36))
-    revision: Mapped[int] = mapped_column(Integer)
+    revision: Mapped[int]
 
 
 class UserProfile(Base):
     __tablename__ = "user_profiles"
     __table_args__ = (UniqueConstraint("user_id", name="uq_user_profiles_user_id"),)
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
     timezone: Mapped[str] = mapped_column(String(80), default="UTC")
-    date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
-    birth_year: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    sex: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    height_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
-    weight_kg: Mapped[float | None] = mapped_column(Float, nullable=True)
-    weather_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
-    location_permission_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    date_of_birth: Mapped[date | None]
+    birth_year: Mapped[int | None]
+    sex: Mapped[str | None] = mapped_column(String(32))
+    height_cm: Mapped[float | None]
+    weight_kg: Mapped[float | None]
+    weather_enabled: Mapped[bool] = mapped_column(default=False)
+    location_permission_status: Mapped[str | None] = mapped_column(String(32))
     height_source_preference: Mapped[str] = mapped_column(String(32), default="device")
     weight_source_preference: Mapped[str] = mapped_column(String(32), default="device")
-    fitness_goal: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    secondary_goals: Mapped[list[str]] = mapped_column(JSON, default=list)
-    constraints: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    fitness_goal: Mapped[str | None] = mapped_column(String(80))
+    secondary_goals: Mapped[list[str]] = mapped_column(default=list)
+    constraints: Mapped[dict[str, Any]] = mapped_column(default=dict)
     unit_system: Mapped[str] = mapped_column(String(16), default="metric")
-    sleep_target_minutes: Mapped[int] = mapped_column(Integer, default=480)
-    onboarding_completed_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    sleep_target_minutes: Mapped[int] = mapped_column(default=480)
+    onboarding_completed_at: Mapped[datetime | None]
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
     user: Mapped[User] = relationship(back_populates="profile")
 
@@ -189,14 +180,14 @@ class SignInIdentity(Base):
         UniqueConstraint("provider", "subject", name="uq_sign_in_identities_provider_subject"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
     provider: Mapped[str] = mapped_column(String(32))
     subject: Mapped[str] = mapped_column(String(255))
-    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
-    encrypted_refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    last_signed_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(320))
+    encrypted_refresh_token: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
+    last_signed_in_at: Mapped[datetime | None]
 
     user: Mapped[User] = relationship(back_populates="sign_in_identities")
 
@@ -219,32 +210,24 @@ class HealthConnection(Base):
         ),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
     provider: Mapped[str] = mapped_column(String(32), default="google_health")
-    external_user_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    external_legacy_user_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    account_subject: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
-    granted_scopes: Mapped[list[str]] = mapped_column(JSON, default=list)
-    encrypted_refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
-    access_token_expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    status: Mapped[ConnectionStatus] = mapped_column(
-        Enum(ConnectionStatus), default=ConnectionStatus.connected
-    )
-    connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    disconnected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_token_refresh_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    sync_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    external_user_id: Mapped[str | None] = mapped_column(String(128))
+    external_legacy_user_id: Mapped[str | None] = mapped_column(String(128))
+    account_subject: Mapped[str | None] = mapped_column(String(255), index=True)
+    granted_scopes: Mapped[list[str]] = mapped_column(default=list)
+    encrypted_refresh_token: Mapped[str | None] = mapped_column(Text)
+    access_token_expires_at: Mapped[datetime | None]
+    status: Mapped[ConnectionStatus] = mapped_column(default=ConnectionStatus.connected)
+    connected_at: Mapped[datetime] = mapped_column(default=utcnow)
+    disconnected_at: Mapped[datetime | None]
+    last_token_refresh_at: Mapped[datetime | None]
+    last_sync_at: Mapped[datetime | None]
+    sync_started_at: Mapped[datetime | None]
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
     user: Mapped[User] = relationship(back_populates="health_connections")
 
@@ -252,37 +235,35 @@ class HealthConnection(Base):
 class OAuthState(Base):
     __tablename__ = "oauth_states"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    id: Mapped[Identifier]
     state_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    device_id_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    redirect_after: Mapped[str | None] = mapped_column(Text, nullable=True)
+    user_id: Mapped[str | None] = cascading_key("users.id")
+    device_id_hash: Mapped[str | None] = mapped_column(String(64))
+    redirect_after: Mapped[str | None] = mapped_column(Text)
     provider: Mapped[str] = mapped_column(String(32), default="google")
     purpose: Mapped[str] = mapped_column(String(32), default="sign_in")
-    device_public_key: Mapped[str | None] = mapped_column(String(88), nullable=True)
-    source_session_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    scopes: Mapped[list[str]] = mapped_column(JSON, default=list)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    device_public_key: Mapped[str | None] = mapped_column(String(88))
+    source_session_id: Mapped[str | None] = mapped_column(String(36))
+    scopes: Mapped[list[str]] = mapped_column(default=list)
+    expires_at: Mapped[datetime]
+    consumed_at: Mapped[datetime | None]
+    created_at: Mapped[CreatedAt]
 
 
 class AppSession(Base):
     __tablename__ = "app_sessions"
     __table_args__ = (Index("ix_app_sessions_user_active", "user_id", "revoked_at"),)
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
     device_id_hash: Mapped[str] = mapped_column(String(64), index=True)
-    device_public_key: Mapped[str | None] = mapped_column(String(88), nullable=True)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    user_agent: Mapped[str | None] = mapped_column(String(256), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    device_public_key: Mapped[str | None] = mapped_column(String(88))
+    expires_at: Mapped[datetime] = mapped_column(index=True)
+    revoked_at: Mapped[datetime | None]
+    last_used_at: Mapped[datetime | None]
+    user_agent: Mapped[str | None] = mapped_column(String(256))
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
     user: Mapped[User] = relationship(back_populates="app_sessions")
     access_tokens: Mapped[list[AppAccessToken]] = relationship(
@@ -296,15 +277,13 @@ class AppSession(Base):
 class AppAccessToken(Base):
     __tablename__ = "app_access_tokens"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    session_id: Mapped[str] = mapped_column(
-        ForeignKey("app_sessions.id", ondelete="CASCADE"), index=True
-    )
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    id: Mapped[Identifier]
+    session_id: Mapped[str] = cascading_key("app_sessions.id", index=True)
+    user_id: Mapped[OwnerId]
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(index=True)
+    revoked_at: Mapped[datetime | None]
+    created_at: Mapped[CreatedAt]
 
     session: Mapped[AppSession] = relationship(back_populates="access_tokens")
 
@@ -312,16 +291,14 @@ class AppAccessToken(Base):
 class AppRefreshToken(Base):
     __tablename__ = "app_refresh_tokens"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    session_id: Mapped[str] = mapped_column(
-        ForeignKey("app_sessions.id", ondelete="CASCADE"), index=True
-    )
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    id: Mapped[Identifier]
+    session_id: Mapped[str] = cascading_key("app_sessions.id", index=True)
+    user_id: Mapped[OwnerId]
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(index=True)
+    used_at: Mapped[datetime | None]
+    revoked_at: Mapped[datetime | None]
+    created_at: Mapped[CreatedAt]
 
     session: Mapped[AppSession] = relationship(back_populates="refresh_tokens")
 
@@ -329,33 +306,31 @@ class AppRefreshToken(Base):
 class AppAuthCode(Base):
     __tablename__ = "app_auth_codes"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
     code_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     device_id_hash: Mapped[str] = mapped_column(String(64), index=True)
-    device_public_key: Mapped[str | None] = mapped_column(String(88), nullable=True)
-    source_session_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    device_public_key: Mapped[str | None] = mapped_column(String(88))
+    source_session_id: Mapped[str | None] = mapped_column(String(36))
+    expires_at: Mapped[datetime] = mapped_column(index=True)
+    consumed_at: Mapped[datetime | None]
+    created_at: Mapped[CreatedAt]
 
 
 class SensitiveActionGrant(Base):
     __tablename__ = "sensitive_action_grants"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
     device_id_hash: Mapped[str] = mapped_column(String(64), index=True)
-    session_id: Mapped[str | None] = mapped_column(
-        ForeignKey("app_sessions.id", ondelete="CASCADE"), index=True, nullable=True
-    )
-    device_public_key: Mapped[str | None] = mapped_column(String(88), nullable=True)
+    session_id: Mapped[str | None] = cascading_key("app_sessions.id", index=True)
+    device_public_key: Mapped[str | None] = mapped_column(String(88))
     purpose: Mapped[str] = mapped_column(String(32), index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(index=True)
+    consumed_at: Mapped[datetime | None]
+    verified_at: Mapped[datetime | None]
+    created_at: Mapped[CreatedAt]
 
 
 class RawHealthRecord(Base):
@@ -365,24 +340,20 @@ class RawHealthRecord(Base):
         Index("ix_raw_records_user_data_type_date", "user_id", "data_type", "civil_date"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    connection_id: Mapped[str] = mapped_column(
-        ForeignKey("health_connections.id", ondelete="CASCADE"), index=True
-    )
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    connection_id: Mapped[ConnectionId]
     data_type: Mapped[str] = mapped_column(String(80))
     source_record_id: Mapped[str] = mapped_column(Text)
-    source_platform: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    source_device: Mapped[str | None] = mapped_column(String(160), nullable=True)
-    start_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    end_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    civil_date: Mapped[date | None] = mapped_column(Date, nullable=True)
-    raw_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    source_platform: Mapped[str | None] = mapped_column(String(80))
+    source_device: Mapped[str | None] = mapped_column(String(160))
+    start_time: Mapped[datetime | None]
+    end_time: Mapped[datetime | None]
+    civil_date: Mapped[date | None]
+    raw_json: Mapped[dict[str, Any]]
     content_hash: Mapped[str] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 class MetricSample(Base):
     __tablename__ = "metric_samples"
@@ -391,20 +362,18 @@ class MetricSample(Base):
         Index("ix_metric_samples_user_metric_time", "user_id", "metric", "observed_at"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    raw_record_id: Mapped[str | None] = mapped_column(
-        ForeignKey("raw_health_records.id", ondelete="SET NULL"), nullable=True
-    )
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    raw_record_id: Mapped[RawRecordId | None]
     metric: Mapped[str] = mapped_column(String(80))
-    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    civil_date: Mapped[date | None] = mapped_column(Date, nullable=True)
-    value: Mapped[float] = mapped_column(Float)
+    observed_at: Mapped[datetime]
+    civil_date: Mapped[date | None]
+    value: Mapped[float]
     unit: Mapped[str] = mapped_column(String(32))
-    source_platform: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    source_device: Mapped[str | None] = mapped_column(String(160), nullable=True)
-    measurement_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    source_platform: Mapped[str | None] = mapped_column(String(80))
+    source_device: Mapped[str | None] = mapped_column(String(160))
+    measurement_type: Mapped[str | None] = mapped_column(String(16))
+    created_at: Mapped[CreatedAt]
 
 class MetricInterval(Base):
     __tablename__ = "metric_intervals"
@@ -413,71 +382,51 @@ class MetricInterval(Base):
         Index("ix_metric_intervals_user_metric_date", "user_id", "metric", "civil_date"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    raw_record_id: Mapped[str | None] = mapped_column(
-        ForeignKey("raw_health_records.id", ondelete="SET NULL"), nullable=True
-    )
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    raw_record_id: Mapped[RawRecordId | None]
     metric: Mapped[str] = mapped_column(String(80))
-    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    civil_date: Mapped[date | None] = mapped_column(Date, nullable=True)
-    value: Mapped[float] = mapped_column(Float)
+    start_time: Mapped[datetime]
+    end_time: Mapped[datetime]
+    civil_date: Mapped[date | None]
+    value: Mapped[float]
     unit: Mapped[str] = mapped_column(String(32))
-    source_platform: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    source_device: Mapped[str | None] = mapped_column(String(160), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    source_platform: Mapped[str | None] = mapped_column(String(80))
+    source_device: Mapped[str | None] = mapped_column(String(160))
+    created_at: Mapped[CreatedAt]
 
 
-class MetricMinuteRollup(Base):
+class BucketRollup:
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    metric: Mapped[str] = mapped_column(String(80))
+    bucket_start: Mapped[datetime]
+    civil_date: Mapped[date]
+    avg_value: Mapped[float | None]
+    min_value: Mapped[float | None]
+    max_value: Mapped[float | None]
+    sum_value: Mapped[float | None]
+    sample_count: Mapped[int] = mapped_column(default=0)
+    unit: Mapped[str] = mapped_column(String(32))
+    source_platform: Mapped[str | None] = mapped_column(String(80))
+    source_device: Mapped[str | None] = mapped_column(String(160))
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
+
+
+class MetricMinuteRollup(BucketRollup, Base):
     __tablename__ = "metric_minute_rollups"
     __table_args__ = (
         UniqueConstraint("user_id", "metric", "bucket_start", name="uq_metric_minute_rollup"),
         Index("ix_metric_minute_rollups_user_metric_date", "user_id", "metric", "civil_date"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    metric: Mapped[str] = mapped_column(String(80))
-    bucket_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    civil_date: Mapped[date] = mapped_column(Date)
-    avg_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    min_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    max_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    sum_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    sample_count: Mapped[int] = mapped_column(Integer, default=0)
-    unit: Mapped[str] = mapped_column(String(32))
-    source_platform: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    source_device: Mapped[str | None] = mapped_column(String(160), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
 
-
-class MetricHourlyRollup(Base):
+class MetricHourlyRollup(BucketRollup, Base):
     __tablename__ = "metric_hourly_rollups"
     __table_args__ = (
         UniqueConstraint("user_id", "metric", "bucket_start", name="uq_metric_hourly_rollup"),
         Index("ix_metric_hourly_rollups_user_metric_date", "user_id", "metric", "civil_date"),
-    )
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    metric: Mapped[str] = mapped_column(String(80))
-    bucket_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    civil_date: Mapped[date] = mapped_column(Date)
-    avg_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    min_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    max_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    sum_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    sample_count: Mapped[int] = mapped_column(Integer, default=0)
-    unit: Mapped[str] = mapped_column(String(32))
-    source_platform: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    source_device: Mapped[str | None] = mapped_column(String(160), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
 
 
@@ -488,42 +437,38 @@ class MetricDailyRollup(Base):
         Index("ix_metric_daily_rollups_user_metric_date", "user_id", "metric", "civil_date"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
     metric: Mapped[str] = mapped_column(String(80))
-    civil_date: Mapped[date] = mapped_column(Date)
-    avg_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    min_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    max_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    sum_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    sample_count: Mapped[int] = mapped_column(Integer, default=0)
+    civil_date: Mapped[date]
+    avg_value: Mapped[float | None]
+    min_value: Mapped[float | None]
+    max_value: Mapped[float | None]
+    sum_value: Mapped[float | None]
+    sample_count: Mapped[int] = mapped_column(default=0)
     unit: Mapped[str] = mapped_column(String(32))
-    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 
 class SleepSession(Base):
     __tablename__ = "sleep_sessions"
     __table_args__ = (UniqueConstraint("raw_record_id", name="uq_sleep_session_raw_record"),)
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    raw_record_id: Mapped[str | None] = mapped_column(
-        ForeignKey("raw_health_records.id", ondelete="SET NULL"), nullable=True
-    )
-    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    civil_date: Mapped[date | None] = mapped_column(Date, nullable=True)
-    minutes_asleep: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    minutes_awake: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    minutes_in_sleep_period: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    stages_summary: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
-    stages: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
-    is_main_sleep: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    raw_record_id: Mapped[RawRecordId | None]
+    start_time: Mapped[datetime]
+    end_time: Mapped[datetime]
+    civil_date: Mapped[date | None]
+    minutes_asleep: Mapped[int | None]
+    minutes_awake: Mapped[int | None]
+    minutes_in_sleep_period: Mapped[int | None]
+    stages_summary: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
+    stages: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
+    is_main_sleep: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[CreatedAt]
 
 
 class Workout(Base):
@@ -534,35 +479,31 @@ class Workout(Base):
         Index("ix_workouts_user_status_start", "user_id", "status", "start_time"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    raw_record_id: Mapped[str | None] = mapped_column(
-        ForeignKey("raw_health_records.id", ondelete="SET NULL"), nullable=True
-    )
-    workout_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    civil_date: Mapped[date | None] = mapped_column(Date, nullable=True)
-    duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    raw_summary: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    client_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    routine_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
-    title: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    raw_record_id: Mapped[RawRecordId | None]
+    workout_type: Mapped[str | None] = mapped_column(String(120))
+    start_time: Mapped[datetime]
+    end_time: Mapped[datetime]
+    civil_date: Mapped[date | None]
+    duration_seconds: Mapped[int | None]
+    raw_summary: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    client_id: Mapped[str | None] = mapped_column(String(36))
+    routine_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    title: Mapped[str | None] = mapped_column(String(160))
     status: Mapped[str] = mapped_column(String(24), default="completed")
     origin: Mapped[str] = mapped_column(String(24), default="wearable")
     timezone: Mapped[str] = mapped_column(String(80), default="UTC")
-    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
-    session_rpe: Mapped[float | None] = mapped_column(Float, nullable=True)
-    revision: Mapped[int] = mapped_column(Integer, default=1)
-    last_editor_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    is_user_edited: Mapped[bool] = mapped_column(Boolean, default=False)
-    awaiting_wearable: Mapped[bool] = mapped_column(Boolean, default=False)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    notes: Mapped[str | None] = mapped_column(Text)
+    session_rpe: Mapped[float | None]
+    revision: Mapped[int] = mapped_column(default=1)
+    last_editor_id: Mapped[str | None] = mapped_column(String(36))
+    is_user_edited: Mapped[bool] = mapped_column(default=False)
+    awaiting_wearable: Mapped[bool] = mapped_column(default=False)
+    completed_at: Mapped[datetime | None]
+    deleted_at: Mapped[datetime | None]
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 
 class ExerciseCatalogItem(Base):
@@ -572,34 +513,30 @@ class ExerciseCatalogItem(Base):
         Index("ix_exercise_catalog_user_name", "user_id", "name"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str | None] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
-    )
-    external_id: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[str | None] = cascading_key("users.id", index=True)
+    external_id: Mapped[str | None] = mapped_column(String(180))
     source: Mapped[str] = mapped_column(String(40), default="custom")
-    source_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_version: Mapped[str | None] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(180))
-    aliases: Mapped[list[str]] = mapped_column(JSON, default=list)
-    instructions: Mapped[list[str]] = mapped_column(JSON, default=list)
-    media: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
-    force: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    level: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    mechanic: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    equipment: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    category: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    movement_pattern: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    primary_muscles: Mapped[list[str]] = mapped_column(JSON, default=list)
-    secondary_muscles: Mapped[list[str]] = mapped_column(JSON, default=list)
+    aliases: Mapped[list[str]] = mapped_column(default=list)
+    instructions: Mapped[list[str]] = mapped_column(default=list)
+    media: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
+    force: Mapped[str | None] = mapped_column(String(32))
+    level: Mapped[str | None] = mapped_column(String(32))
+    mechanic: Mapped[str | None] = mapped_column(String(32))
+    equipment: Mapped[str | None] = mapped_column(String(80))
+    category: Mapped[str | None] = mapped_column(String(80))
+    movement_pattern: Mapped[str | None] = mapped_column(String(80))
+    primary_muscles: Mapped[list[str]] = mapped_column(default=list)
+    secondary_muscles: Mapped[list[str]] = mapped_column(default=list)
     measurement_schema: Mapped[str] = mapped_column(String(40), default="reps_load")
-    is_unilateral: Mapped[bool] = mapped_column(Boolean, default=False)
-    default_rest_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    is_curated: Mapped[bool] = mapped_column(Boolean, default=False)
-    is_archived: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    is_unilateral: Mapped[bool] = mapped_column(default=False)
+    default_rest_seconds: Mapped[int | None]
+    is_curated: Mapped[bool] = mapped_column(default=False)
+    is_archived: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 
 class ExerciseFavorite(Base):
@@ -608,12 +545,10 @@ class ExerciseFavorite(Base):
         UniqueConstraint("user_id", "exercise_id", name="uq_exercise_favorite_user_exercise"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    exercise_id: Mapped[str] = mapped_column(
-        ForeignKey("exercise_catalog.id", ondelete="CASCADE"), index=True
-    )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    exercise_id: Mapped[str] = cascading_key("exercise_catalog.id", index=True)
+    created_at: Mapped[CreatedAt]
 
 
 class WorkoutSource(Base):
@@ -625,25 +560,19 @@ class WorkoutSource(Base):
         ),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    workout_id: Mapped[str] = mapped_column(
-        ForeignKey("workouts.id", ondelete="CASCADE"), index=True
-    )
-    raw_record_id: Mapped[str | None] = mapped_column(
-        ForeignKey("raw_health_records.id", ondelete="SET NULL"), nullable=True
-    )
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    workout_id: Mapped[str] = cascading_key("workouts.id", index=True)
+    raw_record_id: Mapped[RawRecordId | None]
     provider: Mapped[str] = mapped_column(String(40))
     source_record_id: Mapped[str] = mapped_column(Text)
-    source_platform: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    source_device: Mapped[str | None] = mapped_column(String(160), nullable=True)
-    start_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    end_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    source_platform: Mapped[str | None] = mapped_column(String(80))
+    source_device: Mapped[str | None] = mapped_column(String(160))
+    start_time: Mapped[datetime | None]
+    end_time: Mapped[datetime | None]
+    payload: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 
 class WorkoutExercise(Base):
@@ -653,25 +582,19 @@ class WorkoutExercise(Base):
         Index("ix_workout_exercises_workout_order", "workout_id", "order_index"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    workout_id: Mapped[str] = mapped_column(
-        ForeignKey("workouts.id", ondelete="CASCADE"), index=True
-    )
-    exercise_id: Mapped[str | None] = mapped_column(
-        ForeignKey("exercise_catalog.id", ondelete="SET NULL"), nullable=True, index=True
-    )
-    order_index: Mapped[int] = mapped_column(Integer)
-    group_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    id: Mapped[Identifier]
+    workout_id: Mapped[str] = cascading_key("workouts.id", index=True)
+    exercise_id: Mapped[CatalogItemId | None]
+    order_index: Mapped[int]
+    group_id: Mapped[str | None] = mapped_column(String(36))
     name_snapshot: Mapped[str] = mapped_column(String(180))
     measurement_schema: Mapped[str] = mapped_column(String(40))
-    primary_muscles: Mapped[list[str]] = mapped_column(JSON, default=list)
-    secondary_muscles: Mapped[list[str]] = mapped_column(JSON, default=list)
-    rest_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    primary_muscles: Mapped[list[str]] = mapped_column(default=list)
+    secondary_muscles: Mapped[list[str]] = mapped_column(default=list)
+    rest_seconds: Mapped[int | None]
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 
 class WorkoutSet(Base):
@@ -680,51 +603,43 @@ class WorkoutSet(Base):
         UniqueConstraint("workout_exercise_id", "order_index", name="uq_workout_set_order"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    workout_exercise_id: Mapped[str] = mapped_column(
-        ForeignKey("workout_exercises.id", ondelete="CASCADE"), index=True
-    )
-    order_index: Mapped[int] = mapped_column(Integer)
+    id: Mapped[Identifier]
+    workout_exercise_id: Mapped[str] = cascading_key("workout_exercises.id", index=True)
+    order_index: Mapped[int]
     set_type: Mapped[str] = mapped_column(String(24), default="working")
     status: Mapped[str] = mapped_column(String(24), default="planned")
-    drop_group_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    reps: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    load_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    load_unit: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    load_per_implement: Mapped[float | None] = mapped_column(Float, nullable=True)
-    implement_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    side_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    distance_meters: Mapped[float | None] = mapped_column(Float, nullable=True)
-    assistance_kg: Mapped[float | None] = mapped_column(Float, nullable=True)
-    added_load_kg: Mapped[float | None] = mapped_column(Float, nullable=True)
-    rir: Mapped[float | None] = mapped_column(Float, nullable=True)
-    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    drop_group_id: Mapped[str | None] = mapped_column(String(36))
+    reps: Mapped[int | None]
+    load_value: Mapped[float | None]
+    load_unit: Mapped[str | None] = mapped_column(String(16))
+    load_per_implement: Mapped[float | None]
+    implement_count: Mapped[int | None]
+    side_count: Mapped[int | None]
+    duration_seconds: Mapped[int | None]
+    distance_meters: Mapped[float | None]
+    assistance_kg: Mapped[float | None]
+    added_load_kg: Mapped[float | None]
+    rir: Mapped[float | None]
+    notes: Mapped[str | None] = mapped_column(Text)
+    completed_at: Mapped[datetime | None]
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 
 class WorkoutRoutine(Base):
     __tablename__ = "workout_routines"
     __table_args__ = (Index("ix_workout_routines_user_archived", "user_id", "is_archived"),)
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
     name: Mapped[str] = mapped_column(String(160))
-    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
-    scheduled_weekdays: Mapped[list[int]] = mapped_column(JSON, default=list)
-    is_favorite: Mapped[bool] = mapped_column(Boolean, default=False)
-    is_archived: Mapped[bool] = mapped_column(Boolean, default=False)
-    last_performed_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    notes: Mapped[str | None] = mapped_column(Text)
+    scheduled_weekdays: Mapped[list[int]] = mapped_column(default=list)
+    is_favorite: Mapped[bool] = mapped_column(default=False)
+    is_archived: Mapped[bool] = mapped_column(default=False)
+    last_performed_at: Mapped[datetime | None]
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 
 class RoutineExercise(Base):
@@ -733,31 +648,25 @@ class RoutineExercise(Base):
         UniqueConstraint("routine_id", "order_index", name="uq_routine_exercise_order"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    routine_id: Mapped[str] = mapped_column(
-        ForeignKey("workout_routines.id", ondelete="CASCADE"), index=True
-    )
-    exercise_id: Mapped[str | None] = mapped_column(
-        ForeignKey("exercise_catalog.id", ondelete="SET NULL"), nullable=True, index=True
-    )
-    order_index: Mapped[int] = mapped_column(Integer)
-    group_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    id: Mapped[Identifier]
+    routine_id: Mapped[str] = cascading_key("workout_routines.id", index=True)
+    exercise_id: Mapped[CatalogItemId | None]
+    order_index: Mapped[int]
+    group_id: Mapped[str | None] = mapped_column(String(36))
     name_snapshot: Mapped[str] = mapped_column(String(180))
     measurement_schema: Mapped[str] = mapped_column(String(40))
-    target_sets: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    target_reps_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    target_reps_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    target_load_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    target_load_unit: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    target_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    target_distance_meters: Mapped[float | None] = mapped_column(Float, nullable=True)
-    target_rir: Mapped[float | None] = mapped_column(Float, nullable=True)
-    rest_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    target_sets: Mapped[int | None]
+    target_reps_min: Mapped[int | None]
+    target_reps_max: Mapped[int | None]
+    target_load_value: Mapped[float | None]
+    target_load_unit: Mapped[str | None] = mapped_column(String(16))
+    target_duration_seconds: Mapped[int | None]
+    target_distance_meters: Mapped[float | None]
+    target_rir: Mapped[float | None]
+    rest_seconds: Mapped[int | None]
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 
 class WorkoutMatchRejection(Base):
@@ -768,43 +677,37 @@ class WorkoutMatchRejection(Base):
         ),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    left_workout_id: Mapped[str] = mapped_column(
-        ForeignKey("workouts.id", ondelete="CASCADE")
-    )
-    right_workout_id: Mapped[str] = mapped_column(
-        ForeignKey("workouts.id", ondelete="CASCADE")
-    )
-    reason: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    left_workout_id: Mapped[str] = cascading_key("workouts.id")
+    right_workout_id: Mapped[str] = cascading_key("workouts.id")
+    reason: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[CreatedAt]
 
 
 class DailySummary(Base):
     __tablename__ = "daily_summaries"
     __table_args__ = (UniqueConstraint("user_id", "summary_date", name="uq_daily_summary_user_date"),)
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    summary_date: Mapped[date] = mapped_column(Date, index=True)
-    steps: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    active_calories: Mapped[float | None] = mapped_column(Float, nullable=True)
-    total_calories: Mapped[float | None] = mapped_column(Float, nullable=True)
-    distance_meters: Mapped[float | None] = mapped_column(Float, nullable=True)
-    resting_heart_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
-    heart_rate_variability: Mapped[float | None] = mapped_column(Float, nullable=True)
-    heart_rate_variability_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    hrv_rmssd: Mapped[float | None] = mapped_column(Float, nullable=True)
-    hrv_sdnn: Mapped[float | None] = mapped_column(Float, nullable=True)
-    oxygen_saturation: Mapped[float | None] = mapped_column(Float, nullable=True)
-    respiratory_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
-    sleep_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    workout_count: Mapped[int] = mapped_column(Integer, default=0)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    summary_date: Mapped[date] = mapped_column(index=True)
+    steps: Mapped[int | None]
+    active_calories: Mapped[float | None]
+    total_calories: Mapped[float | None]
+    distance_meters: Mapped[float | None]
+    resting_heart_rate: Mapped[float | None]
+    heart_rate_variability: Mapped[float | None]
+    heart_rate_variability_type: Mapped[str | None] = mapped_column(String(16))
+    hrv_rmssd: Mapped[float | None]
+    hrv_sdnn: Mapped[float | None]
+    oxygen_saturation: Mapped[float | None]
+    respiratory_rate: Mapped[float | None]
+    sleep_minutes: Mapped[int | None]
+    workout_count: Mapped[int] = mapped_column(default=0)
     data_quality: Mapped[str] = mapped_column(String(32), default="weak")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 
 class DailyBaseline(Base):
@@ -820,26 +723,24 @@ class DailyBaseline(Base):
         Index("ix_daily_baselines_user_metric_date", "user_id", "metric", "baseline_date"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    baseline_date: Mapped[date] = mapped_column(Date, index=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    baseline_date: Mapped[date] = mapped_column(index=True)
     metric: Mapped[str] = mapped_column(String(80))
     algorithm_version: Mapped[str] = mapped_column(String(40))
-    window_days: Mapped[int] = mapped_column(Integer)
-    valid_day_count: Mapped[int] = mapped_column(Integer, default=0)
-    mean_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    median_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    spread_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    lower_bound: Mapped[float | None] = mapped_column(Float, nullable=True)
-    upper_bound: Mapped[float | None] = mapped_column(Float, nullable=True)
+    window_days: Mapped[int]
+    valid_day_count: Mapped[int] = mapped_column(default=0)
+    mean_value: Mapped[float | None]
+    median_value: Mapped[float | None]
+    spread_value: Mapped[float | None]
+    lower_bound: Mapped[float | None]
+    upper_bound: Mapped[float | None]
     confidence_phase: Mapped[str] = mapped_column(String(32), default="missing")
-    included_dates: Mapped[list[str]] = mapped_column(JSON, default=list)
-    exclusions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
-    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    included_dates: Mapped[list[str]] = mapped_column(default=list)
+    exclusions: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 
 class DailyScore(Base):
@@ -855,26 +756,22 @@ class DailyScore(Base):
         Index("ix_daily_scores_user_type_date", "user_id", "score_type", "score_date"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    score_date: Mapped[date] = mapped_column(Date, index=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    score_date: Mapped[date] = mapped_column(index=True)
     score_type: Mapped[str] = mapped_column(String(40))
     algorithm_version: Mapped[str] = mapped_column(String(40))
-    value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    value: Mapped[float | None]
     value_unit: Mapped[str] = mapped_column(String(32))
-    status: Mapped[ScoreStatus] = mapped_column(
-        Enum(ScoreStatus), default=ScoreStatus.missing_data
-    )
+    status: Mapped[ScoreStatus] = mapped_column(default=ScoreStatus.missing_data)
     confidence_phase: Mapped[str] = mapped_column(String(32), default="missing")
     data_quality: Mapped[str] = mapped_column(String(32), default="missing")
-    components: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    inputs: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    reasons: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
-    computed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    components: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    inputs: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    reasons: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
+    computed_at: Mapped[datetime | None]
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 
 class StrainTarget(Base):
@@ -889,24 +786,22 @@ class StrainTarget(Base):
         Index("ix_strain_targets_user_week", "user_id", "week_start_date"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    week_start_date: Mapped[date] = mapped_column(Date, index=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    week_start_date: Mapped[date] = mapped_column(index=True)
     algorithm_version: Mapped[str] = mapped_column(String(40))
-    target_load_points: Mapped[float | None] = mapped_column(Float, nullable=True)
-    chronic_load_points: Mapped[float | None] = mapped_column(Float, nullable=True)
-    acute_load_points: Mapped[float | None] = mapped_column(Float, nullable=True)
-    progress_load_points: Mapped[float] = mapped_column(Float, default=0.0)
-    progress_ratio: Mapped[float | None] = mapped_column(Float, nullable=True)
+    target_load_points: Mapped[float | None]
+    chronic_load_points: Mapped[float | None]
+    acute_load_points: Mapped[float | None]
+    progress_load_points: Mapped[float] = mapped_column(default=0.0)
+    progress_ratio: Mapped[float | None]
     load_band: Mapped[str] = mapped_column(String(32), default="unknown")
     confidence_phase: Mapped[str] = mapped_column(String(32), default="missing")
-    components: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    inputs: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    computed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    components: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    inputs: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    computed_at: Mapped[datetime | None]
+    created_at: Mapped[CreatedAt]
+    updated_at: Mapped[UpdatedAt]
 
 
 class BehaviourAnalysisRun(Base):
@@ -915,22 +810,22 @@ class BehaviourAnalysisRun(Base):
         Index("ix_behaviour_analysis_runs_user_started", "user_id", "started_at"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    id: Mapped[Identifier]
+    user_id: Mapped[str] = cascading_key("users.id")
     algorithm_version: Mapped[str] = mapped_column(String(40))
     map_version: Mapped[str] = mapped_column(String(40))
-    catalogue_version: Mapped[int] = mapped_column(Integer)
+    catalogue_version: Mapped[int]
     trigger: Mapped[str] = mapped_column(String(24))
     status: Mapped[str] = mapped_column(String(24), default="running")
-    error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    window_start: Mapped[date] = mapped_column(Date)
-    window_end: Mapped[date] = mapped_column(Date)
-    tracking_day: Mapped[int] = mapped_column(Integer, default=0)
-    checkpoint_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    analysis_revision: Mapped[int] = mapped_column(Integer, default=0)
-    settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(80))
+    window_start: Mapped[date]
+    window_end: Mapped[date]
+    tracking_day: Mapped[int] = mapped_column(default=0)
+    checkpoint_day: Mapped[int | None]
+    analysis_revision: Mapped[int] = mapped_column(default=0)
+    settings: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    started_at: Mapped[datetime] = mapped_column(default=utcnow)
+    completed_at: Mapped[datetime | None]
 
 
 class BehaviourAnalysisResult(Base):
@@ -940,29 +835,29 @@ class BehaviourAnalysisResult(Base):
         Index("ix_behaviour_analysis_results_user_pair", "user_id", "pair_id"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    run_id: Mapped[str] = mapped_column(ForeignKey("behaviour_analysis_runs.id", ondelete="CASCADE"))
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    id: Mapped[Identifier]
+    run_id: Mapped[str] = cascading_key("behaviour_analysis_runs.id")
+    user_id: Mapped[str] = cascading_key("users.id")
     pair_id: Mapped[str] = mapped_column(String(120))
     input_id: Mapped[str] = mapped_column(String(80))
     outcome_id: Mapped[str] = mapped_column(String(80))
-    lag_days: Mapped[int] = mapped_column(Integer)
+    lag_days: Mapped[int]
     tier: Mapped[str] = mapped_column(String(24))
     stratum: Mapped[str] = mapped_column(String(24), default="all")
     stage: Mapped[str] = mapped_column(String(32))
-    suppression_reason: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    held_reason: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    suppression_reason: Mapped[str | None] = mapped_column(String(80))
+    held_reason: Mapped[str | None] = mapped_column(String(80))
     coding: Mapped[str] = mapped_column(String(24))
-    exposed_days: Mapped[int] = mapped_column(Integer, default=0)
-    comparison_days: Mapped[int] = mapped_column(Integer, default=0)
-    estimates: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
-    p_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    q_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    checks: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    labels: Mapped[list[str]] = mapped_column(JSON, default=list)
-    included_dates: Mapped[list[str]] = mapped_column(JSON, default=list)
-    excluded_days: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    exposed_days: Mapped[int] = mapped_column(default=0)
+    comparison_days: Mapped[int] = mapped_column(default=0)
+    estimates: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
+    p_value: Mapped[float | None]
+    q_value: Mapped[float | None]
+    checks: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    labels: Mapped[list[str]] = mapped_column(default=list)
+    included_dates: Mapped[list[str]] = mapped_column(default=list)
+    excluded_days: Mapped[list[dict[str, Any]]] = mapped_column(default=list)
+    created_at: Mapped[CreatedAt]
 
 
 class BehaviourPatternView(Base):
@@ -971,13 +866,13 @@ class BehaviourPatternView(Base):
         UniqueConstraint("user_id", "pair_id", "stratum", name="uq_behaviour_pattern_views_pair"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    id: Mapped[Identifier]
+    user_id: Mapped[str] = cascading_key("users.id")
     pair_id: Mapped[str] = mapped_column(String(120))
     stratum: Mapped[str] = mapped_column(String(24), default="all")
     stage_when_seen: Mapped[str] = mapped_column(String(32))
-    checkpoint_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    checkpoint_day: Mapped[int | None]
+    first_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class BehaviourExperiment(Base):
@@ -986,19 +881,19 @@ class BehaviourExperiment(Base):
         Index("ix_behaviour_experiments_user_started", "user_id", "started_at"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    id: Mapped[Identifier]
+    user_id: Mapped[str] = cascading_key("users.id")
     behaviour_id: Mapped[str] = mapped_column(String(40))
     input_id: Mapped[str] = mapped_column(String(80))
     pair_id: Mapped[str] = mapped_column(String(120))
     outcome_id: Mapped[str] = mapped_column(String(80))
     stratum: Mapped[str] = mapped_column(String(24), default="all")
     status: Mapped[str] = mapped_column(String(24), default="active")
-    start_date: Mapped[date] = mapped_column(Date)
-    end_date: Mapped[date] = mapped_column(Date)
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    start_date: Mapped[date]
+    end_date: Mapped[date]
+    started_at: Mapped[datetime] = mapped_column(default=utcnow)
+    stopped_at: Mapped[datetime | None]
+    completed_at: Mapped[datetime | None]
 
 
 class DailyContext(Base):
@@ -1007,38 +902,30 @@ class DailyContext(Base):
         Index("ix_daily_contexts_user_date_type", "user_id", "context_date", "context_type"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    context_date: Mapped[date] = mapped_column(Date, index=True)
+    id: Mapped[Identifier]
+    user_id: Mapped[OwnerId]
+    context_date: Mapped[date] = mapped_column(index=True)
     context_type: Mapped[str] = mapped_column(String(80))
     source: Mapped[str] = mapped_column(String(32), default="manual")
-    severity: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    value: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    severity: Mapped[str | None] = mapped_column(String(32))
+    value: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    created_at: Mapped[CreatedAt]
 
 class SyncCursor(Base):
     __tablename__ = "sync_cursors"
     __table_args__ = (UniqueConstraint("connection_id", "data_type", name="uq_sync_cursor"),)
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    connection_id: Mapped[str] = mapped_column(
-        ForeignKey("health_connections.id", ondelete="CASCADE"), index=True
-    )
+    id: Mapped[Identifier]
+    connection_id: Mapped[ConnectionId]
     data_type: Mapped[str] = mapped_column(String(80))
-    last_successful_start: Mapped[date | None] = mapped_column(Date, nullable=True)
-    last_successful_end: Mapped[date | None] = mapped_column(Date, nullable=True)
-    last_successful_start_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    last_successful_end_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    status: Mapped[SyncStatus] = mapped_column(Enum(SyncStatus), default=SyncStatus.pending)
-    last_page_token: Mapped[str | None] = mapped_column(Text, nullable=True)
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    last_successful_start: Mapped[date | None]
+    last_successful_end: Mapped[date | None]
+    last_successful_start_at: Mapped[datetime | None]
+    last_successful_end_at: Mapped[datetime | None]
+    status: Mapped[SyncStatus] = mapped_column(default=SyncStatus.pending)
+    last_page_token: Mapped[str | None] = mapped_column(Text)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[UpdatedAt]
 
 
 class DeviceSyncProgress(Base):
@@ -1047,24 +934,20 @@ class DeviceSyncProgress(Base):
         UniqueConstraint("connection_id", "data_type", "phase", name="uq_device_sync_progress"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    connection_id: Mapped[str] = mapped_column(
-        ForeignKey("health_connections.id", ondelete="CASCADE"), index=True
-    )
+    id: Mapped[Identifier]
+    connection_id: Mapped[ConnectionId]
     data_type: Mapped[str] = mapped_column(String(80))
     phase: Mapped[str] = mapped_column(String(16))
-    range_start: Mapped[date | None] = mapped_column(Date, nullable=True)
-    range_end: Mapped[date | None] = mapped_column(Date, nullable=True)
-    anchor: Mapped[str | None] = mapped_column(Text, nullable=True)
-    status: Mapped[SyncStatus] = mapped_column(Enum(SyncStatus), default=SyncStatus.running)
-    samples_received: Mapped[int] = mapped_column(Integer, default=0)
-    deletions_received: Mapped[int] = mapped_column(Integer, default=0)
-    pending_rebuild_start: Mapped[date | None] = mapped_column(Date, nullable=True)
-    pending_rebuild_end: Mapped[date | None] = mapped_column(Date, nullable=True)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    range_start: Mapped[date | None]
+    range_end: Mapped[date | None]
+    anchor: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[SyncStatus] = mapped_column(default=SyncStatus.running)
+    samples_received: Mapped[int] = mapped_column(default=0)
+    deletions_received: Mapped[int] = mapped_column(default=0)
+    pending_rebuild_start: Mapped[date | None]
+    pending_rebuild_end: Mapped[date | None]
+    completed_at: Mapped[datetime | None]
+    updated_at: Mapped[UpdatedAt]
 
 
 class DeletedDeviceRecord(Base):
@@ -1073,12 +956,10 @@ class DeletedDeviceRecord(Base):
         UniqueConstraint("connection_id", "source_record_id", name="uq_deleted_device_record"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    connection_id: Mapped[str] = mapped_column(
-        ForeignKey("health_connections.id", ondelete="CASCADE"), index=True
-    )
+    id: Mapped[Identifier]
+    connection_id: Mapped[ConnectionId]
     source_record_id: Mapped[str] = mapped_column(String(64))
-    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    deleted_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class HistoricalBackfill(Base):
@@ -1093,21 +974,17 @@ class HistoricalBackfill(Base):
         ),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    connection_id: Mapped[str] = mapped_column(
-        ForeignKey("health_connections.id", ondelete="CASCADE"), index=True
-    )
+    id: Mapped[Identifier]
+    connection_id: Mapped[ConnectionId]
     data_type: Mapped[str] = mapped_column(String(80))
-    range_start: Mapped[date] = mapped_column(Date)
-    range_end: Mapped[date] = mapped_column(Date)
-    last_successful_start: Mapped[date | None] = mapped_column(Date, nullable=True)
-    last_successful_end: Mapped[date | None] = mapped_column(Date, nullable=True)
-    last_successful_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_successful_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_page_token: Mapped[str | None] = mapped_column(Text, nullable=True)
-    status: Mapped[SyncStatus] = mapped_column(Enum(SyncStatus), default=SyncStatus.pending)
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
+    range_start: Mapped[date]
+    range_end: Mapped[date]
+    last_successful_start: Mapped[date | None]
+    last_successful_end: Mapped[date | None]
+    last_successful_start_at: Mapped[datetime | None]
+    last_successful_end_at: Mapped[datetime | None]
+    last_page_token: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[SyncStatus] = mapped_column(default=SyncStatus.pending)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    completed_at: Mapped[datetime | None]
+    updated_at: Mapped[UpdatedAt]

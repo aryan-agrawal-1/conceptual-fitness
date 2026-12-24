@@ -28,10 +28,7 @@ struct ExercisePickerView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if isLoading && results.isEmpty {
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .fill(HealthTheme.track)
-                                .frame(height: 290)
-                                .accessibilityHidden(true)
+                            FitnessPlaceholder(height: 290)
                         } else if results.isEmpty {
                             ContentUnavailableView(
                                 query.isEmpty ? "No exercises available" : "No exercises found",
@@ -98,20 +95,12 @@ struct ExercisePickerView: View {
     @ViewBuilder
     private func section(_ title: String, exercises: [FitnessExercise], isFirst: Bool) -> some View {
         if !exercises.isEmpty {
-            Text(title)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(HealthTheme.secondaryInk)
-                .padding(.horizontal, 4)
-                .padding(.top, isFirst ? 8 : 16)
+            FitnessSectionTitle(title: title, top: isFirst ? 8 : 16)
                 .padding(.bottom, 8)
-                .accessibilityAddTraits(.isHeader)
             ForEach(Array(exercises.enumerated()), id: \.element.id) { index, exercise in
                 VStack(spacing: 0) {
                     if index > 0 {
-                        Rectangle()
-                            .fill(HealthTheme.hairline)
-                            .frame(height: 1)
-                            .padding(.leading, 86)
+                        FitnessDivider(leading: 86)
                     }
                     exerciseRow(exercise)
                 }
@@ -149,11 +138,7 @@ struct ExercisePickerView: View {
                         Label("Edit exercise", systemImage: "pencil")
                     }
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(HealthTheme.secondaryInk)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
+                    FitnessMenuIcon(width: 40)
                 }
                 .accessibilityLabel("Custom exercise actions")
             }
@@ -166,8 +151,7 @@ struct ExercisePickerView: View {
         return ZStack {
             shape.fill(HealthTheme.track)
             Image(systemName: "dumbbell.fill")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(HealthTheme.secondaryInk)
+                .secondaryInk(.footnote.weight(.semibold))
             if let media = exercise.media.first, let url = URL(string: media.url) {
                 ExerciseThumbnail(url: url).id(url)
             }
@@ -191,8 +175,7 @@ struct ExercisePickerView: View {
                 }
             }
             Text(exerciseSummary(exercise))
-                .font(.subheadline)
-                .foregroundStyle(HealthTheme.secondaryInk)
+                .secondaryInk(.subheadline)
                 .lineLimit(1)
         }
     }
@@ -200,7 +183,7 @@ struct ExercisePickerView: View {
     private func exerciseSummary(_ exercise: FitnessExercise) -> String {
         let base = exerciseSubtitle(exercise)
         guard exercise.useCount > 0 else { return base }
-        return "\(base) · \(exercise.useCount) session\(exercise.useCount == 1 ? "" : "s")"
+        return "\(base) · \(FitnessNumber.counted(exercise.useCount, "session"))"
     }
 
     private func search() async {
@@ -473,25 +456,14 @@ private struct CustomExerciseSheet: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            let saved: FitnessExercise
-            if let exercise {
-                saved = try await client.updateCustomExercise(
-                    exercise: exercise,
-                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                    schema: schema,
-                    equipment: equipment.trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank,
-                    primaryMuscles: selectedMuscles.sorted(),
-                    isUnilateral: recordsReps && isUnilateral
-                )
-            } else {
-                saved = try await client.createCustomExercise(
-                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                    schema: schema,
-                    equipment: equipment.trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank,
-                    primaryMuscles: selectedMuscles.sorted(),
-                    isUnilateral: recordsReps && isUnilateral
-                )
-            }
+            let saved = try await client.saveCustomExercise(
+                replacing: exercise,
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                schema: schema,
+                equipment: equipment.nilIfBlank,
+                primaryMuscles: selectedMuscles.sorted(),
+                isUnilateral: recordsReps && isUnilateral
+            )
             onSave(saved)
             dismiss()
         } catch {
@@ -542,11 +514,5 @@ private struct MuscleSelectionView: View {
         }
         .navigationTitle("Muscles")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private extension String {
-    var nilIfBlank: String? {
-        isEmpty ? nil : self
     }
 }

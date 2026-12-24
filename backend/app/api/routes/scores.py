@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import date, timedelta
-from statistics import mean
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -10,11 +9,38 @@ from sqlalchemy import select
 from sqlalchemy.orm import defer
 
 from app.api.deps import CurrentUser, DbSession
-from app.api.routes.metrics import _workout_summary_payloads
-from app.models import DailyScore, StrainTarget, Workout
+from app.api.routes.workouts import workout_summary_payloads
+from app.models import DailyScore, StrainTarget, UserProfile, Workout
+from app.services.detail_payloads import (
+    PERIOD_ADJECTIVES,
+    TARGET_FIELDS,
+    Period,
+    attributes,
+    average,
+    band,
+    baseline_relation,
+    component_averages,
+    component_items,
+    latest_score,
+    nested,
+    number,
+    rounded,
+    score_coverage,
+    score_payload,
+    score_quality,
+    score_status,
+    score_value,
+    scored,
+    scores_by_month,
+    status_counts,
+)
 from app.services.detail_scores import daily_scores as daily_score_rows
 from app.services.detail_workouts import completed_workouts
-from app.services.health_dates import get_or_create_profile, local_date_for_profile, local_week_start
+from app.services.health_dates import (
+    get_or_create_profile,
+    local_date_for_profile,
+    local_week_start,
+)
 from app.services.scores import (
     READINESS_SCORE_VERSION,
     SCORE_VERSIONS,
@@ -25,6 +51,63 @@ from app.services.scores import (
 
 router = APIRouter(tags=["scores"])
 STRAIN_SCORE_FIELDS = ("value", "status", "confidence_phase", "data_quality", "components")
+READINESS_COMPONENTS = {
+    "sleep_adequacy_debt": ("Sleep recovery", 0.55),
+    "autonomic_recovery": ("Autonomic recovery", 0.45),
+    "recent_load_fit": ("Recent load recovery", 0.0),
+}
+DAY_STRAIN_GUIDANCE = (
+    "Use today's load alongside your weekly target and readiness "
+    "before deciding whether to add more strain."
+)
+WEEK_STRAIN_GUIDANCE = {
+    "below": (
+        "You are below your usual weekly load. "
+        "Build gradually if recovery and schedule support it."
+    ),
+    "steady": (
+        "You are tracking inside your usual weekly range. "
+        "Maintain the plan unless readiness suggests backing off."
+    ),
+    "above": (
+        "This load is above your recent normal. "
+        "Add more only if this is an intentional push week."
+    ),
+    "well_above": (
+        "You are well above your usual load. "
+        "Prioritize recovery or easy movement unless this spike is planned."
+    ),
+}
+DEFAULT_STRAIN_GUIDANCE = (
+    "Keep building enough load for progress without turning every day into a hard day."
+)
+NO_READINESS_GUIDANCE = (
+    "Readiness will appear after sleep and recovery data are available for this period."
+)
+DAY_READINESS_GUIDANCE = {
+    "high": "Recovery signals support a purposeful training day if your plan calls for it.",
+    "medium": "Keep the day flexible. You can train, but watch how warm-up effort feels.",
+    "low": (
+        "Recovery is limited today. "
+        "Bias toward easy movement, rest, or reducing planned intensity."
+    ),
+    None: "Use readiness with recent strain and how you feel before choosing the day.",
+}
+TREND_READINESS_GUIDANCE = {
+    "declining": (
+        "Readiness is trending down across this period. "
+        "Look for sleep debt, elevated load, or autonomic strain before adding intensity."
+    ),
+    "improving": (
+        "Readiness is improving across this period. "
+        "Rebuild load gradually instead of treating one good day as full clearance."
+    ),
+}
+DEFAULT_READINESS_GUIDANCE = (
+    "Use the pattern of high and low readiness days "
+    "to plan harder sessions around stronger recovery windows."
+)
+
 
 @router.get("/scores/daily")
 def daily_scores(
@@ -33,16 +116,8 @@ def daily_scores(
     start: date = Query(...),
     end: date = Query(...),
 ) -> list[dict[str, object]]:
-    scores = session.scalars(
-        select(DailyScore)
-        .where(
-            DailyScore.user_id == user.id,
-            DailyScore.score_date >= start,
-            DailyScore.score_date <= end,
-        )
-        .order_by(DailyScore.score_date, DailyScore.score_type)
-    ).all()
-    return [_score_payload(score) for score in scores]
+    return _score_payloads(session, user.id, start, end)
+
 
 @router.post("/scores/rebuild")
 def rebuild_scores(
@@ -51,16 +126,20 @@ def rebuild_scores(
     start: date = Query(...),
     end: date = Query(...),
 ) -> dict[str, object]:
-    result = rebuild_derived_scores(session, user_id=user.id, start=start, end=end, include_dependents=True)
+    result = rebuild_derived_scores(
+        session, user_id=user.id, start=start, end=end, include_dependents=True
+    )
     session.commit()
-    return {
-        "user_id": result.user_id,
-        "start": result.start,
-        "end": result.end,
-        "scores_rebuilt": result.scores_rebuilt,
-        "baselines_rebuilt": result.baselines_rebuilt,
-        "targets_rebuilt": result.targets_rebuilt,
-    }
+    return attributes(
+        result,
+        "user_id",
+        "start",
+        "end",
+        "scores_rebuilt",
+        "baselines_rebuilt",
+        "targets_rebuilt",
+    )
+
 
 @router.get("/scores/{score_type}")
 def score_history(
@@ -72,18 +151,15 @@ def score_history(
 ) -> list[dict[str, object]]:
     if score_type not in SCORE_VERSIONS:
         raise HTTPException(status_code=404, detail="Unknown score type")
-    scores = session.scalars(
-        select(DailyScore)
-        .where(
-            DailyScore.user_id == user.id,
-            DailyScore.score_type == score_type,
-            DailyScore.algorithm_version == SCORE_VERSIONS[score_type],
-            DailyScore.score_date >= start,
-            DailyScore.score_date <= end,
-        )
-        .order_by(DailyScore.score_date)
-    ).all()
-    return [_score_payload(score) for score in scores]
+    return _score_payloads(
+        session,
+        user.id,
+        start,
+        end,
+        DailyScore.score_type == score_type,
+        DailyScore.algorithm_version == SCORE_VERSIONS[score_type],
+    )
+
 
 @router.get("/strain/targets")
 def strain_targets(
@@ -92,19 +168,10 @@ def strain_targets(
     start: date = Query(...),
     end: date = Query(...),
 ) -> list[dict[str, object]]:
-    start_week = local_week_start(start)
-    end_week = local_week_start(end)
-    targets = session.scalars(
-        select(StrainTarget)
-        .where(
-            StrainTarget.user_id == user.id,
-            StrainTarget.algorithm_version == STRAIN_LOAD_VERSION,
-            StrainTarget.week_start_date >= start_week,
-            StrainTarget.week_start_date <= end_week,
-        )
-        .order_by(StrainTarget.week_start_date)
-    ).all()
-    return [_target_payload(target) for target in targets]
+    return [
+        attributes(target, "week_start_date", "algorithm_version", *TARGET_FIELDS)
+        for target in _weekly_targets(session, user.id, start, end)
+    ]
 
 
 @router.get("/strain/detail")
@@ -115,40 +182,34 @@ def strain_detail(
     timeframe: str = Query(default="week", pattern="^(day|week|month|year)$"),
 ) -> dict[str, object]:
     profile = get_or_create_profile(session, user.id)
-    anchor = selected_date or local_date_for_profile(profile)
-    start, end = _strain_window(anchor, timeframe)
+    period = Period.containing(selected_date or local_date_for_profile(profile), timeframe)
+    start, end = period.start, period.end
     scores = daily_score_rows(session, user.id, "strain", start, end, fields=STRAIN_SCORE_FIELDS)
-    targets = _strain_targets_for_window(session, user.id, start, end)
+    targets = _weekly_targets(
+        session, user.id, start, end, defer(StrainTarget.components), defer(StrainTarget.inputs)
+    )
     workouts = completed_workouts(session, user.id, start, end)
-    component_items = _strain_component_items(scores)
-    target_band_counts = Counter(target.load_band for target in targets if target.load_band)
-    summary = _strain_detail_summary(timeframe, scores, targets, start, end)
-    if timeframe in {"month", "year"} and target_band_counts:
-        summary["load_band"] = target_band_counts.most_common(1)[0][0]
-    chart = _strain_chart(timeframe, scores, targets, start, end)
-    workout_contributions = _workout_contributions_for_scores(scores)
-    contributor_workouts = workouts if timeframe in {"month", "year"} else workouts[:25]
+    is_long_period = timeframe in {"month", "year"}
+    target_bands = Counter(target.load_band for target in targets if target.load_band)
+    common_band = target_bands.most_common(1)[0][0] if is_long_period and target_bands else None
+    summary = _strain_detail_summary(period, scores, targets)
+    summary["load_band"] = common_band or summary["load_band"]
+    component_loads = _strain_component_items(scores)
 
     return {
-        "timeframe": timeframe,
-        "start": start,
-        "end": end,
+        **period.heading(),
         "summary": summary,
-        "chart": chart,
+        "chart": _strain_chart(period, scores, targets),
         "components": {
-            "items": component_items,
-            "total_load_points": round(sum(item["load_points"] for item in component_items), 2),
+            "items": component_loads,
+            "total_load_points": round(sum(item["load_points"] for item in component_loads), 2),
         },
-        "training_context": _strain_training_context(timeframe, scores, targets, target_band_counts),
-        "guidance": _strain_guidance(timeframe, summary, target_band_counts),
+        "training_context": _strain_training_context(timeframe, scores, targets, target_bands),
+        "guidance": {"message": _strain_guidance(timeframe, summary["load_band"], common_band)},
         "contributors": _strain_contributor_payloads(
-            session,
-            user.id,
-            profile,
-            contributor_workouts,
-            workout_contributions,
+            session, profile, workouts if is_long_period else workouts[:25], scores
         ),
-        "data_quality": _strain_data_quality(scores, start, end),
+        "data_quality": _strain_data_quality(scores, period),
     }
 
 
@@ -160,87 +221,66 @@ def readiness_detail(
     timeframe: str = Query(default="week", pattern="^(day|week|month|year)$"),
 ) -> dict[str, object]:
     profile = get_or_create_profile(session, user.id)
-    anchor = selected_date or local_date_for_profile(profile)
-    start, end = _strain_window(anchor, timeframe)
-    scores = daily_score_rows(session, user.id, "readiness", start, end)
-    summary = _readiness_detail_summary(timeframe, scores, start, end)
+    period = Period.containing(selected_date or local_date_for_profile(profile), timeframe)
+    scores = daily_score_rows(session, user.id, "readiness", period.start, period.end)
+    summary = _readiness_detail_summary(period, scores)
 
     return {
-        "timeframe": timeframe,
-        "start": start,
-        "end": end,
+        **period.heading(),
         "summary": summary,
-        "chart": _readiness_chart(timeframe, scores, start, end),
-        "components": _readiness_components(scores),
-        "context": _readiness_context(session, user.id, profile, timeframe, scores, start, end),
-        "guidance": _readiness_guidance(timeframe, summary, scores),
-        "reasons": _readiness_reasons_payload(scores),
-        "data_quality": _readiness_data_quality(scores, start, end),
+        "chart": _readiness_chart(period, scores),
+        "components": {
+            "items": _readiness_component_items(latest_score(scores)),
+            "average_items": component_averages(scores, READINESS_COMPONENTS),
+        },
+        "context": _readiness_context(session, user.id, period, scores),
+        "guidance": {"message": _readiness_guidance(timeframe, summary, scores)},
+        "reasons": (scores[-1].reasons or []) if scores else [],
+        "data_quality": {
+            **score_coverage(scores, period),
+            "status_counts": status_counts(scores),
+        },
     }
 
 
-def _score_payload(score: DailyScore) -> dict[str, object]:
-    return {
-        "date": score.score_date,
-        "score_type": score.score_type,
-        "algorithm_version": score.algorithm_version,
-        "value": score.value,
-        "unit": score.value_unit,
-        "status": score.status.value,
-        "confidence_phase": score.confidence_phase,
-        "data_quality": score.data_quality,
-        "components": score.components,
-        "inputs": score.inputs,
-        "reasons": score.reasons,
-        "computed_at": score.computed_at,
-    }
-
-
-def _target_payload(target: StrainTarget) -> dict[str, object]:
-    return {
-        "week_start_date": target.week_start_date,
-        "algorithm_version": target.algorithm_version,
-        "target_load_points": target.target_load_points,
-        "chronic_load_points": target.chronic_load_points,
-        "acute_load_points": target.acute_load_points,
-        "progress_load_points": target.progress_load_points,
-        "progress_ratio": target.progress_ratio,
-        "load_band": target.load_band,
-        "confidence_phase": target.confidence_phase,
-        "components": target.components,
-        "inputs": target.inputs,
-        "computed_at": target.computed_at,
-    }
-
-
-def _strain_window(anchor: date, timeframe: str) -> tuple[date, date]:
-    if timeframe == "day":
-        return anchor, anchor
-    if timeframe == "week":
-        start = local_week_start(anchor)
-        return start, start + timedelta(days=6)
-    if timeframe == "month":
-        start = anchor.replace(day=1)
-        next_month = (
-            date(anchor.year + 1, 1, 1)
-            if anchor.month == 12
-            else date(anchor.year, anchor.month + 1, 1)
-        )
-        return start, next_month - timedelta(days=1)
-    start = date(anchor.year, 1, 1)
-    return start, date(anchor.year, 12, 31)
-
-
-def _strain_targets_for_window(
+def _score_payloads(
     session: DbSession,
     user_id: str,
     start: date,
     end: date,
+    *conditions: Any,
+) -> list[dict[str, object]]:
+    scores = session.scalars(
+        select(DailyScore)
+        .where(
+            DailyScore.user_id == user_id,
+            *conditions,
+            DailyScore.score_date >= start,
+            DailyScore.score_date <= end,
+        )
+        .order_by(DailyScore.score_date, DailyScore.score_type)
+    ).all()
+    return [
+        {
+            "date": score.score_date,
+            "score_type": score.score_type,
+            "algorithm_version": score.algorithm_version,
+            **score_payload(score),
+        }
+        for score in scores
+    ]
+
+
+def _weekly_targets(
+    session: DbSession,
+    user_id: str,
+    start: date,
+    end: date,
+    *options: Any,
 ) -> list[StrainTarget]:
     return session.scalars(
-        select(StrainTarget).options(
-            defer(StrainTarget.components), defer(StrainTarget.inputs)
-        )
+        select(StrainTarget)
+        .options(*options)
         .where(
             StrainTarget.user_id == user_id,
             StrainTarget.algorithm_version == STRAIN_LOAD_VERSION,
@@ -252,494 +292,339 @@ def _strain_targets_for_window(
 
 
 def _strain_detail_summary(
-    timeframe: str,
+    period: Period,
     scores: list[DailyScore],
     targets: list[StrainTarget],
-    start: date,
-    end: date,
 ) -> dict[str, object]:
     total = _score_total(scores)
-    valid_scores = [score for score in scores if score.value is not None]
-    current_target = targets[-1] if targets else None
+    target = targets[-1] if targets else None
     summary: dict[str, object] = {
         "load_points": round(total, 2),
-        "target_load_points": current_target.target_load_points if current_target else None,
-        "progress_ratio": current_target.progress_ratio if current_target else None,
-        "load_band": current_target.load_band if current_target else None,
-        "valid_days": len(valid_scores),
+        **_target_values(target, "target_load_points", "progress_ratio", "load_band"),
+        "valid_days": len(scored(scores)),
     }
-    if timeframe == "day":
+    if period.is_day:
         score = scores[0] if scores else None
-        summary.update(
-            {
-                "title": "Daily strain load",
-                "primary_value": score.value if score else None,
-                "status": score.status.value if score else "missing_data",
-                "data_quality": score.data_quality if score else "missing",
-            }
-        )
-        return summary
-    if timeframe == "week":
-        summary.update(
-            {
-                "title": "Weekly load",
-                "primary_value": total,
-                "progress_load_points": current_target.progress_load_points if current_target else total,
-                "chronic_load_points": current_target.chronic_load_points if current_target else None,
-                "acute_load_points": current_target.acute_load_points if current_target else total,
-            }
-        )
-        return summary
-
-    weekly_totals = _weekly_totals(scores)
-    average_weekly_load = mean(weekly_totals.values()) if weekly_totals else None
-    summary.update(
-        {
-            "title": "Average weekly load",
-            "primary_value": round(average_weekly_load, 2) if average_weekly_load is not None else None,
-            "average_weekly_load": round(average_weekly_load, 2) if average_weekly_load is not None else None,
-            "week_count": len(weekly_totals),
-            "period_days": (end - start).days + 1,
+        return {
+            **summary,
+            "title": "Daily strain load",
+            "primary_value": score_value(score),
+            "status": score_status(score),
+            "data_quality": score_quality(score),
         }
-    )
-    return summary
+    if period.timeframe == "week":
+        return {
+            **summary,
+            "title": "Weekly load",
+            "primary_value": total,
+            "progress_load_points": target.progress_load_points if target else total,
+            "chronic_load_points": target.chronic_load_points if target else None,
+            "acute_load_points": target.acute_load_points if target else total,
+        }
+    weekly_totals = _weekly_totals(scores)
+    average_weekly_load = rounded(average(weekly_totals.values()))
+    return {
+        **summary,
+        "title": "Average weekly load",
+        "primary_value": average_weekly_load,
+        "average_weekly_load": average_weekly_load,
+        "week_count": len(weekly_totals),
+        "period_days": period.day_count,
+    }
+
+
+def _target_values(target: StrainTarget | None, *fields: str) -> dict[str, object]:
+    return attributes(target, *fields) if target else dict.fromkeys(fields)
 
 
 def _strain_chart(
-    timeframe: str,
+    period: Period,
     scores: list[DailyScore],
     targets: list[StrainTarget],
-    start: date,
-    end: date,
 ) -> dict[str, object]:
-    if timeframe == "day":
+    if period.is_day:
         return {
             "kind": "component_bar",
             "points": _strain_component_items(scores),
         }
-    if timeframe == "week":
-        by_date = {score.score_date: score for score in scores}
-        target = targets[-1] if targets else None
-        points = []
-        day = start
-        while day <= end:
-            score = by_date.get(day)
-            points.append(
-                {
-                    "date": day,
-                    "load_points": score.value if score else None,
-                    "status": score.status.value if score else "missing_data",
-                    "components": _strain_component_map(score),
-                }
-            )
-            day += timedelta(days=1)
+    if period.timeframe == "week":
+        scores_by_date = {score.score_date: score for score in scores}
         return {
             "kind": "daily_bars",
-            "target_load_points": target.target_load_points if target else None,
-            "progress_ratio": target.progress_ratio if target else None,
-            "points": points,
+            **_target_values(
+                targets[-1] if targets else None, "target_load_points", "progress_ratio"
+            ),
+            "points": [_strain_daily_point(day, scores_by_date.get(day)) for day in period.days],
         }
-    if timeframe == "month":
+    if period.timeframe == "month":
         targets_by_week = {target.week_start_date: target for target in targets}
-        points = []
-        for week_start, load in sorted(_weekly_totals(scores).items()):
-            target = targets_by_week.get(week_start)
-            points.append(
-                {
-                    "week_start_date": week_start,
-                    "load_points": round(load, 2),
-                    "target_load_points": target.target_load_points if target else None,
-                    "progress_ratio": target.progress_ratio if target else None,
-                    "load_band": target.load_band if target else "unknown",
-                }
-            )
-        return {"kind": "weekly_bars", "points": points}
-
-    points = []
-    scores_by_month: dict[date, list[DailyScore]] = defaultdict(list)
-    for score in scores:
-        scores_by_month[date(score.score_date.year, score.score_date.month, 1)].append(score)
-    for month_start, month_scores in sorted(scores_by_month.items()):
-        weekly_totals = _weekly_totals(month_scores)
-        average_weekly_load = mean(weekly_totals.values()) if weekly_totals else None
-        points.append(
+        return {
+            "kind": "weekly_bars",
+            "points": [
+                _strain_weekly_point(week_start, load, targets_by_week.get(week_start))
+                for week_start, load in _weekly_totals(scores).items()
+            ],
+        }
+    return {
+        "kind": "monthly_average_weekly_load",
+        "points": [
             {
                 "month_start_date": month_start,
-                "average_weekly_load": round(average_weekly_load, 2)
-                if average_weekly_load is not None
-                else None,
+                "average_weekly_load": rounded(average(_weekly_totals(month_scores).values())),
                 "total_load_points": round(_score_total(month_scores), 2),
             }
-        )
-    return {"kind": "monthly_average_weekly_load", "points": points}
+            for month_start, month_scores in scores_by_month(scores).items()
+        ],
+    }
+
+
+def _strain_daily_point(day: date, score: DailyScore | None) -> dict[str, object]:
+    return {
+        "date": day,
+        "load_points": score_value(score),
+        "status": score_status(score),
+        "components": {
+            item["key"]: item["load_points"]
+            for item in _strain_component_items([score] if score else [])
+        },
+    }
+
+
+def _strain_weekly_point(
+    week_start: date,
+    load: float,
+    target: StrainTarget | None,
+) -> dict[str, object]:
+    return {
+        "week_start_date": week_start,
+        "load_points": round(load, 2),
+        **_target_values(target, "target_load_points", "progress_ratio"),
+        "load_band": target.load_band if target else "unknown",
+    }
 
 
 def _strain_component_items(scores: list[DailyScore]) -> list[dict[str, object]]:
-    labels = {
-        "workouts": "Workouts",
-        "general_activity": "General activity",
-    }
-    totals = {key: 0.0 for key in labels}
+    workouts = 0.0
+    general_activity = 0.0
     for score in scores:
-        split = _user_facing_load_split(score.components or {})
-        totals["workouts"] += split["workouts"]
-        totals["general_activity"] += split["general_activity"]
-    total = sum(totals.values())
+        workout_load, general_load = _user_facing_load_split(score.components)
+        workouts += workout_load
+        general_activity += general_load
+    total = workouts + general_activity
     return [
         {
             "key": key,
             "label": label,
-            "load_points": round(value, 2),
-            "share": round(value / total, 3) if total else None,
+            "load_points": round(load, 2),
+            "share": round(round(load, 2) / total, 3),
         }
-        for key, label in labels.items()
-        if (value := round(totals[key], 2))
+        for key, label, load in (
+            ("workouts", "Workouts", workouts),
+            ("general_activity", "General activity", general_activity),
+        )
+        if round(load, 2)
     ]
 
 
-def _user_facing_load_split(components: dict[str, Any]) -> dict[str, float]:
-    cardio = components.get("cardio_load")
-    muscular = _component_load(components.get("muscular_load"))
-    workout_load = muscular
-    general_activity_load = 0.0
-
-    if isinstance(cardio, dict):
-        cardio_total = _component_load(cardio)
-        cardio_workout = cardio.get("workout_load_points")
-        cardio_general = cardio.get("general_activity_load_points")
-        if isinstance(cardio_workout, int | float) or isinstance(cardio_general, int | float):
-            workout_load += float(cardio_workout or 0.0)
-            general_activity_load += float(cardio_general or 0.0)
-        else:
-            workout_ratio = cardio.get("workout_coverage_ratio")
-            ratio = float(workout_ratio) if isinstance(workout_ratio, int | float) else 0.0
-            ratio = max(0.0, min(1.0, ratio))
-            workout_load += cardio_total * ratio
-            general_activity_load += cardio_total * (1 - ratio)
-
-    return {
-        "workouts": workout_load,
-        "general_activity": general_activity_load,
-    }
+def _user_facing_load_split(components: dict[str, Any]) -> tuple[float, float]:
+    muscular_load = number(nested(components, "muscular_load"), "load_points") or 0.0
+    cardio = nested(components, "cardio_load")
+    workout_load = number(cardio, "workout_load_points")
+    general_load = number(cardio, "general_activity_load_points")
+    if workout_load is None and general_load is None:
+        cardio_load = number(cardio, "load_points") or 0.0
+        ratio = max(0.0, min(1.0, number(cardio, "workout_coverage_ratio") or 0.0))
+        workout_load = cardio_load * ratio
+        general_load = cardio_load * (1 - ratio)
+    return muscular_load + (workout_load or 0.0), general_load or 0.0
 
 
-def _workout_contributions_for_scores(scores: list[DailyScore]) -> dict[str, dict[str, object]]:
-    contributions: dict[str, dict[str, object]] = {}
+def _workout_contributions(scores: list[DailyScore]) -> dict[str, dict[str, object]]:
+    loads: dict[str, float] = defaultdict(float)
+    components: dict[str, dict[str, float]] = defaultdict(dict)
     for score in scores:
         for item in (score.components or {}).get("workout_contributions") or []:
-            if not isinstance(item, dict):
+            load = number(item, "load_points")
+            if load is None or not item.get("workout_id"):
                 continue
-            workout_id = item.get("workout_id")
-            load = item.get("load_points")
-            if not workout_id or not isinstance(load, int | float):
-                continue
-            contribution = contributions.setdefault(
-                str(workout_id),
-                {
-                    "strain_load_points": 0.0,
-                    "strain_components": {},
-                },
-            )
-            contribution["strain_load_points"] += float(load)
-            components = item.get("components")
-            if isinstance(components, dict):
-                for key, value in components.items():
-                    if isinstance(value, int | float):
-                        contribution["strain_components"][key] = round(
-                            contribution["strain_components"].get(key, 0.0) + float(value),
-                            2,
-                        )
+            workout_id = str(item["workout_id"])
+            loads[workout_id] += load
+            totals = components[workout_id]
+            for key in nested(item, "components"):
+                value = number(item["components"], key)
+                if value is not None:
+                    totals[key] = round(totals.get(key, 0.0) + value, 2)
     return {
         workout_id: {
-            "strain_load_points": round(value["strain_load_points"], 2),
-            "strain_components": value["strain_components"],
+            "strain_load_points": round(load, 2),
+            "strain_components": components[workout_id],
         }
-        for workout_id, value in contributions.items()
+        for workout_id, load in loads.items()
     }
 
 
 def _strain_contributor_payloads(
     session: DbSession,
-    user_id: str,
-    profile: Any,
+    profile: UserProfile,
     workouts: list[Workout],
-    workout_contributions: dict[str, dict[str, object]],
+    scores: list[DailyScore],
 ) -> list[dict[str, object]]:
-    payloads = _workout_summary_payloads(
-        session, user_id, profile, workouts, known_strain_loads=workout_contributions.keys()
+    contributions = _workout_contributions(scores)
+    payloads = workout_summary_payloads(
+        session, profile, workouts, known_strain_loads=contributions.keys()
     )
-    for workout, payload in zip(workouts, payloads):
-        contribution = workout_contributions.get(workout.id)
-        if contribution is not None:
-            payload.update(contribution)
-    return payloads
-
-
-def _strain_component_map(score: DailyScore | None) -> dict[str, float]:
-    if score is None:
-        return {}
-    return {
-        item["key"]: item["load_points"]
-        for item in _strain_component_items([score])
-    }
-
-
-def _component_load(value: Any) -> float:
-    if isinstance(value, dict):
-        load = value.get("load_points")
-        return float(load) if isinstance(load, int | float) else 0.0
-    return 0.0
+    return [{**payload, **contributions.get(payload["id"], {})} for payload in payloads]
 
 
 def _weekly_totals(scores: list[DailyScore]) -> dict[date, float]:
     totals: dict[date, float] = defaultdict(float)
-    for score in scores:
-        if score.value is not None:
-            totals[local_week_start(score.score_date)] += score.value
-    return dict(totals)
+    for score in scored(scores):
+        totals[local_week_start(score.score_date)] += score.value
+    return totals
 
 
 def _score_total(scores: list[DailyScore]) -> float:
-    return sum(score.value for score in scores if score.value is not None)
+    return sum(score.value for score in scored(scores))
 
 
 def _strain_training_context(
     timeframe: str,
     scores: list[DailyScore],
     targets: list[StrainTarget],
-    target_band_counts: Counter,
+    target_bands: Counter,
 ) -> dict[str, object]:
-    latest_target = targets[-1] if targets else None
+    latest_target = _target_values(
+        targets[-1] if targets else None, "target_load_points", "chronic_load_points", "load_band"
+    )
     return {
         "timeframe": timeframe,
         "total_load_points": round(_score_total(scores), 2),
-        "average_daily_load": round(mean([score.value for score in scores if score.value is not None]), 2)
-        if any(score.value is not None for score in scores)
-        else None,
-        "latest_target_load_points": latest_target.target_load_points if latest_target else None,
-        "latest_chronic_load_points": latest_target.chronic_load_points if latest_target else None,
-        "latest_load_band": latest_target.load_band if latest_target else None,
-        "target_band_counts": dict(target_band_counts),
+        "average_daily_load": rounded(average([score.value for score in scored(scores)])),
+        **{f"latest_{field}": value for field, value in latest_target.items()},
+        "target_band_counts": dict(target_bands),
     }
 
 
-def _strain_guidance(
-    timeframe: str,
-    summary: dict[str, object],
-    target_band_counts: Counter,
-) -> dict[str, object]:
-    band = summary.get("load_band")
+def _strain_guidance(timeframe: str, load_band: str | None, common_band: str | None) -> str:
     if timeframe == "day":
-        text = "Use today's load alongside your weekly target and readiness before deciding whether to add more strain."
-    elif timeframe in {"month", "year"} and target_band_counts:
-        common_band = target_band_counts.most_common(1)[0][0]
-        text = f"Most completed weeks were {common_band.replace('_', ' ')}. Use that pattern to judge consistency, not a single high day."
-    elif band == "below":
-        text = "You are below your usual weekly load. Build gradually if recovery and schedule support it."
-    elif band == "steady":
-        text = "You are tracking inside your usual weekly range. Maintain the plan unless readiness suggests backing off."
-    elif band == "above":
-        text = "This load is above your recent normal. Add more only if this is an intentional push week."
-    elif band == "well_above":
-        text = "You are well above your usual load. Prioritize recovery or easy movement unless this spike is planned."
-    else:
-        text = "Keep building enough load for progress without turning every day into a hard day."
-    return {"message": text}
+        return DAY_STRAIN_GUIDANCE
+    if common_band is not None:
+        return (
+            f"Most completed weeks were {common_band.replace('_', ' ')}. "
+            "Use that pattern to judge consistency, not a single high day."
+        )
+    return WEEK_STRAIN_GUIDANCE.get(load_band, DEFAULT_STRAIN_GUIDANCE)
 
 
-def _strain_data_quality(scores: list[DailyScore], start: date, end: date) -> dict[str, object]:
-    expected_days = (end - start).days + 1
-    valid_scores = [score for score in scores if score.value is not None]
-    quality_counts = Counter(score.data_quality for score in scores if score.data_quality)
-    confidence_counts = Counter(score.confidence_phase for score in scores if score.confidence_phase)
-    covered_minutes = 0.0
-    long_gap_count = 0
-    for score in scores:
-        cardio = (score.components or {}).get("cardio_load")
-        if isinstance(cardio, dict):
-            covered = cardio.get("covered_minutes")
-            gaps = cardio.get("long_gap_count")
-            if isinstance(covered, int | float):
-                covered_minutes += float(covered)
-            if isinstance(gaps, int):
-                long_gap_count += gaps
+def _strain_data_quality(scores: list[DailyScore], period: Period) -> dict[str, object]:
+    cardio_loads = [nested(score.components, "cardio_load") for score in scores]
+    covered_minutes = sum(number(cardio, "covered_minutes") or 0.0 for cardio in cardio_loads)
+    long_gaps = [cardio.get("long_gap_count") for cardio in cardio_loads]
     return {
-        "expected_days": expected_days,
-        "scored_days": len(valid_scores),
-        "completeness": round(len(valid_scores) / expected_days, 3) if expected_days else None,
-        "quality_counts": dict(quality_counts),
-        "confidence_counts": dict(confidence_counts),
-        "heart_rate_covered_minutes": round(covered_minutes, 1),
-        "long_gap_count": long_gap_count,
+        **score_coverage(scores, period),
+        "heart_rate_covered_minutes": rounded(covered_minutes, 1),
+        "long_gap_count": sum(gaps for gaps in long_gaps if isinstance(gaps, int)),
     }
 
 
-def _readiness_detail_summary(
-    timeframe: str,
-    scores: list[DailyScore],
-    start: date,
-    end: date,
-) -> dict[str, object]:
-    valid_scores = [score for score in scores if score.value is not None]
-    values = [float(score.value) for score in valid_scores if score.value is not None]
-    latest = _latest_score(scores)
-    average_score = round(mean(values), 1) if values else None
-    low_days = sum(1 for value in values if value < 60)
-    high_days = sum(1 for value in values if value >= 80)
-    trend = _readiness_period_trend(timeframe, valid_scores, values)
+def _readiness_detail_summary(period: Period, scores: list[DailyScore]) -> dict[str, object]:
+    latest = scores[-1] if scores else None
+    values = [score.value for score in scored(scores)]
+    average_score = rounded(average(values), 1)
     summary: dict[str, object] = {
-        "title": "Readiness",
-        "primary_value": latest.value if timeframe == "day" and latest else average_score,
+        "title": f"{PERIOD_ADJECTIVES[period.timeframe]} readiness",
+        "primary_value": latest.value if period.is_day and latest else average_score,
         "average_score": average_score,
-        "latest_score": latest.value if latest else None,
-        "status": latest.status.value if latest else "missing_data",
-        "readiness_band": _readiness_band((latest.value if latest else None) or average_score),
-        "trend": trend,
-        "valid_days": len(valid_scores),
-        "period_days": (end - start).days + 1,
-        "low_days": low_days,
-        "high_days": high_days,
+        "latest_score": score_value(latest),
+        "status": score_status(latest),
+        "readiness_band": _readiness_band(score_value(latest) or average_score),
+        "trend": _readiness_trend(period.timeframe, scores),
+        "valid_days": len(values),
+        "period_days": period.day_count,
+        **_extreme_day_counts(values),
     }
-    if timeframe == "day":
-        summary["title"] = "Daily readiness"
-        summary["data_quality"] = latest.data_quality if latest else "missing"
-    elif timeframe == "week":
-        summary["title"] = "Weekly readiness"
-    elif timeframe == "month":
-        summary["title"] = "Monthly readiness"
-    else:
-        summary["title"] = "Yearly readiness"
+    if period.is_day:
+        summary["data_quality"] = score_quality(latest)
     return summary
 
 
-def _readiness_chart(
-    timeframe: str,
-    scores: list[DailyScore],
-    start: date,
-    end: date,
-) -> dict[str, object]:
-    if timeframe == "day":
+def _extreme_day_counts(values: list[float]) -> dict[str, int]:
+    return {
+        "low_days": sum(value < 60 for value in values),
+        "high_days": sum(value >= 80 for value in values),
+    }
+
+
+def _readiness_chart(period: Period, scores: list[DailyScore]) -> dict[str, object]:
+    if period.is_day:
         return {
             "kind": "component_scores",
-            "points": _readiness_component_items(_latest_score(scores)),
+            "points": _readiness_component_items(latest_score(scores)),
         }
-    if timeframe in {"week", "month"}:
-        scores_by_date = {score.score_date: score for score in scores}
-        points = []
-        day = start
-        while day <= end:
-            score = scores_by_date.get(day)
-            points.append(_readiness_daily_point(day, score))
-            day += timedelta(days=1)
-        return {"kind": "daily_line", "points": points}
+    if period.timeframe == "year":
+        months = scores_by_month(scores)
+        return {
+            "kind": "monthly_average_scores",
+            "points": [
+                _readiness_month_point(month_start, months.get(month_start, []))
+                for month_start in (date(period.start.year, month, 1) for month in range(1, 13))
+            ],
+        }
+    scores_by_date = {score.score_date: score for score in scores}
+    return {
+        "kind": "daily_line",
+        "points": [_readiness_daily_point(day, scores_by_date.get(day)) for day in period.days],
+    }
 
-    scores_by_month: dict[date, list[DailyScore]] = defaultdict(list)
-    for score in scores:
-        scores_by_month[date(score.score_date.year, score.score_date.month, 1)].append(score)
-    points = []
-    month = date(start.year, 1, 1)
-    while month <= date(start.year, 12, 1):
-        month_scores = scores_by_month.get(month, [])
-        values = [float(score.value) for score in month_scores if score.value is not None]
-        points.append(
-            {
-                "month_start_date": month,
-                "average_score": round(mean(values), 1) if values else None,
-                "low_days": sum(1 for value in values if value < 60),
-                "high_days": sum(1 for value in values if value >= 80),
-                "scored_days": len(values),
-            }
-        )
-        month = date(month.year + 1, 1, 1) if month.month == 12 else date(month.year, month.month + 1, 1)
-    return {"kind": "monthly_average_scores", "points": points}
+
+def _readiness_month_point(month: date, scores: list[DailyScore]) -> dict[str, object]:
+    values = [score.value for score in scored(scores)]
+    return {
+        "month_start_date": month,
+        "average_score": rounded(average(values), 1),
+        **_extreme_day_counts(values),
+        "scored_days": len(values),
+    }
 
 
 def _readiness_daily_point(day: date, score: DailyScore | None) -> dict[str, object]:
     return {
         "date": day,
-        "score": score.value if score else None,
-        "status": score.status.value if score else "missing_data",
-        "readiness_band": _readiness_band(score.value if score else None),
-        "data_quality": score.data_quality if score else "missing",
-    }
-
-
-def _readiness_components(scores: list[DailyScore]) -> dict[str, object]:
-    valid_scores = [score for score in scores if score.value is not None]
-    latest = _latest_scored_score(scores) or _latest_score(scores)
-    latest_items = _readiness_component_items(latest)
-    averages: dict[str, list[float]] = defaultdict(list)
-    for score in valid_scores:
-        for key in _READINESS_COMPONENT_LABELS:
-            component_score = _readiness_component(score, key).get("score")
-            if isinstance(component_score, int | float):
-                averages[key].append(round(float(component_score), 1))
-    return {
-        "items": latest_items,
-        "average_items": [
-            {
-                "key": key,
-                "label": _READINESS_COMPONENT_LABELS.get(key, key.replace("_", " ").title()),
-                "score": round(mean(values), 1),
-            }
-            for key, values in averages.items()
-            if values
-        ],
+        "score": score_value(score),
+        "status": score_status(score),
+        "readiness_band": _readiness_band(score_value(score)),
+        "data_quality": score_quality(score),
     }
 
 
 def _readiness_component_items(score: DailyScore | None) -> list[dict[str, object]]:
-    if score is None:
-        return []
-    components = score.components or {}
-    items = []
-    for key, label in _READINESS_COMPONENT_LABELS.items():
-        raw = components.get(key)
-        if not isinstance(raw, dict):
-            continue
-        component_score = raw.get("score")
-        if not isinstance(component_score, int | float):
-            continue
-        item: dict[str, object] = {
-            "key": key,
-            "label": label,
-            "score": round(float(component_score), 1),
-            "weight": _READINESS_COMPONENT_WEIGHTS.get(key),
-            "message": _readiness_component_message(key, raw),
-        }
-        detail = _readiness_component_detail(key, raw)
-        if detail:
-            item["detail"] = detail
-        items.append(item)
-    return items
+    return component_items(
+        score, READINESS_COMPONENTS, _readiness_component_message, _readiness_component_detail
+    )
 
 
 def _readiness_component_message(key: str, component: dict[str, Any]) -> str | None:
     if key == "sleep_adequacy_debt":
-        burden = component.get("sleep_burden_minutes")
-        if isinstance(burden, int | float):
-            hours = round(float(burden) / 60, 1)
-            return f"Current sleep burden is {hours:g}h."
+        burden = number(component, "sleep_burden_minutes")
+        return None if burden is None else f"Current sleep burden is {round(burden / 60, 1):g}h."
     if key == "autonomic_recovery":
         return "The current night and previous three-night trend are compared with your baseline."
-    if key == "recent_load_fit":
-        return "Cardiovascular and muscular load decay across the previous three days and act as a readiness limiter."
-    return None
+    return (
+        "Cardiovascular and muscular load decay across the previous three days "
+        "and act as a readiness limiter."
+    )
 
 
 def _readiness_component_detail(key: str, component: dict[str, Any]) -> dict[str, object]:
     if key == "autonomic_recovery":
-        detail: dict[str, object] = {}
-        hrv = component.get("hrv")
-        rhr = component.get("rhr")
-        if isinstance(hrv, dict):
-            detail["hrv_score"] = hrv.get("score")
-        if isinstance(rhr, dict):
-            detail["rhr_score"] = rhr.get("score")
-        return detail
+        return {
+            f"{signal}_score": component[signal].get("score")
+            for signal in ("hrv", "rhr")
+            if isinstance(component.get(signal), dict)
+        }
     if key == "recent_load_fit":
-        cardio = component.get("cardio") if isinstance(component.get("cardio"), dict) else {}
-        muscular = component.get("muscular") if isinstance(component.get("muscular"), dict) else {}
+        cardio = nested(component, "cardio")
+        muscular = nested(component, "muscular")
         return {
             "cardio_score": cardio.get("score"),
             "cardio_residual_exposure": cardio.get("residual_exposure"),
@@ -754,303 +639,112 @@ def _readiness_component_detail(key: str, component: dict[str, Any]) -> dict[str
 def _readiness_context(
     session: DbSession,
     user_id: str,
-    profile: Any,
-    timeframe: str,
+    period: Period,
     scores: list[DailyScore],
-    start: date,
-    end: date,
 ) -> dict[str, object]:
-    valid_scores = [score for score in scores if score.value is not None]
+    valid_scores = scored(scores)
     if not valid_scores:
-        latest_prior = session.scalar(
+        valid_scores = session.scalars(
             select(DailyScore)
             .where(
                 DailyScore.user_id == user_id,
                 DailyScore.score_type == "readiness",
                 DailyScore.algorithm_version == READINESS_SCORE_VERSION,
                 DailyScore.value.is_not(None),
-                DailyScore.score_date <= end,
+                DailyScore.score_date <= period.end,
             )
             .order_by(DailyScore.score_date.desc())
             .limit(1)
-        )
-        if latest_prior is not None:
-            valid_scores = [latest_prior]
-    latest = _latest_scored_score(scores) or _latest_score(scores)
-    if latest is None and valid_scores:
-        latest = valid_scores[-1]
-    components = latest.components if latest and latest.components else {}
-    sleep = components.get("sleep_adequacy_debt") if isinstance(components.get("sleep_adequacy_debt"), dict) else {}
-    anomaly = components.get("illness_anomaly_context") if isinstance(components.get("illness_anomaly_context"), dict) else {}
-    hrv = _average_readiness_metric_context(valid_scores, "hrv", higher_is_better=True)
-    rhr = _average_readiness_metric_context(valid_scores, "rhr", higher_is_better=False)
+        ).all()
+    latest = latest_score(scores or valid_scores)
+    components = latest.components if latest else {}
+    anomaly = nested(components, "illness_anomaly_context")
+    hrv = _autonomic_context(valid_scores, "hrv")
+    rhr = _autonomic_context(valid_scores, "rhr")
     sleep_burden = (
-        sleep.get("sleep_burden_minutes")
-        if timeframe == "day"
-        else _average_readiness_component_value(
-            valid_scores,
-            "sleep_adequacy_debt",
-            "sleep_burden_minutes",
-        )
+        nested(components, "sleep_adequacy_debt").get("sleep_burden_minutes")
+        if period.is_day
+        else _average_component(valid_scores, "sleep_adequacy_debt", "sleep_burden_minutes")
     )
-    cardio_exposure = _average_nested_readiness_component_value(
-        valid_scores,
-        "recent_load_fit",
-        "cardio",
-        "residual_exposure",
-    )
-    muscular_exposure = _average_nested_readiness_component_value(
-        valid_scores,
-        "recent_load_fit",
-        "muscular",
-        "residual_exposure",
-    )
+    strain_days = _component_numbers(valid_scores, "recent_load_fit", "valid_strain_days")
     return {
         "sleep_burden_minutes": sleep_burden,
         "sleep_debt_minutes": sleep_burden,
         "sleep_debt_minutes_7d": sleep_burden,
-        "sleep_debt_period_days": (end - start).days + 1,
+        "sleep_debt_period_days": period.day_count,
         "hrv_score": hrv["score"],
         "hrv_baseline_relation": hrv["baseline_relation"],
         "rhr_score": rhr["score"],
         "rhr_baseline_relation": rhr["baseline_relation"],
-        "cardio_residual_exposure": cardio_exposure,
-        "muscular_residual_exposure": muscular_exposure,
+        "cardio_residual_exposure": _average_component(
+            valid_scores, "recent_load_fit", "cardio", "residual_exposure"
+        ),
+        "muscular_residual_exposure": _average_component(
+            valid_scores, "recent_load_fit", "muscular", "residual_exposure"
+        ),
         "load_ratio": None,
         "yesterday_load": None,
-        "valid_strain_days": _max_readiness_component_value(valid_scores, "recent_load_fit", "valid_strain_days"),
-        "anomalies": (anomaly.get("anomalies") if isinstance(anomaly, dict) else []) or [],
-        "readiness_cap": anomaly.get("readiness_cap") if isinstance(anomaly, dict) else None,
+        "valid_strain_days": int(max(strain_days)) if strain_days else None,
+        "anomalies": anomaly.get("anomalies") or [],
+        "readiness_cap": anomaly.get("readiness_cap"),
         "confidence_phase": latest.confidence_phase if latest else None,
-        "data_quality": latest.data_quality if latest else "missing",
+        "data_quality": score_quality(latest),
     }
 
 
-def _average_readiness_metric_context(
-    scores: list[DailyScore],
-    metric: str,
-    *,
-    higher_is_better: bool,
-) -> dict[str, object]:
-    component_scores: list[float] = []
-    values: list[float] = []
-    baselines: list[float] = []
-    for score in scores:
-        autonomic = _readiness_component(score, "autonomic_recovery")
-        nested = autonomic.get(metric) if isinstance(autonomic.get(metric), dict) else None
-        if not isinstance(nested, dict):
-            continue
-        component_score = nested.get("score")
-        if isinstance(component_score, int | float):
-            component_scores.append(float(component_score))
-        value = nested.get("value")
-        baseline = nested.get("baseline")
-        if isinstance(value, int | float) and isinstance(baseline, int | float):
-            values.append(float(value))
-            baselines.append(float(baseline))
-    average_value = mean(values) if values else None
-    average_baseline = mean(baselines) if baselines else None
+def _autonomic_context(scores: list[DailyScore], signal: str) -> dict[str, object]:
+    readings = [nested(score.components, "autonomic_recovery", signal) for score in scores]
+    compared = [
+        (reading["value"], reading["baseline"])
+        for reading in readings
+        if number(reading, "value") is not None and number(reading, "baseline") is not None
+    ]
+    signal_scores = _component_numbers(scores, "autonomic_recovery", signal, "score")
     return {
-        "score": round(mean(component_scores), 1) if component_scores else None,
-        "baseline_relation": _baseline_relation_from_values(
-            average_value,
-            average_baseline,
-            higher_is_better=higher_is_better,
+        "score": rounded(average(signal_scores), 1),
+        "baseline_relation": baseline_relation(
+            average([value for value, _ in compared]),
+            average([baseline for _, baseline in compared]),
         ),
     }
 
 
-def _average_readiness_component_value(
-    scores: list[DailyScore],
-    component_key: str,
-    value_key: str,
-) -> float | None:
-    values = [
-        float(value)
-        for score in scores
-        if isinstance((value := _readiness_component(score, component_key).get(value_key)), int | float)
-    ]
-    return round(mean(values), 3) if values else None
+def _component_numbers(scores: list[DailyScore], *path: str) -> list[float]:
+    *parents, key = path
+    values = [number(nested(score.components, *parents), key) for score in scores]
+    return [value for value in values if value is not None]
 
 
-def _average_nested_readiness_component_value(
-    scores: list[DailyScore],
-    component_key: str,
-    nested_key: str,
-    value_key: str,
-) -> float | None:
-    values = []
-    for score in scores:
-        nested = _readiness_component(score, component_key).get(nested_key)
-        value = nested.get(value_key) if isinstance(nested, dict) else None
-        if isinstance(value, int | float):
-            values.append(float(value))
-    return round(mean(values), 3) if values else None
-
-
-def _max_readiness_component_value(
-    scores: list[DailyScore],
-    component_key: str,
-    value_key: str,
-) -> int | None:
-    values = [
-        int(value)
-        for score in scores
-        if isinstance((value := _readiness_component(score, component_key).get(value_key)), int | float)
-    ]
-    return max(values) if values else None
-
-
-def _readiness_component(score: DailyScore, key: str) -> dict[str, Any]:
-    components = score.components or {}
-    component = components.get(key)
-    return component if isinstance(component, dict) else {}
-
-
-def _nested_score(container: Any, key: str) -> object | None:
-    if not isinstance(container, dict):
-        return None
-    value = container.get(key)
-    if not isinstance(value, dict):
-        return None
-    return value.get("score")
-
-
-def _baseline_relation_from_values(
-    current: float | None,
-    baseline: float | None,
-    *,
-    higher_is_better: bool,
-) -> str | None:
-    if current is None or baseline is None:
-        return None
-    if abs(current - baseline) < 0.05:
-        return "at_baseline"
-    if higher_is_better:
-        return "above_baseline" if current > baseline else "below_baseline"
-    return "below_baseline" if current < baseline else "above_baseline"
-
-
-def _baseline_relation(container: Any, key: str, *, higher_is_better: bool) -> str | None:
-    if not isinstance(container, dict):
-        return None
-    value = container.get(key)
-    if not isinstance(value, dict):
-        return None
-    current = value.get("value")
-    baseline = value.get("baseline")
-    if not isinstance(current, int | float) or not isinstance(baseline, int | float):
-        return None
-    return _baseline_relation_from_values(float(current), float(baseline), higher_is_better=higher_is_better)
+def _average_component(scores: list[DailyScore], *path: str) -> float | None:
+    return rounded(average(_component_numbers(scores, *path)), 3)
 
 
 def _readiness_guidance(
     timeframe: str,
     summary: dict[str, object],
     scores: list[DailyScore],
-) -> dict[str, object]:
-    band = summary.get("readiness_band")
-    trend = summary.get("trend")
+) -> str:
     if not scores:
-        text = "Readiness will appear after sleep and recovery data are available for this period."
-    elif timeframe == "day":
-        if band == "high":
-            text = "Recovery signals support a purposeful training day if your plan calls for it."
-        elif band == "medium":
-            text = "Keep the day flexible. You can train, but watch how warm-up effort feels."
-        elif band == "low":
-            text = "Recovery is limited today. Bias toward easy movement, rest, or reducing planned intensity."
-        else:
-            text = "Use readiness with recent strain and how you feel before choosing the day."
-    elif trend == "declining":
-        text = "Readiness is trending down across this period. Look for sleep debt, elevated load, or autonomic strain before adding intensity."
-    elif trend == "improving":
-        text = "Readiness is improving across this period. Rebuild load gradually instead of treating one good day as full clearance."
-    else:
-        text = "Use the pattern of high and low readiness days to plan harder sessions around stronger recovery windows."
-    return {"message": text}
-
-
-def _readiness_reasons_payload(scores: list[DailyScore]) -> list[dict[str, object]]:
-    latest = _latest_score(scores)
-    if latest is None:
-        return []
-    return latest.reasons or []
-
-
-def _readiness_data_quality(scores: list[DailyScore], start: date, end: date) -> dict[str, object]:
-    expected_days = (end - start).days + 1
-    valid_scores = [score for score in scores if score.value is not None]
-    quality_counts = Counter(score.data_quality for score in scores if score.data_quality)
-    confidence_counts = Counter(score.confidence_phase for score in scores if score.confidence_phase)
-    status_counts = Counter(score.status.value for score in scores if score.status)
-    return {
-        "expected_days": expected_days,
-        "scored_days": len(valid_scores),
-        "completeness": round(len(valid_scores) / expected_days, 3) if expected_days else None,
-        "quality_counts": dict(quality_counts),
-        "confidence_counts": dict(confidence_counts),
-        "status_counts": dict(status_counts),
-    }
-
-
-def _latest_score(scores: list[DailyScore]) -> DailyScore | None:
-    return scores[-1] if scores else None
-
-
-def _latest_scored_score(scores: list[DailyScore]) -> DailyScore | None:
-    return next((score for score in reversed(scores) if score.value is not None), None)
+        return NO_READINESS_GUIDANCE
+    if timeframe == "day":
+        return DAY_READINESS_GUIDANCE[summary["readiness_band"]]
+    return TREND_READINESS_GUIDANCE.get(summary["trend"], DEFAULT_READINESS_GUIDANCE)
 
 
 def _readiness_band(value: float | None) -> str | None:
-    if value is None:
-        return None
-    if value >= 85:
-        return "high"
-    if value >= 60:
-        return "medium"
-    return "low"
+    return None if value is None else band(value, ((85, "high"), (60, "medium")), "low")
 
 
-def _readiness_trend(values: list[float]) -> str | None:
-    if len(values) < 3:
-        return None
-    first = mean(values[: min(3, len(values))])
-    last = mean(values[-min(3, len(values)) :])
-    delta = last - first
-    if delta >= 4:
-        return "improving"
-    if delta <= -4:
-        return "declining"
-    return "steady"
-
-
-def _readiness_period_trend(timeframe: str, scores: list[DailyScore], values: list[float]) -> str | None:
+def _readiness_trend(timeframe: str, scores: list[DailyScore]) -> str | None:
     if timeframe == "day":
         return None
-    if timeframe != "year":
-        return _readiness_trend(values)
-    scores_by_month: dict[date, list[DailyScore]] = defaultdict(list)
-    for score in scores:
-        scores_by_month[date(score.score_date.year, score.score_date.month, 1)].append(score)
-    monthly_values = [
-        mean([float(score.value) for score in month_scores if score.value is not None])
-        for _, month_scores in sorted(scores_by_month.items())
-        if any(score.value is not None for score in month_scores)
-    ]
-    if len(monthly_values) < 2:
+    values = [score.value for score in scored(scores)]
+    if timeframe == "year":
+        months = scores_by_month(scored(scores)).values()
+        values = [average([score.value for score in month]) for month in months]
+    if len(values) < 3:
         return None
-    return _readiness_trend(monthly_values)
-
-
-_READINESS_COMPONENT_LABELS = {
-    "sleep_adequacy_debt": "Sleep recovery",
-    "autonomic_recovery": "Autonomic recovery",
-    "recent_load_fit": "Recent load recovery",
-}
-
-_READINESS_COMPONENT_WEIGHTS = {
-    "sleep_adequacy_debt": 0.55,
-    "autonomic_recovery": 0.45,
-    "recent_load_fit": 0.0,
-}
+    delta = average(values[-3:]) - average(values[:3])
+    if delta >= 4:
+        return "improving"
+    return "declining" if delta <= -4 else "steady"

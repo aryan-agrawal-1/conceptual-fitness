@@ -25,6 +25,10 @@ final class ExperimentTests: XCTestCase {
         """.utf8)
     }
 
+    private func decode(_ data: Data) throws -> Experiment {
+        try XCTUnwrap(JournalCoding.decoder().decode(ExperimentResponse.self, from: data).experiment)
+    }
+
     private var readyResult: String {
         #"{"status": "ready", "change_days": 10, "usual_days": 9, "minimum_days": 6, "difference": -5.0, "unit": "bpm", "benefit": "helps", "summary": "Overnight resting heart rate was about 5 bpm lower in change weeks than in usual weeks.", "adherence_text": "You logged sticking to the change on 12 of the 14 days in change weeks.", "notes": ["This is one person's result over a short period."]}"#
     }
@@ -48,8 +52,7 @@ final class ExperimentTests: XCTestCase {
 
     func testExperimentDecodesWithPlansForEachDay() throws {
         let today = day("2026-11-02", number: 1, kind: "change", washout: true)
-        let response = try JournalCoding.decoder().decode(ExperimentResponse.self, from: experiment(today: today))
-        let decoded = try XCTUnwrap(response.experiment)
+        let decoded = try decode(experiment(today: today))
         XCTAssertEqual(decoded.statusText, "Day 1 of 2")
         XCTAssertEqual(decoded.plan(on: "2026-11-02")?.plan, "Change week: no alcohol")
         XCTAssertEqual(decoded.plan(on: "2026-11-09")?.isChange, false)
@@ -57,9 +60,7 @@ final class ExperimentTests: XCTestCase {
     }
 
     func testEndedExperimentHasNoPlanAndKeepsItsResult() throws {
-        let response = try JournalCoding.decoder().decode(ExperimentResponse.self,
-                                                          from: experiment(status: "completed", result: readyResult))
-        let decoded = try XCTUnwrap(response.experiment)
+        let decoded = try decode(experiment(status: "completed", result: readyResult))
         XCTAssertNil(decoded.plan(on: "2026-11-02"))
         XCTAssertEqual(decoded.statusText, "Finished")
         XCTAssertEqual(decoded.result?.isReady, true)
@@ -67,9 +68,8 @@ final class ExperimentTests: XCTestCase {
 
     func testTooFewDaysResultIsNotReady() throws {
         let tooFew = #"{"status": "too_few_days", "change_days": 2, "usual_days": 1, "minimum_days": 6, "difference": null, "unit": "bpm", "benefit": null, "summary": "Not enough days to compare.", "adherence_text": null, "notes": []}"#
-        let response = try JournalCoding.decoder().decode(ExperimentResponse.self,
-                                                          from: experiment(status: "stopped", result: tooFew))
-        XCTAssertEqual(response.experiment?.result?.isReady, false)
+        let decoded = try decode(experiment(status: "stopped", result: tooFew))
+        XCTAssertEqual(decoded.result?.isReady, false)
     }
 
     func testSetupDecodesTheUsualWeekAndChanges() throws {
@@ -96,16 +96,13 @@ final class ExperimentTests: XCTestCase {
 
     func testOffTrackExperimentHasNoPlanAndExplainsWhy() throws {
         let offTrack = #"{"date": "2026-11-04", "summary": "In a change week, you logged alcohol, so this experiment has ended.", "restart_text": "You can restart it."}"#
-        let response = try JournalCoding.decoder().decode(ExperimentResponse.self,
-                                                          from: experiment(status: "off_track", offTrack: offTrack))
-        let decoded = try XCTUnwrap(response.experiment)
+        let decoded = try decode(experiment(status: "off_track", offTrack: offTrack))
         XCTAssertTrue(decoded.isOffTrack)
         XCTAssertFalse(decoded.isActive)
         XCTAssertEqual(decoded.statusText, "Off track")
         XCTAssertNil(decoded.plan(on: "2026-11-02"))
         XCTAssertEqual(decoded.offTrack?.summary, "In a change week, you logged alcohol, so this experiment has ended.")
-        let plain = try JournalCoding.decoder().decode(ExperimentResponse.self, from: experiment())
-        XCTAssertNil(plain.experiment?.offTrack)
+        XCTAssertNil(try decode(experiment()).offTrack)
     }
 
     func testStartSendsTheChosenChangeAndRestartUsesItsOwnEndpoint() async throws {

@@ -121,22 +121,14 @@ def upload_batch(
     user: CurrentUser,
 ) -> dict[str, object]:
     enforce_rate_limit(request, DEVICE_UPLOAD_LIMIT, user.id)
-    connection = active_apple_health_connection(session, user.id)
-    if connection is None:
-        raise HTTPException(status_code=409, detail={"code": "apple_health_not_connected"})
+    connection = _connected_apple_health(session, user.id)
     try:
         result = ingest_device_batch(
             session,
             connection,
             DeviceBatch(
-                data_type=payload.data_type,
-                phase=payload.phase,
-                range_start=payload.range_start,
-                range_end=payload.range_end,
                 samples=[sample.model_dump(mode="json", exclude_none=True) for sample in payload.samples],
-                deleted_ids=payload.deleted_ids,
-                anchor=payload.anchor,
-                final=payload.final,
+                **payload.model_dump(exclude={"samples"}),
             ),
         )
     except DeviceIngestionError as exc:
@@ -158,13 +150,18 @@ def upload_batch(
 
 @router.get("/progress")
 def progress(session: DbSession, user: CurrentUser) -> dict[str, object]:
-    connection = active_apple_health_connection(session, user.id)
-    if connection is None:
-        raise HTTPException(status_code=409, detail={"code": "apple_health_not_connected"})
+    connection = _connected_apple_health(session, user.id)
     return {
         "connection": connection_payload(connection),
         "types": [progress_payload(row) for row in device_progress(session, connection)],
     }
+
+
+def _connected_apple_health(session: DbSession, user_id: str) -> HealthConnection:
+    connection = active_apple_health_connection(session, user_id)
+    if connection is None:
+        raise HTTPException(status_code=409, detail={"code": "apple_health_not_connected"})
+    return connection
 
 
 def connection_payload(connection: HealthConnection) -> dict[str, object]:

@@ -54,15 +54,6 @@ class Settings:
     apple_key_id: str = ""
     apple_private_key: str = ""
 
-    @property
-    def is_configured_for_google(self) -> bool:
-        values = (
-            self.google_health_client_id,
-            self.google_health_client_secret,
-            self.google_health_redirect_uri,
-        )
-        return all(value and not value.lower().startswith("your-") for value in values)
-
 
 def _read_env() -> dict[str, str]:
     file_values = dotenv_values(ENV_FILE) if ENV_FILE.exists() else {}

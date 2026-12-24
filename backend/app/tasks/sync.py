@@ -28,6 +28,7 @@ from app.tasks.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
 
+
 def enqueue_initial_backfill(account_id: str) -> bool:
     try:
         initial_backfill.delay(account_id)
@@ -71,10 +72,8 @@ def enqueue_historical_backfill(account_id: str, data_type: str | None = None) -
                     row.status = SyncStatus.pending
                     row.last_error = None
             session.commit()
-            if data_type is None:
-                historical_backfill.delay(account_id)
-            else:
-                historical_backfill.delay(account_id, data_type)
+            requested_type = () if data_type is None else (data_type,)
+            historical_backfill.delay(account_id, *requested_type)
             return True
         except Exception as exc:
             for row in rows:

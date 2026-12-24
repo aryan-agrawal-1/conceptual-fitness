@@ -97,11 +97,9 @@ struct DeviceStillPreview: View {
     @State private var replicas: DeviceReplicaProviding?
 
     static var current: DeviceStillPreview? {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-DeviceStill"), arguments.indices.contains(index + 1),
-              let device = DataSourceDevice(rawValue: arguments[index + 1]) else { return nil }
-        let yaw = arguments.firstIndex(of: "-DeviceStillYaw").flatMap { arguments.indices.contains($0 + 1) ? Float(arguments[$0 + 1]) : nil }
-        return DeviceStillPreview(device: device, isWhite: arguments.contains("-DeviceStillWhite"), yaw: yaw ?? -0.55)
+        guard let device = LaunchArguments.value(after: "-DeviceStill").flatMap(DataSourceDevice.init(rawValue:)) else { return nil }
+        let yaw = LaunchArguments.value(after: "-DeviceStillYaw").flatMap { Float($0) }
+        return DeviceStillPreview(device: device, isWhite: LaunchArguments.contains("-DeviceStillWhite"), yaw: yaw ?? -0.55)
     }
 
     var body: some View {

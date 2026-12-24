@@ -23,15 +23,15 @@ private final class MetricDetailMemory<Entry>: ObservableObject {
     }
 }
 
-struct MetricDetailScreen<Detail, Prepared, Content: View>: View {
+struct MetricDetailScreen<Detail: Decodable, Prepared, Content: View>: View {
     let title: String
     let metricName: String
     let errorTitle: String
     let timeframeAccessibilityLabel: String
     let timeframes: [ScoreTimeframe]
-    let backendBaseURL: URL
-    let cached: (Date, ScoreTimeframe) -> Detail?
-    let load: (Date, ScoreTimeframe) async throws -> Detail
+    let client: DashboardAPIClient
+    let resource: DetailResource
+    let previewDetail: ((ScoreTimeframe) -> Detail)?
     let prepare: (Detail, ScoreTimeframe) -> Prepared
     @ViewBuilder let loadedContent: (Detail, Prepared, ScoreTimeframe) -> Content
 
@@ -50,9 +50,9 @@ struct MetricDetailScreen<Detail, Prepared, Content: View>: View {
         timeframes: [ScoreTimeframe],
         initialTimeframe: ScoreTimeframe,
         initialSelectedDate: Date = Date(),
-        backendBaseURL: URL,
-        cached: @escaping (Date, ScoreTimeframe) -> Detail?,
-        load: @escaping (Date, ScoreTimeframe) async throws -> Detail,
+        client: DashboardAPIClient,
+        resource: DetailResource,
+        previewDetail: ((ScoreTimeframe) -> Detail)? = nil,
         prepare: @escaping (Detail, ScoreTimeframe) -> Prepared,
         @ViewBuilder loadedContent: @escaping (Detail, Prepared, ScoreTimeframe) -> Content
     ) {
@@ -61,9 +61,9 @@ struct MetricDetailScreen<Detail, Prepared, Content: View>: View {
         self.errorTitle = errorTitle ?? "Could not load \(title)"
         self.timeframeAccessibilityLabel = timeframeAccessibilityLabel
         self.timeframes = timeframes
-        self.backendBaseURL = backendBaseURL
-        self.cached = cached
-        self.load = load
+        self.client = client
+        self.resource = resource
+        self.previewDetail = previewDetail
         self.prepare = prepare
         self.loadedContent = loadedContent
         _timeframe = State(initialValue: initialTimeframe)
@@ -132,12 +132,21 @@ struct MetricDetailScreen<Detail, Prepared, Content: View>: View {
         }
     }
 
+    private func cached(_ date: Date, _ timeframe: ScoreTimeframe) -> Detail? {
+        previewDetail?(timeframe) ?? client.cachedDetail(resource, date: date, timeframe: timeframe)
+    }
+
+    private func load(_ date: Date, _ timeframe: ScoreTimeframe) async throws -> Detail {
+        if let previewDetail { return previewDetail(timeframe) }
+        return try await client.loadDetail(resource, date: date, timeframe: timeframe)
+    }
+
     @ViewBuilder
     private var content: some View {
         if failedKey == loadKey {
             DetailErrorPanel(
                 title: errorTitle,
-                message: "The backend was unavailable at \(backendBaseURL.absoluteString)."
+                message: "The backend was unavailable at \(client.baseURL.absoluteString)."
             ) {
                 Task { await loadDetail() }
             }
@@ -189,9 +198,8 @@ extension MetricDetailScreen where Prepared == Void {
         timeframeAccessibilityLabel: String,
         timeframes: [ScoreTimeframe],
         initialTimeframe: ScoreTimeframe,
-        backendBaseURL: URL,
-        cached: @escaping (Date, ScoreTimeframe) -> Detail?,
-        load: @escaping (Date, ScoreTimeframe) async throws -> Detail,
+        client: DashboardAPIClient,
+        resource: DetailResource,
         @ViewBuilder loadedContent: @escaping (Detail, ScoreTimeframe) -> Content
     ) {
         self.init(
@@ -200,9 +208,8 @@ extension MetricDetailScreen where Prepared == Void {
             timeframeAccessibilityLabel: timeframeAccessibilityLabel,
             timeframes: timeframes,
             initialTimeframe: initialTimeframe,
-            backendBaseURL: backendBaseURL,
-            cached: cached,
-            load: load,
+            client: client,
+            resource: resource,
             prepare: { _, _ in }
         ) { detail, _, timeframe in
             loadedContent(detail, timeframe)

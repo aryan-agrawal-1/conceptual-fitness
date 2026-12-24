@@ -42,56 +42,8 @@ struct DashboardAPIClient {
         return try await request("/sync/current/historical-backfill/retry\(query)", method: "POST")
     }
 
-    func loadStrainDetail(date: Date = Date(), timeframe: StrainTimeframe) async throws -> StrainDetail {
-        try await fetch(Self.detailPath(.strain, date: date, timeframe: timeframe))
-    }
-
-    func loadReadinessDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> ReadinessDetail {
-        try await fetch(Self.detailPath(.readiness, date: date, timeframe: timeframe))
-    }
-
-    func loadSleepDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> SleepDetail {
-        try await fetch(Self.detailPath(.sleep, date: date, timeframe: timeframe))
-    }
-
-    func loadHRVDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> HRVDetail {
-        try await fetch(Self.detailPath(.heartRateVariability, date: date, timeframe: timeframe))
-    }
-
-    func loadRestingHeartRateDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> RestingHeartRateDetail {
-        try await fetch(Self.detailPath(.restingHeartRate, date: date, timeframe: timeframe))
-    }
-
-    func loadSkinTemperatureVariationDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> SkinTemperatureVariationDetail {
-        try await fetch(Self.detailPath(.skinTemperatureVariation, date: date, timeframe: timeframe))
-    }
-
-    func loadOxygenSaturationDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> OxygenSaturationDetail {
-        try await fetch(Self.detailPath(.oxygenSaturation, date: date, timeframe: timeframe))
-    }
-
-    func loadRespiratoryRateDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> RespiratoryRateDetail {
-        try await fetch(Self.detailPath(.respiratoryRate, date: date, timeframe: timeframe))
-    }
-
-    func loadVO2MaxDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> VO2MaxMetricDetail {
-        try await fetch(Self.detailPath(.vo2Max, date: date, timeframe: timeframe))
-    }
-
-    func loadHeartRateDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> HeartRateDetail {
-        try await fetch(Self.detailPath(.heartRate, date: date, timeframe: timeframe))
-    }
-
-    func loadStepsDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> StepsDetail {
-        try await fetch(Self.detailPath(.steps, date: date, timeframe: timeframe))
-    }
-
-    func loadCaloriesBurnedDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> CaloriesBurnedDetail {
-        try await fetch(Self.detailPath(.totalCalories, date: date, timeframe: timeframe))
-    }
-
-    func loadDistanceDetail(date: Date = Date(), timeframe: ScoreTimeframe) async throws -> DistanceDetail {
-        try await fetch(Self.detailPath(.distance, date: date, timeframe: timeframe))
+    func loadDetail<Detail: Decodable>(_ resource: DetailResource, date: Date, timeframe: ScoreTimeframe) async throws -> Detail {
+        try await fetch(Self.detailPath(resource, date: date, timeframe: timeframe))
     }
 
     func loadWorkoutDetail(id: String) async throws -> WorkoutDetail {
@@ -130,25 +82,19 @@ struct DashboardAPIClient {
     }
 
     private static func detailPath(_ resource: DetailResource, date: Date, timeframe: ScoreTimeframe) -> String {
-        "/\(resource.rawValue)/detail?date=\(apiDate.string(from: date))&timeframe=\(timeframe.rawValue)"
+        "/\(resource.rawValue)/detail?date=\(ScoreDateFormatters.apiDate.string(from: date))&timeframe=\(timeframe.rawValue)"
     }
 
     private static func dashboardPath(for date: Date) -> String {
-        "/dashboard/bundle?date=\(apiDate.string(from: date))"
+        "/dashboard/bundle?date=\(ScoreDateFormatters.apiDate.string(from: date))"
     }
 
     private func loadDashboard(for date: Date) async throws -> DashboardBundle {
         try await fetch(Self.dashboardPath(for: date))
     }
 
-    private func shouldUseYesterdayFallback(
-        now: Date,
-        calendar: Calendar,
-        bundle: DashboardBundle
-    ) -> Bool {
-        let hour = calendar.component(.hour, from: now)
-        guard hour < 4 else { return false }
-        return !bundle.hasMeaningfulCurrentRecovery
+    private func shouldUseYesterdayFallback(now: Date, calendar: Calendar, bundle: DashboardBundle) -> Bool {
+        calendar.component(.hour, from: now) < 4 && !bundle.hasMeaningfulCurrentRecovery
     }
 
     private func fetch<T: Decodable>(_ path: String) async throws -> T {
@@ -190,25 +136,13 @@ struct DashboardAPIClient {
             data = try await authStore.authenticatedData(for: request)
         } else {
             let (rawData, response) = try await session.data(for: request)
-            try validate(response: response)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
             data = rawData
         }
         return (try JSONDecoder().decode(T.self, from: data), data)
     }
-
-    private func validate(response: URLResponse) throws {
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
-        }
-    }
-
-    private static let apiDate: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
 }
 
 enum DetailResource: String {
@@ -239,16 +173,10 @@ enum DashboardDateContext {
 
 struct CurrentSyncResponse: Decodable {
     let status: CurrentSyncResponseStatus
-    let accountID: String?
-    let isRunning: Bool?
-    let isFresh: Bool?
     let lastSyncAt: String?
 
     enum CodingKeys: String, CodingKey {
         case status
-        case accountID = "account_id"
-        case isRunning = "is_running"
-        case isFresh = "is_fresh"
         case lastSyncAt = "last_sync_at"
     }
 }
@@ -285,6 +213,10 @@ struct CurrentSyncStatus: Decodable {
     }
 }
 
+struct DashboardSyncStatus: Decodable {
+    let status: String
+}
+
 struct HistoricalBackfillStatus: Decodable, Equatable {
     let status: String
     let completedSources: Int
@@ -310,7 +242,6 @@ struct HistoricalBackfillStatus: Decodable, Equatable {
         case storedThrough = "stored_through"
         case checkpointAt = "checkpoint_at"
         case sources
-
     }
 }
 
@@ -336,7 +267,6 @@ struct HistoricalBackfillSource: Decodable, Equatable, Identifiable {
 }
 
 struct QueuedSyncResponse: Decodable {
-    let status: String
 }
 
 private extension DashboardBundle {

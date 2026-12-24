@@ -20,11 +20,7 @@ final class ExperimentStore: ObservableObject {
     @Published private(set) var experiment: Experiment?
     @Published private(set) var phase = Phase.idle
     @Published private(set) var action = Action.idle
-    private let authStore: AuthStore
-    private let dataEpoch: Int
-    private let perform: @MainActor (URLRequest) async throws -> Data
-    private let cache: ResponseCache
-    private let currentUserID: @MainActor () -> String?
+    private let connection: InsightsConnection
     private var isLoading = false
     private var revision = 0
     private static let path = "/insights/experiment"
@@ -32,11 +28,7 @@ final class ExperimentStore: ObservableObject {
 
     init(authStore: AuthStore, cache: ResponseCache? = nil, currentUserID: (@MainActor () -> String?)? = nil,
          perform: (@MainActor (URLRequest) async throws -> Data)? = nil) {
-        self.authStore = authStore
-        self.cache = cache ?? .shared
-        self.currentUserID = currentUserID ?? { authStore.connectedSession?.user.id }
-        self.perform = perform ?? { try await authStore.authenticatedData(for: $0) }
-        dataEpoch = authStore.localDataEpoch
+        connection = InsightsConnection(authStore: authStore, cache: cache, currentUserID: currentUserID, perform: perform)
     }
 
     var active: Experiment? { experiment?.isActive == true ? experiment : nil }
@@ -47,61 +39,50 @@ final class ExperimentStore: ObservableObject {
     }
 
     func load() async {
-        guard authStore.localDataEpoch == dataEpoch, !isLoading else { return }
+        guard connection.isCurrent, !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
         showLastResponse()
         if phase != .loaded { phase = .loading }
         let startedRevision = revision
         do {
-            let next = try await send(URLRequest(url: url("insights/experiment")))
-            guard authStore.localDataEpoch == dataEpoch, startedRevision == revision else { return }
+            let next = try await send(URLRequest(url: connection.url("insights/experiment")))
+            guard connection.isCurrent, startedRevision == revision else { return }
             show(next)
             logger.info("Experiment loaded; present=\(next.experiment != nil)")
-        } catch where error is CancellationError || (error as? URLError)?.code == .cancelled {
+        } catch where InsightsConnection.isCancellation(error) {
             enter(experiment == nil ? .idle : .loaded)
         } catch {
             enter(experiment == nil ? .failed : .loaded)
-            logger.error("Experiment load failed; status=\(Self.status(error)); reason=request_failure")
+            logger.error("Experiment load failed; status=\(InsightsConnection.status(error)); reason=request_failure")
         }
     }
 
     func setup(for finding: PatternFinding) async throws -> ExperimentSetup {
-        guard var components = URLComponents(url: url("insights/experiment/setup"), resolvingAgainstBaseURL: false)
+        guard var components = URLComponents(url: connection.url("insights/experiment/setup"), resolvingAgainstBaseURL: false)
         else { throw URLError(.badURL) }
         components.queryItems = [URLQueryItem(name: "pair_id", value: finding.pairId),
                                  URLQueryItem(name: "stratum", value: finding.stratum)]
         guard let address = components.url else { throw URLError(.badURL) }
-        let data = try await perform(URLRequest(url: address))
+        let data = try await connection.perform(URLRequest(url: address))
         return try await JournalCoding.decodeInBackground(ExperimentSetupResponse.self, from: data).setup
     }
 
     @discardableResult
     func start(_ finding: PatternFinding, change: String? = nil) async -> Bool {
-        var request = URLRequest(url: url("insights/experiment"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        do {
-            request.httpBody = try JournalCoding.encoder().encode(
-                ExperimentStartRequest(pairId: finding.pairId, stratum: finding.stratum, behaviourId: change))
-        } catch {
-            return false
-        }
+        let body = ExperimentStartRequest(pairId: finding.pairId, stratum: finding.stratum, behaviourId: change)
+        guard let request = try? connection.post("insights/experiment", body: body) else { return false }
         return await run(request, name: "start")
     }
 
     @discardableResult
     func restart() async -> Bool {
-        var request = URLRequest(url: url("insights/experiment/restart"))
-        request.httpMethod = "POST"
-        return await run(request, name: "restart")
+        await run(connection.post("insights/experiment/restart"), name: "restart")
     }
 
     @discardableResult
     func stop() async -> Bool {
-        var request = URLRequest(url: url("insights/experiment/stop"))
-        request.httpMethod = "POST"
-        return await run(request, name: "stop")
+        await run(connection.post("insights/experiment/stop"), name: "stop")
     }
 
     func clearError() {
@@ -109,11 +90,11 @@ final class ExperimentStore: ObservableObject {
     }
 
     private func run(_ request: URLRequest, name: String) async -> Bool {
-        guard authStore.localDataEpoch == dataEpoch, action != .working else { return false }
+        guard connection.isCurrent, action != .working else { return false }
         action = .working
         do {
             let next = try await send(request)
-            guard authStore.localDataEpoch == dataEpoch else { return false }
+            guard connection.isCurrent else { return false }
             revision += 1
             show(next)
             action = .idle
@@ -122,7 +103,7 @@ final class ExperimentStore: ObservableObject {
         } catch {
             let code = (error as? HTTPResponseError)?.code
             action = .failed(Self.message(code, name: name))
-            logger.error("Experiment \(name, privacy: .public) failed; status=\(Self.status(error)); code=\(code ?? "none", privacy: .public)")
+            logger.error("Experiment \(name, privacy: .public) failed; status=\(InsightsConnection.status(error)); code=\(code ?? "none", privacy: .public)")
             if ["experiment_active", "no_active_experiment", "nothing_to_restart"].contains(code) { await reload() }
             return false
         }
@@ -136,20 +117,19 @@ final class ExperimentStore: ObservableObject {
     }
 
     private func send(_ request: URLRequest) async throws -> ExperimentResponse {
-        let userID = currentUserID()
+        let userID = connection.currentUserID()
         let startedRevision = revision
-        let data = try await perform(request)
+        let data = try await connection.perform(request)
         let response = try await JournalCoding.decodeInBackground(ExperimentResponse.self, from: data)
-        if let userID, startedRevision == revision, authStore.localDataEpoch == dataEpoch, currentUserID() == userID {
-            cache.store(data, decoded: response, for: Self.path, userID: userID)
+        if startedRevision == revision {
+            connection.remember(data, decoded: response, for: Self.path, userID: userID)
         }
         return response
     }
 
     private func showLastResponse() {
-        guard phase == .idle, experiment == nil, let userID = currentUserID(),
-              let last: ExperimentResponse = cache.value(for: Self.path, userID: userID, decoder: JournalCoding.decoder())
-        else { return }
+        guard phase == .idle, experiment == nil,
+              let last: ExperimentResponse = connection.lastResponse(for: Self.path) else { return }
         show(last)
     }
 
@@ -161,10 +141,6 @@ final class ExperimentStore: ObservableObject {
     private func enter(_ next: Phase) {
         if phase != next { phase = next }
     }
-
-    private func url(_ path: String) -> URL { authStore.baseURL.appendingPathComponent(path) }
-
-    private static func status(_ error: Error) -> Int { (error as? HTTPResponseError)?.statusCode ?? 0 }
 
     static func message(_ code: String?, name: String) -> String {
         switch code {

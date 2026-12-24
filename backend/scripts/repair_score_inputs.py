@@ -14,16 +14,13 @@ from sqlalchemy import func, select, update
 from app.core.security import decrypt_secret, utcnow
 from app.db.session import SessionLocal
 from app.google_health.client import GoogleHealthClient
+from app.google_health.data_types import DATA_TYPE_SPECS
 from app.models import ConnectionStatus, HealthConnection, MetricMinuteRollup, RawHealthRecord
 from app.services.normalization import upsert_raw_and_normalized
 from app.services.scores import rebuild_derived_scores
 from app.services.summaries import rebuild_daily_summaries
-from app.services.sync import (
-    TypeSyncBounds,
-    _get_or_create_cursor,
-    _sync_data_type,
-    account_has_running_sync,
-)
+from app.services.source_sync import SourceSync, TypeSyncBounds
+from app.services.sync import _get_or_create_cursor, account_has_running_sync
 
 
 async def repair(account_id: str) -> None:
@@ -51,12 +48,13 @@ async def repair(account_id: str) -> None:
             client = GoogleHealthClient()
             token = (await client.refresh_access_token(decrypt_secret(account.encrypted_refresh_token)))["access_token"]
             for data_type in ("steps", "distance"):
-                seen, _ = await _sync_data_type(
-                    session, account=account, client=client, access_token=token,
-                    data_type=data_type, bounds=TypeSyncBounds(start=start, end=end),
-                    cursor=_get_or_create_cursor(session, account.id, data_type), resume_running=False,
+                source = SourceSync(
+                    session=session, account=account, client=client, access_token=token,
+                    spec=DATA_TYPE_SPECS[data_type], bounds=TypeSyncBounds(start=start, end=end),
+                    cursor=_get_or_create_cursor(session, account.id, data_type),
                 )
-                print(f"Imported {data_type}: {seen} intervals", flush=True)
+                await source.run()
+                print(f"Imported {data_type}: {source.records_seen} intervals", flush=True)
             changed = 0
             for raw in session.scalars(select(RawHealthRecord).where(
                 RawHealthRecord.connection_id == account.id, RawHealthRecord.data_type == "sleep",

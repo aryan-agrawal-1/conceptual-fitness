@@ -275,16 +275,20 @@ def active_experiment(session, user_id, today):
     if experiment is None or experiment.status != "active":
         return experiment
     if first_slip(session, experiment, today) is not None:
-        experiment.status = "off_track"
-        experiment.stopped_at = utcnow()
-        session.commit()
-        logger.info("Behaviour experiment off track experiment=%s", experiment.id)
-        return experiment
+        return end_experiment(session, experiment, "off_track")
     if today >= experiment.end_date + timedelta(days=RESULT_DELAY_DAYS):
-        experiment.status = "completed"
+        return end_experiment(session, experiment, "completed")
+    return experiment
+
+
+def end_experiment(session, experiment, status):
+    experiment.status = status
+    if status == "completed":
         experiment.completed_at = utcnow()
-        session.commit()
-        logger.info("Behaviour experiment completed experiment=%s", experiment.id)
+    else:
+        experiment.stopped_at = utcnow()
+    session.commit()
+    logger.info("Behaviour experiment %s experiment=%s", status.replace("_", " "), experiment.id)
     return experiment
 
 
@@ -324,11 +328,7 @@ def stop_experiment(session, user_id, today):
     experiment = active_experiment(session, user_id, today)
     if experiment is None or experiment.status != "active":
         raise ExperimentError("no_active_experiment")
-    experiment.status = "stopped"
-    experiment.stopped_at = utcnow()
-    session.commit()
-    logger.info("Behaviour experiment stopped experiment=%s", experiment.id)
-    return experiment
+    return end_experiment(session, experiment, "stopped")
 
 
 def pair_for(experiment):
@@ -387,30 +387,25 @@ def result_for(experiment, values, adherence):
         notes.append("Days in change weeks where sticking to the change was not logged still counted towards "
                      "change weeks, which can make any difference look smaller.")
     counts = dict(change_days=len(values["change"]), usual_days=len(values["usual"]))
-    if min(counts.values()) < MIN_VALID_DAYS:
-        return dict(
-            status="too_few_days", **counts, minimum_days=MIN_VALID_DAYS, difference=None, unit=unit,
-            benefit=None,
-            summary=f"Not enough days to compare: {counts['change_days']} days in change weeks and "
-                    f"{counts['usual_days']} in usual weeks had {noun} data, and at least {MIN_VALID_DAYS} of each "
-                    f"are needed.",
-            adherence_text=adherence_text(adherence), notes=notes,
-        )
-    difference = mean(values["change"]) - mean(values["usual"])
-    band = NEUTRAL_BANDS[outcome_id]
+    outcome = dict(status="ready", **counts, minimum_days=MIN_VALID_DAYS, difference=None, unit=unit, benefit=None)
     subject = OUTCOME_SUBJECTS[outcome_id]
-    if abs(difference) <= band:
-        benefit = "none"
-        summary = f"{subject} differed by less than {number(band)} {unit} between change weeks and usual weeks, " \
-                  f"so no clear difference was seen."
+    if min(counts.values()) < MIN_VALID_DAYS:
+        outcome["status"] = "too_few_days"
+        summary = f"Not enough days to compare: {counts['change_days']} days in change weeks and " \
+                  f"{counts['usual_days']} in usual weeks had {noun} data, and at least {MIN_VALID_DAYS} of each " \
+                  f"are needed."
     else:
-        benefit = "helps" if difference * BETTER_DIRECTION.get(outcome_id, 0) > 0 else "hurts"
-        summary = f"{subject} was about {number(difference)} {unit} " \
-                  f"{direction_word(outcome_id, difference)} in change weeks than in usual weeks."
-    return dict(
-        status="ready", **counts, minimum_days=MIN_VALID_DAYS, difference=difference, unit=unit,
-        benefit=benefit, summary=summary, adherence_text=adherence_text(adherence), notes=notes,
-    )
+        difference = outcome["difference"] = mean(values["change"]) - mean(values["usual"])
+        band = NEUTRAL_BANDS[outcome_id]
+        if abs(difference) <= band:
+            outcome["benefit"] = "none"
+            summary = f"{subject} differed by less than {number(band)} {unit} between change weeks and usual " \
+                      f"weeks, so no clear difference was seen."
+        else:
+            outcome["benefit"] = "helps" if difference * BETTER_DIRECTION.get(outcome_id, 0) > 0 else "hurts"
+            summary = f"{subject} was about {number(difference)} {unit} " \
+                      f"{direction_word(outcome_id, difference)} in change weeks than in usual weeks."
+    return dict(outcome, summary=summary, adherence_text=adherence_text(adherence), notes=notes)
 
 
 def off_track_for(session, experiment, today):

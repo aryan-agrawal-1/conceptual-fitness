@@ -64,38 +64,22 @@ private struct SkyLayer: View {
     let date: Date
 
     var body: some View {
-        if #available(iOS 18.0, *) {
-            MeshGradient(
-                width: 3,
-                height: 3,
-                points: meshPoints,
-                colors: state.skyPalette.map(\.color),
-                background: state.skyPalette.last?.color ?? .black,
-                smoothsColors: true
+        MeshGradient(
+            width: 3,
+            height: 3,
+            points: meshPoints,
+            colors: state.skyPalette.map(\.color),
+            background: state.skyPalette.last?.color ?? .black,
+            smoothsColors: true
+        )
+        .overlay {
+            RadialGradient(
+                colors: [state.skyPalette.last?.color.opacity(0.40) ?? .clear, .clear],
+                center: .bottomTrailing,
+                startRadius: 20,
+                endRadius: 520
             )
-            .overlay {
-                RadialGradient(
-                    colors: [state.horizonPalette.last?.color.opacity(0.40) ?? .clear, .clear],
-                    center: .bottomTrailing,
-                    startRadius: 20,
-                    endRadius: 520
-                )
-                .blendMode(.softLight)
-            }
-        } else {
-            LinearGradient(
-                colors: state.skyPalette.map(\.color),
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .overlay {
-                RadialGradient(
-                    colors: [state.horizonPalette.last?.color.opacity(0.34) ?? .clear, .clear],
-                    center: .bottomTrailing,
-                    startRadius: 20,
-                    endRadius: 520
-                )
-            }
+            .blendMode(.softLight)
         }
     }
 
@@ -104,15 +88,9 @@ private struct SkyLayer: View {
         let drift = Float(sin(t) * 0.018)
         let lift = Float(cos(t * 0.72) * 0.016)
         return [
-            SIMD2<Float>(0, 0),
-            SIMD2<Float>(0.50 + drift, 0.00),
-            SIMD2<Float>(1, 0),
-            SIMD2<Float>(0.00, 0.47 + lift),
-            SIMD2<Float>(0.52 - drift, 0.42 + lift),
-            SIMD2<Float>(1.00, 0.51 - lift),
-            SIMD2<Float>(0, 1),
-            SIMD2<Float>(0.49 + drift, 1),
-            SIMD2<Float>(1, 1)
+            [0, 0], [0.50 + drift, 0], [1, 0],
+            [0, 0.47 + lift], [0.52 - drift, 0.42 + lift], [1, 0.51 - lift],
+            [0, 1], [0.49 + drift, 1], [1, 1]
         ]
     }
 }
@@ -187,25 +165,17 @@ private struct LightningLayer: View {
     }
 
     private func stroke(_ path: Path, in context: GraphicsContext, scale: Double, intensity: Double) {
-        var glow = context
-        glow.addFilter(.blur(radius: 9))
-        glow.stroke(
-            path,
-            with: .color(Color(red: 0.62, green: 0.80, blue: 1.0).opacity(0.40 * intensity)),
-            style: StrokeStyle(lineWidth: 7 * scale, lineCap: .round, lineJoin: .round)
-        )
-        var body = context
-        body.addFilter(.blur(radius: 1.5))
-        body.stroke(
-            path,
-            with: .color(Color.white.opacity(0.75 * intensity)),
-            style: StrokeStyle(lineWidth: 2.4 * scale, lineCap: .round, lineJoin: .round)
-        )
-        context.stroke(
-            path,
-            with: .color(Color.white.opacity(intensity)),
-            style: StrokeStyle(lineWidth: 1.1 * scale, lineCap: .round, lineJoin: .round)
-        )
+        let glow = Color(red: 0.62, green: 0.80, blue: 1.0)
+        let passes = [(blur: 9.0, color: glow, opacity: 0.40, width: 7.0), (1.5, .white, 0.75, 2.4), (0, .white, 1, 1.1)]
+        for pass in passes {
+            var layer = context
+            if pass.blur > 0 { layer.addFilter(.blur(radius: pass.blur)) }
+            layer.stroke(
+                path,
+                with: .color(pass.color.opacity(pass.opacity * intensity)),
+                style: StrokeStyle(lineWidth: pass.width * scale, lineCap: .round, lineJoin: .round)
+            )
+        }
     }
 
     private func path(through points: [CGPoint]) -> Path {
@@ -233,7 +203,6 @@ private struct LightningLayer: View {
 
 struct WeatherRenderState {
     let skyPalette: [RGBColor]
-    let horizonPalette: [RGBColor]
     let cloudDensity: Double
     let rainAmount: Double
     let snowAmount: Double
@@ -248,22 +217,24 @@ struct WeatherRenderState {
     let bottomAtmosphereColor: RGBColor
     let reduceMotion: Bool
     let movementScale: Double
-    let sunMoonColor: RGBColor
 
     init(weather: WeatherData, date: Date, reduceMotion: Bool, debugOptions: WeatherDebugOptions) {
         let code = weather.weatherCode.lowercased()
+        func matches(_ words: String...) -> Bool {
+            words.contains { code.contains($0) }
+        }
         let cloud = weather.cloudCover.clamped(to: 0...1)
         let normalizedPrecip = weather.precipitationIntensity.clamped(to: 0...5) / 5
-        let thunder = code.contains("thunder") || code.contains("storm") || code.contains("hurricane")
-        let snow = code.contains("snow") || code.contains("sleet") || code.contains("flurr") || code.contains("wintry")
-        let rain = code.contains("rain") || code.contains("drizzle") || code.contains("shower") || thunder || normalizedPrecip > 0.03
-        let fog = code.contains("fog") || code.contains("haze") || code.contains("smok") || code.contains("dust")
+        let thunder = matches("thunder", "storm", "hurricane")
+        let snow = matches("snow", "sleet", "flurr", "wintry")
+        let rain = matches("rain", "drizzle", "shower") || thunder || normalizedPrecip > 0.03
+        let fog = matches("fog", "haze", "smok", "dust")
         let golden = Self.goldenProgress(weather: weather, date: date)
         let nightAmount = 1 - weather.daylightBlend
         let overcast = max(cloud - 0.42, 0) / 0.58
         let storm = thunder ? max(0.48, normalizedPrecip) : 0
 
-        let base = Self.palette(
+        skyPalette = Self.palette(
             isDay: weather.isDay,
             golden: golden,
             overcast: overcast,
@@ -273,8 +244,6 @@ struct WeatherRenderState {
             storm: storm
         )
 
-        skyPalette = base.sky
-        horizonPalette = base.horizon
         cloudDensity = max(cloud, fog ? 0.74 : 0)
         rainAmount = rain && !snow ? max(normalizedPrecip, 0.24) : 0
         snowAmount = snow ? max(normalizedPrecip, 0.52) : 0
@@ -291,17 +260,10 @@ struct WeatherRenderState {
             : rain || thunder ? RGBColor(0.58, 0.64, 0.66) : RGBColor(0.97, 0.98, 0.96)
         self.reduceMotion = reduceMotion
         movementScale = reduceMotion ? 0.08 : debugOptions.animationSpeedMultiplier.clamped(to: 0...12)
-        sunMoonColor = isNight
-            ? RGBColor(0.74, 0.84, 0.98)
-            : RGBColor(1.0, 0.88, 0.54).blended(with: RGBColor(1.0, 0.47, 0.20), amount: golden)
     }
 
     func motionTime(_ date: Date, scale: Double) -> Double {
         date.timeIntervalSinceReferenceDate * scale * movementScale
-    }
-
-    func sunMoonPosition(in size: CGSize) -> CGPoint {
-        Self.celestialPoint(progress: sunMoonProgress, golden: goldenHourProgress, isNight: isNight, in: size)
     }
 
     static func celestialPoint(progress: Double, golden: Double, isNight: Bool, in size: CGSize) -> CGPoint {
@@ -325,28 +287,23 @@ struct WeatherRenderState {
             let hour = Calendar.current.component(.hour, from: date)
             return (Double(hour) / 24).clamped(to: 0...1)
         }
-        if weather.isDay {
-            let span = max(1, sunset.timeIntervalSince(sunrise))
-            return (date.timeIntervalSince(sunrise) / span).clamped(to: 0...1)
-        }
+        let day: TimeInterval = 24 * 3600
         let start: Date
         let end: Date
-        if date < sunrise {
-            start = sunset.addingTimeInterval(-24 * 3600)
-            end = sunrise
+        if weather.isDay {
+            (start, end) = (sunrise, sunset)
+        } else if date < sunrise {
+            (start, end) = (sunset.addingTimeInterval(-day), sunrise)
         } else {
-            start = sunset
-            end = sunrise.addingTimeInterval(24 * 3600)
+            (start, end) = (sunset, sunrise.addingTimeInterval(day))
         }
-        let span = max(1, end.timeIntervalSince(start))
-        return (date.timeIntervalSince(start) / span).clamped(to: 0...1)
+        return (date.timeIntervalSince(start) / max(1, end.timeIntervalSince(start))).clamped(to: 0...1)
     }
 
     private static func goldenProgress(weather: WeatherData, date: Date) -> Double {
         let window: TimeInterval = 100 * 60
-        let sunrise = weather.sunrise.map { max(0, 1 - abs(date.timeIntervalSince($0)) / window) } ?? 0
-        let sunset = weather.sunset.map { max(0, 1 - abs(date.timeIntervalSince($0)) / window) } ?? 0
-        return max(sunrise, sunset).clamped(to: 0...1)
+        let nearest = [weather.sunrise, weather.sunset].compactMap(\.self).map { abs(date.timeIntervalSince($0)) }.min()
+        return max(0, 1 - (nearest ?? window) / window)
     }
 
     private static func palette(
@@ -357,7 +314,7 @@ struct WeatherRenderState {
         snow: Double,
         fog: Double,
         storm: Double
-    ) -> (sky: [RGBColor], horizon: [RGBColor]) {
+    ) -> [RGBColor] {
         let clearDay = [
             RGBColor(0.08, 0.30, 0.56), RGBColor(0.16, 0.46, 0.73), RGBColor(0.42, 0.68, 0.86),
             RGBColor(0.15, 0.40, 0.66), RGBColor(0.42, 0.66, 0.82), RGBColor(0.71, 0.84, 0.90),
@@ -398,12 +355,14 @@ struct WeatherRenderState {
         palette = blend(palette, with: sunset, amount: golden)
         let dim = isDay ? 1 : 0.34 + golden * 0.66
         let snowDim = isDay ? 1 : 0.42 + golden * 0.58
-        palette = blend(palette, with: overcastPalette.map { $0.scaled(by: dim) }, amount: overcast)
-        palette = blend(palette, with: rainPalette.map { $0.scaled(by: dim) }, amount: rain)
-        palette = blend(palette, with: snowPalette.map { $0.scaled(by: snowDim) }, amount: snow)
-        palette = blend(palette, with: fogPalette.map { $0.scaled(by: dim) }, amount: fog)
-        palette = blend(palette, with: rainPalette.map { $0.scaled(by: dim) }, amount: storm)
-        return (palette, [palette[0], palette[4], palette[8]])
+        let layers = [
+            (overcastPalette, dim, overcast), (rainPalette, dim, rain), (snowPalette, snowDim, snow),
+            (fogPalette, dim, fog), (rainPalette, dim, storm)
+        ]
+        for (colors, brightness, amount) in layers {
+            palette = blend(palette, with: colors.map { $0.scaled(by: brightness) }, amount: amount)
+        }
+        return palette
     }
 
     private static func blend(_ lhs: [RGBColor], with rhs: [RGBColor], amount: Double) -> [RGBColor] {
@@ -444,36 +403,20 @@ enum WeatherSeed {
     static func value(_ seed: Double, _ salt: Double) -> Double {
         abs(sin(seed * 12.9898 + salt * 78.233) * 43758.5453).truncatingRemainder(dividingBy: 1)
     }
+
+    static func value(_ seed: Double, _ salt: Double, in range: ClosedRange<Double>) -> Double {
+        range.lowerBound + value(seed, salt) * (range.upperBound - range.lowerBound)
+    }
 }
 
 #Preview("Clear day") {
-    WeatherBackgroundView(weather: .preview(code: "clear", cloud: 0.04, precip: 0, hour: 13, isDay: true))
+    WeatherBackgroundView(weather: WeatherLabScene.clear.weather(at: .midday))
 }
 
 #Preview("Rain") {
-    WeatherBackgroundView(weather: .preview(code: "rain", cloud: 0.85, precip: 1.2, hour: 15, isDay: true))
+    WeatherBackgroundView(weather: WeatherLabScene.rain.weather(at: .midday))
 }
 
 #Preview("Night") {
-    WeatherBackgroundView(weather: .preview(code: "clear", cloud: 0.1, precip: 0, hour: 23, isDay: false))
-}
-
-private extension WeatherData {
-    static func preview(code: String, cloud: Double, precip: Double, hour: Int, isDay: Bool) -> WeatherData {
-        let calendar = Calendar.current
-        let base = Date()
-        let sunrise = calendar.date(bySettingHour: 6, minute: 0, second: 0, of: base)
-        let sunset = calendar.date(bySettingHour: 20, minute: 0, second: 0, of: base)
-        return WeatherData(
-            weatherCode: code,
-            cloudCover: cloud,
-            precipitationIntensity: precip,
-            isDay: isDay,
-            sunrise: sunrise,
-            sunset: sunset,
-            date: calendar.date(bySettingHour: hour, minute: 0, second: 0, of: base) ?? base,
-            locationName: "Preview",
-            windSpeed: 4
-        )
-    }
+    WeatherBackgroundView(weather: WeatherLabScene.clear.weather(at: .night))
 }

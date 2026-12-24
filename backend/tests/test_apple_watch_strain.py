@@ -37,27 +37,24 @@ def heart_rates(prefix: str, start: str, minutes: int, every_seconds: int, bpm: 
     ]
 
 
-def workout(record_id: str, start: str, minutes: int, activity: str, source=WATCH) -> dict:
+def record(record_id: str, start: str, minutes: int, source=WATCH, **fields) -> dict:
     begin = at(start)
     return {
         "id": record_id,
         "start": begin.isoformat(),
         "end": (begin + timedelta(minutes=minutes)).isoformat(),
         "source": source,
-        "workout": {"activity_type": activity, "duration_seconds": minutes * 60},
+        **fields,
     }
+
+
+def workout(record_id: str, start: str, minutes: int, activity: str, source=WATCH) -> dict:
+    details = {"activity_type": activity, "duration_seconds": minutes * 60}
+    return record(record_id, start, minutes, source, workout=details)
 
 
 def amount(record_id: str, start: str, minutes: int, value: float, unit: str) -> dict:
-    begin = at(start)
-    return {
-        "id": record_id,
-        "start": begin.isoformat(),
-        "end": (begin + timedelta(minutes=minutes)).isoformat(),
-        "value": value,
-        "unit": unit,
-        "source": WATCH,
-    }
+    return record(record_id, start, minutes, value=value, unit=unit)
 
 
 def athlete(session):
@@ -69,7 +66,8 @@ def athlete(session):
     return client, user
 
 
-def strain_for(session, user_id: str) -> DailyScore:
+def rebuilt_strain(session, user_id: str) -> DailyScore:
+    sync_tasks.rebuild_scores(user_id, "2026-11-09", "2026-11-09")
     session.expire_all()
     return session.scalar(
         select(DailyScore).where(
@@ -83,9 +81,7 @@ def test_workout_heart_rate_builds_minute_level_strain(session) -> None:
     upload(client, WORKOUT, [workout("W1", "2026-11-09T07:00:00+00:00", 30, "running")])
     upload(client, HEART_RATE, heart_rates("hr", "2026-11-09T07:00:00+00:00", 30, 5, 160))
 
-    sync_tasks.rebuild_scores(user.id, "2026-11-09", "2026-11-09")
-    strain = strain_for(session, user.id)
-    cardio = strain.components["cardio_load"]
+    cardio = rebuilt_strain(session, user.id).components["cardio_load"]
 
     assert session.scalars(select(MetricMinuteRollup).where(MetricMinuteRollup.user_id == user.id)).all()
     assert cardio["workout_load_points"] > 0
@@ -98,8 +94,7 @@ def test_sparse_background_heart_rate_adds_no_invented_minutes(session) -> None:
     upload(client, HEART_RATE, heart_rates("bg", "2026-11-09T09:00:00+00:00", 240, 300, 120))
     upload(client, STEPS, [amount(f"S{index}", f"2026-11-09T{9 + index // 60:02d}:{index % 60:02d}:00+00:00", 1, 90, "count") for index in range(0, 240, 5)])
 
-    sync_tasks.rebuild_scores(user.id, "2026-11-09", "2026-11-09")
-    cardio = strain_for(session, user.id).components["cardio_load"]
+    cardio = rebuilt_strain(session, user.id).components["cardio_load"]
 
     assert cardio["general_activity_load_points"] == 0
     assert cardio["covered_minutes"] == 0

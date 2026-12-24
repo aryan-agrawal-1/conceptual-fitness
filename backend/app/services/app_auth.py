@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, contains_eager
 
 from app.core.config import get_settings
-from app.core.security import generate_app_token, token_digest, utcnow, verify_token_digest
+from app.core.security import (
+    aware,
+    expires_in,
+    generate_app_token,
+    token_digest,
+    utcnow,
+    verify_token_digest,
+)
 from app.models import AppAccessToken, AppAuthCode, AppRefreshToken, AppSession, User
 from app.services.device_keys import DeviceKeyError, auth_code_transcript, verify_signature
 
@@ -40,17 +47,17 @@ def create_app_auth_code(
     device_public_key: str | None = None,
     source_session_id: str | None = None,
 ) -> str:
-    settings = get_settings()
     code = generate_app_token()
-    app_code = AppAuthCode(
-        user_id=user_id,
-        code_hash=token_digest(code),
-        device_id_hash=device_id_hash,
-        device_public_key=device_public_key,
-        source_session_id=source_session_id,
-        expires_at=utcnow() + timedelta(minutes=settings.app_auth_code_ttl_minutes),
+    session.add(
+        AppAuthCode(
+            user_id=user_id,
+            code_hash=token_digest(code),
+            device_id_hash=device_id_hash,
+            device_public_key=device_public_key,
+            source_session_id=source_session_id,
+            expires_at=expires_in(get_settings().app_auth_code_ttl_minutes),
+        )
     )
-    session.add(app_code)
     session.commit()
     return code
 
@@ -63,12 +70,14 @@ def exchange_auth_code(
     signature: str | None = None,
     user_agent: str | None = None,
 ) -> TokenPair:
-    app_code = _get_auth_code(session, code)
+    app_code = session.scalar(
+        select(AppAuthCode).where(AppAuthCode.code_hash == token_digest(code))
+    )
     now = utcnow()
     if (
         app_code is None
         or app_code.consumed_at is not None
-        or _aware(app_code.expires_at) < now
+        or aware(app_code.expires_at) < now
         or not verify_token_digest(device_id, app_code.device_id_hash)
     ):
         raise AppAuthError("Invalid or expired authorization code")
@@ -95,17 +104,14 @@ def exchange_auth_code(
     if consumed.rowcount != 1:
         session.rollback()
         raise AppAuthError("Invalid or expired authorization code")
-    app_session = AppSession(
+    token_pair = _open_session(
+        session,
         user_id=app_code.user_id,
         device_id_hash=app_code.device_id_hash,
         device_public_key=app_code.device_public_key,
-        expires_at=now + timedelta(days=get_settings().refresh_token_ttl_days),
-        last_used_at=now,
-        user_agent=(user_agent or "")[:256] or None,
+        user_agent=user_agent,
+        now=now,
     )
-    session.add(app_session)
-    session.flush()
-    token_pair = _issue_token_pair(session, app_session)
     if app_code.source_session_id:
         source_session = session.get(AppSession, app_code.source_session_id)
         if (
@@ -141,9 +147,9 @@ def refresh_tokens(
         or user is None
         or user.deletion_scheduled_for is not None
         or app_session.revoked_at is not None
-        or _aware(token.expires_at) < now
-        or (app_session is not None and _aware(app_session.expires_at) < now)
-        or (app_session is not None and not verify_token_digest(device_id, app_session.device_id_hash))
+        or aware(token.expires_at) < now
+        or aware(app_session.expires_at) < now
+        or not verify_token_digest(device_id, app_session.device_id_hash)
     )
     if compromised:
         if app_session is not None:
@@ -184,13 +190,13 @@ def authenticate_access_token_with_session(
     if credentials is None:
         raise AppAuthError("Invalid or expired token")
     token_revoked_at, token_expires_at, app_session, user = credentials
-    if token_revoked_at is not None or _aware(token_expires_at) < now:
+    if token_revoked_at is not None or aware(token_expires_at) < now:
         raise AppAuthError("Invalid or expired token")
-    if app_session.revoked_at is not None or _aware(app_session.expires_at) < now:
+    if app_session.revoked_at is not None or aware(app_session.expires_at) < now:
         raise AppAuthError("Invalid or expired token")
     if user.deletion_scheduled_for is not None:
         raise AppAuthError("Invalid or expired token")
-    if app_session.last_used_at is None or now - _aware(app_session.last_used_at) >= LAST_USED_RESOLUTION:
+    if app_session.last_used_at is None or now - aware(app_session.last_used_at) >= LAST_USED_RESOLUTION:
         app_session.last_used_at = now
         session.add(app_session)
         session.commit()
@@ -226,16 +232,12 @@ def revoke_session(session: Session, app_session: AppSession) -> None:
     now = utcnow()
     app_session.revoked_at = app_session.revoked_at or now
     session.add(app_session)
-    session.execute(
-        update(AppAccessToken)
-        .where(AppAccessToken.session_id == app_session.id, AppAccessToken.revoked_at.is_(None))
-        .values(revoked_at=now)
-    )
-    session.execute(
-        update(AppRefreshToken)
-        .where(AppRefreshToken.session_id == app_session.id, AppRefreshToken.revoked_at.is_(None))
-        .values(revoked_at=now)
-    )
+    for token in (AppAccessToken, AppRefreshToken):
+        session.execute(
+            update(token)
+            .where(token.session_id == app_session.id, token.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
 
 
 def create_session_for_device(
@@ -249,10 +251,30 @@ def create_session_for_device(
     user = session.get(User, user_id, with_for_update=True, populate_existing=True)
     if user is None or user.deletion_scheduled_for is not None:
         raise AppAuthError("Account is unavailable")
-    now = utcnow()
-    app_session = AppSession(
+    token_pair = _open_session(
+        session,
         user_id=user_id,
         device_id_hash=device_id_digest(device_id),
+        device_public_key=device_public_key,
+        user_agent=user_agent,
+        now=utcnow(),
+    )
+    session.commit()
+    return token_pair
+
+
+def _open_session(
+    session: Session,
+    *,
+    user_id: str,
+    device_id_hash: str,
+    device_public_key: str | None,
+    user_agent: str | None,
+    now: datetime,
+) -> TokenPair:
+    app_session = AppSession(
+        user_id=user_id,
+        device_id_hash=device_id_hash,
         device_public_key=device_public_key,
         expires_at=now + timedelta(days=get_settings().refresh_token_ttl_days),
         last_used_at=now,
@@ -260,9 +282,7 @@ def create_session_for_device(
     )
     session.add(app_session)
     session.flush()
-    token_pair = _issue_token_pair(session, app_session)
-    session.commit()
-    return token_pair
+    return _issue_token_pair(session, app_session)
 
 
 def _issue_token_pair(session: Session, app_session: AppSession) -> TokenPair:
@@ -271,23 +291,25 @@ def _issue_token_pair(session: Session, app_session: AppSession) -> TokenPair:
     refresh_token = generate_app_token()
     access_expires_at = utcnow() + timedelta(minutes=settings.access_token_ttl_minutes)
     refresh_expires_at = min(
-        _aware(app_session.expires_at),
+        aware(app_session.expires_at),
         utcnow() + timedelta(days=settings.refresh_token_ttl_days),
     )
-    access = AppAccessToken(
-        session_id=app_session.id,
-        user_id=app_session.user_id,
-        token_hash=token_digest(access_token),
-        expires_at=access_expires_at,
+    session.add(
+        AppAccessToken(
+            session_id=app_session.id,
+            user_id=app_session.user_id,
+            token_hash=token_digest(access_token),
+            expires_at=access_expires_at,
+        )
     )
-    refresh = AppRefreshToken(
-        session_id=app_session.id,
-        user_id=app_session.user_id,
-        token_hash=token_digest(refresh_token),
-        expires_at=refresh_expires_at,
+    session.add(
+        AppRefreshToken(
+            session_id=app_session.id,
+            user_id=app_session.user_id,
+            token_hash=token_digest(refresh_token),
+            expires_at=refresh_expires_at,
+        )
     )
-    session.add(access)
-    session.add(refresh)
     session.flush()
     return TokenPair(
         access_token=access_token,
@@ -298,17 +320,7 @@ def _issue_token_pair(session: Session, app_session: AppSession) -> TokenPair:
     )
 
 
-def _get_auth_code(session: Session, code: str) -> AppAuthCode | None:
-    return session.scalar(select(AppAuthCode).where(AppAuthCode.code_hash == token_digest(code)))
-
-
 def _get_refresh_token(session: Session, refresh_token: str) -> AppRefreshToken | None:
     return session.scalar(
         select(AppRefreshToken).where(AppRefreshToken.token_hash == token_digest(refresh_token))
     )
-
-
-def _aware(value):
-    if value.tzinfo is None:
-        return value.replace(tzinfo=utcnow().tzinfo)
-    return value

@@ -75,7 +75,6 @@ class BehaviourMap:
     substance_inputs: tuple[str, ...] = ("alcohol", "nicotine", "cannabis", "other_substances")
     frequent_shift_share: float = 0.25
     shift_rest_days: int = 2
-    alcohol_marker_units: float = 7.0
 
     def input(self, input_id: str) -> InputDefinition:
         return next(item for item in self.inputs if item.id == input_id)

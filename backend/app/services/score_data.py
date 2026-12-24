@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable
 from datetime import date, timedelta
 from functools import wraps
+from operator import attrgetter
 from typing import Any
 
-from sqlalchemy import and_, func, inspect, literal, or_, select, union_all
-from sqlalchemy.orm import Session, load_only
-from sqlalchemy.orm.attributes import flag_modified
+from sqlalchemy import Select, and_, func, inspect, literal, or_, select, union_all
+from sqlalchemy.orm import Session, join, load_only
+from sqlalchemy.orm.attributes import InstrumentedAttribute, flag_modified
 
 from app.models import (
     DailyBaseline,
@@ -23,6 +23,7 @@ from app.models import (
     RawHealthRecord,
     SleepSession,
     StrainTarget,
+    UserProfile,
     Workout,
     WorkoutExercise,
     WorkoutSet,
@@ -75,6 +76,7 @@ ORDERED_SOURCE_COLUMNS = (
         for column in SOURCE_COLUMNS[2:]
     ),
 )
+SourceKey = tuple[str, str | None, Any]
 IDENTITY_COLUMNS = {
     "id",
     "user_id",
@@ -89,9 +91,10 @@ IDENTITY_COLUMNS = {
 
 
 class ScoreData:
-    def __init__(self, session: Session, user_id: str, start: date) -> None:
+    def __init__(self, session: Session, profile: UserProfile, start: date) -> None:
         self.session = session
-        self.user_id = user_id
+        self.profile = profile
+        self.user_id = profile.user_id
         self.start = start
         self.loaded_through = start - ONE_DAY
         self.cache: dict[tuple[Any, ...], Any] = {}
@@ -102,7 +105,7 @@ class ScoreData:
         self.first_sleep_day: date | None = None
         self.sleep_burden: tuple[date, float, float] | None = None
         self.record_sources: dict[str, tuple[str, str | None, str | None]] = {}
-        self.metric_sources: dict[tuple[str, str | None, date], Counter[str]] = {}
+        self.metric_sources: dict[SourceKey, Counter[str]] = {}
         self.sleep_sdnn_sources: dict[str, Counter[str]] = {}
         self.skin_temperatures: dict[date, list[float]] = defaultdict(list)
         self.average_skin_temperatures: dict[date, float] = {}
@@ -137,6 +140,9 @@ class ScoreData:
         self.load_workouts(start, end)
         self.loaded_through = end
 
+    def between(self, column: InstrumentedAttribute, start: date, end: date) -> tuple[Any, ...]:
+        return column.class_.user_id == self.user_id, column >= start, column <= end
+
     def load_summaries(self, start: date, end: date) -> None:
         rows = self.session.execute(
             select(
@@ -149,11 +155,7 @@ class ScoreData:
                 DailySummary.hrv_sdnn,
                 DailySummary.oxygen_saturation,
                 DailySummary.respiratory_rate,
-            ).where(
-                DailySummary.user_id == self.user_id,
-                DailySummary.summary_date >= start,
-                DailySummary.summary_date <= end,
-            )
+            ).where(*self.between(DailySummary.summary_date, start, end))
         )
         self.summaries.update((row.summary_date, row) for row in rows)
 
@@ -179,14 +181,9 @@ class ScoreData:
 
     def load_contexts(self, start: date, end: date) -> None:
         contexts = self.session.scalars(
-            select(DailyContext).where(
-                DailyContext.user_id == self.user_id,
-                DailyContext.context_date >= start,
-                DailyContext.context_date <= end,
-            )
+            select(DailyContext).where(*self.between(DailyContext.context_date, start, end))
         )
-        for context in contexts:
-            self.contexts[context.context_date].append(context)
+        append_by("context_date", contexts, self.contexts)
 
     def load_earlier_sleeps(self, before: date) -> None:
         self.add_sleeps(
@@ -205,11 +202,7 @@ class ScoreData:
 
     def load_sleeps(self, start: date, end: date) -> None:
         sleeps = self.session.scalars(
-            select(SleepSession).where(
-                SleepSession.user_id == self.user_id,
-                SleepSession.civil_date >= start,
-                SleepSession.civil_date <= end,
-            )
+            select(SleepSession).where(*self.between(SleepSession.civil_date, start, end))
         ).all()
         self.add_sleeps(sleeps)
         record_ids = [sleep.raw_record_id for sleep in sleeps if sleep.raw_record_id]
@@ -221,43 +214,22 @@ class ScoreData:
                 RawHealthRecord.source_device,
             ).where(RawHealthRecord.id.in_(record_ids))
         )
-        for record_id, connection_id, platform, device in sources:
-            self.record_sources[record_id] = (connection_id, platform, device)
+        self.record_sources.update((record_id, tuple(source)) for record_id, *source in sources)
 
     def add_sleeps(self, sleeps: Iterable[Any]) -> None:
-        for sleep in sleeps:
-            self.sleeps[sleep.civil_date].append(sleep)
-        self.first_sleep_day = min((day for day, items in self.sleeps.items() if items), default=None)
+        append_by("civil_date", sleeps, self.sleeps)
+        self.first_sleep_day = min(self.sleeps, default=None)
 
     def load_metric_sources(self, start: date, end: date) -> None:
-        group = (
-            MetricSample.metric,
-            MetricSample.measurement_type,
+        sources, tied = self.counted_sources_by(
             MetricSample.civil_date,
-            *SOURCE_COLUMNS,
+            MetricSample,
+            MetricSample.metric.in_(SOURCED_METRICS),
+            *self.between(MetricSample.civil_date, start, end),
         )
-        rows = self.session.execute(
-            select(*group, func.count())
-            .outerjoin(RawHealthRecord, MetricSample.raw_record_id == RawHealthRecord.id)
-            .where(
-                MetricSample.user_id == self.user_id,
-                MetricSample.metric.in_(SOURCED_METRICS),
-                MetricSample.civil_date >= start,
-                MetricSample.civil_date <= end,
-            )
-            .group_by(*group)
-        )
-        sources = counted_sources(rows)
-        tied = {key for key, counts in sources.items() if is_tied(counts)}
         if tied:
             rows = self.session.execute(
-                select(
-                    MetricSample.metric,
-                    MetricSample.measurement_type,
-                    MetricSample.civil_date,
-                    *ORDERED_SOURCE_COLUMNS,
-                    literal(1),
-                ).where(
+                samples_in_stored_order(MetricSample.civil_date).where(
                     MetricSample.user_id == self.user_id,
                     MetricSample.metric.in_({metric for metric, _, _ in tied}),
                     MetricSample.civil_date.in_({day for _, _, day in tied}),
@@ -274,57 +246,53 @@ class ScoreData:
             self.load_sleep_sdnn_sources(start, end)
 
     def load_sleep_sdnn_sources(self, start: date, end: date) -> None:
-        during_sleep = (
-            MetricSample.user_id == self.user_id,
-            MetricSample.metric == HRV_METRIC,
-            MetricSample.measurement_type == SDNN,
-            MetricSample.observed_at >= SleepSession.start_time,
-            MetricSample.observed_at <= SleepSession.end_time,
+        samples_during_sleep = join(
+            SleepSession,
+            MetricSample,
+            and_(
+                MetricSample.user_id == self.user_id,
+                MetricSample.metric == HRV_METRIC,
+                MetricSample.measurement_type == SDNN,
+                MetricSample.observed_at >= SleepSession.start_time,
+                MetricSample.observed_at <= SleepSession.end_time,
+            ),
         )
-        group = (MetricSample.metric, MetricSample.measurement_type, SleepSession.id, *SOURCE_COLUMNS)
-        rows = self.session.execute(
-            select(*group, func.count())
-            .select_from(SleepSession)
-            .join(MetricSample, and_(*during_sleep))
-            .outerjoin(RawHealthRecord, MetricSample.raw_record_id == RawHealthRecord.id)
-            .where(
-                SleepSession.user_id == self.user_id,
-                SleepSession.civil_date >= start,
-                SleepSession.civil_date <= end,
-            )
-            .group_by(*group)
+        sources, tied = self.counted_sources_by(
+            SleepSession.id,
+            samples_during_sleep,
+            *self.between(SleepSession.civil_date, start, end),
         )
-        sources = counted_sources(rows)
-        tied = [key for key, counts in sources.items() if is_tied(counts)]
         if tied:
+            samples = samples_in_stored_order(SleepSession.id).select_from(samples_during_sleep)
             rows = self.session.execute(
-                union_all(
-                    *(
-                        select(
-                            MetricSample.metric,
-                            MetricSample.measurement_type,
-                            SleepSession.id,
-                            *ORDERED_SOURCE_COLUMNS,
-                            literal(1),
-                        )
-                        .select_from(SleepSession)
-                        .join(MetricSample, and_(*during_sleep))
-                        .where(SleepSession.id == sleep_id)
-                        for _, _, sleep_id in tied
-                    )
-                )
+                union_all(*(samples.where(SleepSession.id == sleep_id) for _, _, sleep_id in tied))
             )
             sources.update(counted_sources(rows))
         self.sleep_sdnn_sources.update(
             (sleep_id, counts) for (_, _, sleep_id), counts in sources.items()
         )
 
+    def counted_sources_by(
+        self,
+        key: InstrumentedAttribute,
+        samples: Any,
+        *conditions: Any,
+    ) -> tuple[dict[SourceKey, Counter[str]], list[SourceKey]]:
+        group = (MetricSample.metric, MetricSample.measurement_type, key, *SOURCE_COLUMNS)
+        rows = self.session.execute(
+            select(*group, func.count())
+            .select_from(samples)
+            .outerjoin(RawHealthRecord, MetricSample.raw_record_id == RawHealthRecord.id)
+            .where(*conditions)
+            .group_by(*group)
+        )
+        sources = counted_sources(rows)
+        return sources, [source for source, counts in sources.items() if is_tied(counts)]
+
     def load_skin_temperatures(self, start: date, end: date) -> None:
         in_range = (
-            MetricSample.user_id == self.user_id,
             MetricSample.metric == SKIN_TEMPERATURE,
-            MetricSample.civil_date >= start,
-            MetricSample.civil_date <= end,
+            *self.between(MetricSample.civil_date, start, end),
         )
         for day, value in self.session.execute(
             select(MetricSample.civil_date, MetricSample.value).where(*in_range)
@@ -335,7 +303,7 @@ class ScoreData:
             .where(*in_range)
             .group_by(MetricSample.civil_date)
         )
-        self.average_skin_temperatures.update((day, value) for day, value in averages)
+        self.average_skin_temperatures.update(tuple(row) for row in averages)
 
     def load_strain_history(self, history_start: date, start: date, end: date) -> None:
         rows = self.session.execute(
@@ -346,11 +314,9 @@ class ScoreData:
                 DailyScore.data_quality,
                 DailyScore.components,
             ).where(
-                DailyScore.user_id == self.user_id,
+                *self.between(DailyScore.score_date, history_start, end + WEEK_REMAINDER),
                 DailyScore.score_type == "strain",
                 DailyScore.algorithm_version == STRAIN_LOAD_VERSION,
-                DailyScore.score_date >= history_start,
-                DailyScore.score_date <= end + WEEK_REMAINDER,
                 or_(DailyScore.score_date < start, DailyScore.score_date > end),
             )
         )
@@ -368,10 +334,10 @@ class ScoreData:
                 DailyBaseline.upper_bound,
                 DailyBaseline.metadata_json,
             ).where(
-                DailyBaseline.user_id == self.user_id,
+                *self.between(
+                    DailyBaseline.baseline_date, before - RECENT_BASELINE_WINDOW, before - ONE_DAY
+                ),
                 DailyBaseline.algorithm_version == BASELINE_VERSION,
-                DailyBaseline.baseline_date >= before - RECENT_BASELINE_WINDOW,
-                DailyBaseline.baseline_date < before,
             )
         )
         self.baselines.update(((row.baseline_date, row.metric), row) for row in rows)
@@ -379,37 +345,29 @@ class ScoreData:
     def load_results(self, start: date, end: date) -> None:
         scores = self.session.scalars(
             select(DailyScore).where(
-                DailyScore.user_id == self.user_id,
+                *self.between(DailyScore.score_date, start, end),
                 DailyScore.algorithm_version.in_(SCORE_VERSIONS.values()),
-                DailyScore.score_date >= start,
-                DailyScore.score_date <= end,
             )
         )
         self.scores.update(((score.score_date, score.score_type), score) for score in scores)
         baselines = self.session.scalars(
             select(DailyBaseline).where(
-                DailyBaseline.user_id == self.user_id,
+                *self.between(DailyBaseline.baseline_date, start, end),
                 DailyBaseline.algorithm_version == BASELINE_VERSION,
-                DailyBaseline.baseline_date >= start,
-                DailyBaseline.baseline_date <= end,
             )
         )
         self.baselines.update(((item.baseline_date, item.metric), item) for item in baselines)
         targets = self.session.scalars(
             select(StrainTarget).where(
-                StrainTarget.user_id == self.user_id,
+                *self.between(StrainTarget.week_start_date, local_week_start(start), end),
                 StrainTarget.algorithm_version == STRAIN_LOAD_VERSION,
-                StrainTarget.week_start_date >= local_week_start(start),
-                StrainTarget.week_start_date <= end,
             )
         )
         self.strain_targets.update((target.week_start_date, target) for target in targets)
 
     def load_activity(self, start: date, end: date) -> None:
-        in_range = (
-            MetricMinuteRollup.user_id == self.user_id,
-            MetricMinuteRollup.civil_date >= start,
-            MetricMinuteRollup.civil_date <= end,
+        rollups = (
+            *self.between(MetricMinuteRollup.civil_date, start, end),
             MetricMinuteRollup.avg_value.is_not(None),
         )
         heart_rates = self.session.execute(
@@ -417,13 +375,12 @@ class ScoreData:
                 MetricMinuteRollup.civil_date,
                 MetricMinuteRollup.bucket_start.label("observed_at"),
                 MetricMinuteRollup.avg_value.label("value"),
-            ).where(*in_range, MetricMinuteRollup.metric == "heart_rate")
+            ).where(*rollups, MetricMinuteRollup.metric == "heart_rate")
         )
-        for row in heart_rates:
-            self.heart_rates[row[0]].append(row)
+        append_by("civil_date", heart_rates, self.heart_rates)
         movement = self.session.execute(
             select(MetricMinuteRollup.civil_date, MetricMinuteRollup.bucket_start).where(
-                *in_range,
+                *rollups,
                 MetricMinuteRollup.metric.in_(("steps", "distance")),
                 MetricMinuteRollup.sum_value > 0,
             )
@@ -445,8 +402,7 @@ class ScoreData:
                 )
                 .order_by(MetricSample.observed_at)
             )
-            for row in samples:
-                self.heart_rates[row[0]].append(row)
+            append_by("civil_date", samples, self.heart_rates)
         intervals = self.session.execute(
             select(
                 MetricInterval.civil_date,
@@ -457,22 +413,17 @@ class ScoreData:
             )
             .join(RawHealthRecord, MetricInterval.raw_record_id == RawHealthRecord.id)
             .where(
-                MetricInterval.user_id == self.user_id,
+                *self.between(MetricInterval.civil_date, start, end),
                 MetricInterval.metric == "time_in_heart_rate_zone",
-                MetricInterval.civil_date >= start,
-                MetricInterval.civil_date <= end,
             )
         )
-        for row in intervals:
-            self.zone_intervals[row.civil_date].append(row)
+        append_by("civil_date", intervals, self.zone_intervals)
 
     def load_workouts(self, start: date, end: date) -> None:
         workouts = self.session.scalars(
             select(Workout)
             .where(
-                Workout.user_id == self.user_id,
-                Workout.civil_date >= start,
-                Workout.civil_date <= end,
+                *self.between(Workout.civil_date, start, end),
                 Workout.status == "completed",
                 Workout.deleted_at.is_(None),
             )
@@ -480,8 +431,7 @@ class ScoreData:
         ).all()
         if not workouts:
             return
-        for workout in workouts:
-            self.workouts[workout.civil_date].append(workout)
+        append_by("civil_date", workouts, self.workouts)
         exercises = self.session.scalars(
             select(WorkoutExercise)
             .where(WorkoutExercise.workout_id.in_([workout.id for workout in workouts]))
@@ -489,8 +439,7 @@ class ScoreData:
         ).all()
         if not exercises:
             return
-        for exercise in exercises:
-            self.exercises[exercise.workout_id].append(exercise)
+        append_by("workout_id", exercises, self.exercises)
         sets = self.session.scalars(
             select(WorkoutSet)
             .where(
@@ -499,8 +448,7 @@ class ScoreData:
             )
             .order_by(WorkoutSet.order_index)
         )
-        for item in sets:
-            self.completed_sets[item.workout_exercise_id].append(item)
+        append_by("workout_exercise_id", sets, self.completed_sets)
         self.load_exercise_history(workouts, exercises)
 
     def load_exercise_history(
@@ -515,7 +463,7 @@ class ScoreData:
                 ExerciseCatalogItem.id.in_(exercise_ids)
             )
         )
-        self.exercise_mechanics.update((item_id, mechanic) for item_id, mechanic in mechanics)
+        self.exercise_mechanics.update(tuple(row) for row in mechanics)
         in_history = (
             Workout.user_id == self.user_id,
             Workout.deleted_at.is_(None),
@@ -569,8 +517,24 @@ class ScoreData:
         self.session.flush()
 
 
-def counted_sources(rows: Iterable[Any]) -> dict[tuple[str, str | None, Any], Counter[str]]:
-    sources: dict[tuple[str, str | None, Any], Counter[str]] = defaultdict(Counter)
+def append_by(attribute: str, items: Iterable[Any], target: dict[Any, list[Any]]) -> None:
+    key = attrgetter(attribute)
+    for item in items:
+        target[key(item)].append(item)
+
+
+def samples_in_stored_order(key: InstrumentedAttribute) -> Select:
+    return select(
+        MetricSample.metric,
+        MetricSample.measurement_type,
+        key,
+        *ORDERED_SOURCE_COLUMNS,
+        literal(1),
+    )
+
+
+def counted_sources(rows: Iterable[Any]) -> dict[SourceKey, Counter[str]]:
+    sources: dict[SourceKey, Counter[str]] = defaultdict(Counter)
     for metric, measurement_type, key, platform, device, connection_id, *record, count in rows:
         if metric != HRV_METRIC:
             measurement_type = None
@@ -588,38 +552,12 @@ def is_tied(counts: Counter[str]) -> bool:
     return len(leaders) == 2 and leaders[0][1] == leaders[1][1]
 
 
-@contextmanager
-def loaded_score_data(session: Session, user_id: str, start: date) -> Iterator[ScoreData]:
-    session.flush()
-    data = ScoreData(session, user_id, start)
-    session.info["score_data"] = data
-    try:
-        yield data
-    finally:
-        del session.info["score_data"]
-
-
-def active_score_data(session: Session) -> ScoreData | None:
-    return session.info.get("score_data")
-
-
-def score_data(session: Session, user_id: str, day: date) -> ScoreData:
-    data = active_score_data(session)
-    if data is None:
-        data = ScoreData(session, user_id, day)
-        data.load_through(day)
-    return data
-
-
 def cached_during_rebuild(calculate: Callable[..., Any]) -> Callable[..., Any]:
     @wraps(calculate)
-    def cached(session: Session, *args: Any) -> Any:
-        data = session.info.get("score_data")
-        if data is None:
-            return calculate(session, *args)
+    def cached(data: ScoreData, *args: Any) -> Any:
         key = (calculate, *args)
         if key not in data.cache:
-            data.cache[key] = calculate(session, *args)
+            data.cache[key] = calculate(data, *args)
         return data.cache[key]
 
     return cached

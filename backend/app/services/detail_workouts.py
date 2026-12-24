@@ -29,6 +29,10 @@ RAW_RECORD = RawHealthRecord.__table__
 WORKOUT = Workout.__table__
 ONE_MINUTE = timedelta(minutes=1)
 SQL_AVERAGE_TOLERANCE = 1e-9
+HEART_RATE_SOURCES = (
+    (MINUTE_ROLLUP, MINUTE_ROLLUP.c.bucket_start, MINUTE_ROLLUP.c.avg_value),
+    (SAMPLE, SAMPLE.c.observed_at, SAMPLE.c.value),
+)
 WORKOUT_COLUMNS = (
     WORKOUT.c.id,
     WORKOUT.c.workout_type,
@@ -67,15 +71,16 @@ def completed_workouts(session, user_id, start, end, limit=None):
     ).all()
 
 
+def from_first_heart_rate_source(load, session, user_id, workouts):
+    loaded = {}
+    for source in HEART_RATE_SOURCES:
+        unmatched = [workout for workout in workouts if workout.id not in loaded]
+        loaded.update(load(session, user_id, unmatched, *source))
+    return loaded
+
+
 def heart_rate_samples_by_workout(session, user_id, workouts):
-    samples = heart_rate_rows(
-        session, user_id, workouts, MINUTE_ROLLUP, MINUTE_ROLLUP.c.bucket_start, MINUTE_ROLLUP.c.avg_value
-    )
-    unmatched = [workout for workout in workouts if workout.id not in samples]
-    samples.update(
-        heart_rate_rows(session, user_id, unmatched, SAMPLE, SAMPLE.c.observed_at, SAMPLE.c.value)
-    )
-    return samples
+    return from_first_heart_rate_source(heart_rate_rows, session, user_id, workouts)
 
 
 def heart_rate_rows(session, user_id, workouts, table, observed_at, value):
@@ -112,15 +117,11 @@ def heart_rate_during_workouts(user_id, workouts, table, observed_at, value):
 
 
 def heart_rate_stats_by_workout(session, user_id, workouts):
-    stats = heart_rate_aggregates(
-        session, user_id, workouts, MINUTE_ROLLUP, MINUTE_ROLLUP.c.bucket_start, MINUTE_ROLLUP.c.avg_value
-    )
-    unmatched = [workout for workout in workouts if workout.id not in stats]
-    stats.update(
-        heart_rate_aggregates(session, user_id, unmatched, SAMPLE, SAMPLE.c.observed_at, SAMPLE.c.value)
-    )
+    stats = from_first_heart_rate_source(heart_rate_aggregates, session, user_id, workouts)
     ambiguous = [
-        workout for workout in workouts if workout.id in stats and rounding_is_ambiguous(stats[workout.id].average)
+        workout
+        for workout in workouts
+        if workout.id in stats and rounding_is_ambiguous(stats[workout.id].average)
     ]
     for workout_id, samples in heart_rate_samples_by_workout(session, user_id, ambiguous).items():
         stats[workout_id] = heart_rate_stats(samples)
@@ -159,6 +160,15 @@ def rounding_is_ambiguous(value):
     return round(value - SQL_AVERAGE_TOLERANCE, 2) != round(value + SQL_AVERAGE_TOLERANCE, 2)
 
 
+def interval_overlaps_workout(user_id, metric):
+    return and_(
+        INTERVAL.c.user_id == user_id,
+        INTERVAL.c.metric == metric,
+        INTERVAL.c.end_time > WORKOUT.c.start_time,
+        INTERVAL.c.start_time < WORKOUT.c.end_time,
+    )
+
+
 def zone_intervals_by_workout(session, user_id, workouts):
     if not workouts:
         return {}
@@ -169,15 +179,7 @@ def zone_intervals_by_workout(session, user_id, workouts):
             INTERVAL.c.end_time,
             RAW_RECORD.c.raw_json["timeInHeartRateZone"].label("zone"),
         )
-        .join(
-            INTERVAL,
-            and_(
-                INTERVAL.c.user_id == user_id,
-                INTERVAL.c.metric == "time_in_heart_rate_zone",
-                INTERVAL.c.end_time > WORKOUT.c.start_time,
-                INTERVAL.c.start_time < WORKOUT.c.end_time,
-            ),
-        )
+        .join(INTERVAL, interval_overlaps_workout(user_id, "time_in_heart_rate_zone"))
         .join(RAW_RECORD, INTERVAL.c.raw_record_id == RAW_RECORD.c.id)
         .where(WORKOUT.c.id.in_([workout.id for workout in workouts]))
     ).all()
@@ -213,18 +215,17 @@ def minute_totals_by_workout(session, user_id, workouts, metric):
                 MINUTE_ROLLUP.c.bucket_start < WORKOUT.c.end_time,
                 MINUTE_ROLLUP.c.bucket_start >= WORKOUT.c.start_time - ONE_MINUTE,
                 MINUTE_ROLLUP.c.bucket_start < max(workout.end_time for workout in workouts),
-                MINUTE_ROLLUP.c.bucket_start >= min(workout.start_time for workout in workouts) - ONE_MINUTE,
+                MINUTE_ROLLUP.c.bucket_start
+                >= min(workout.start_time for workout in workouts) - ONE_MINUTE,
                 MINUTE_ROLLUP.c.sum_value.is_not(None),
             ),
         )
         .where(WORKOUT.c.id.in_([workout.id for workout in workouts]))
     ).all()
-    totals = defaultdict(float)
-    for workout_id, start, end, bucket_start, value in rows:
-        overlap = overlap_seconds(bucket_start, bucket_start + ONE_MINUTE, start, end)
-        if overlap > 0:
-            totals[workout_id] += value * min(1.0, overlap / 60)
-    return {workout_id: total for workout_id, total in totals.items() if total > 0}
+    return overlapping_totals(
+        (workout_id, start, end, bucket_start, bucket_start + ONE_MINUTE, value)
+        for workout_id, start, end, bucket_start, value in rows
+    )
 
 
 def interval_totals_by_workout(session, user_id, workouts, metric):
@@ -239,23 +240,19 @@ def interval_totals_by_workout(session, user_id, workouts, metric):
             INTERVAL.c.end_time,
             INTERVAL.c.value,
         )
-        .join(
-            INTERVAL,
-            and_(
-                INTERVAL.c.user_id == user_id,
-                INTERVAL.c.metric == metric,
-                INTERVAL.c.end_time > WORKOUT.c.start_time,
-                INTERVAL.c.start_time < WORKOUT.c.end_time,
-            ),
-        )
+        .join(INTERVAL, interval_overlaps_workout(user_id, metric))
         .where(WORKOUT.c.id.in_([workout.id for workout in workouts]))
     ).all()
+    return overlapping_totals(rows)
+
+
+def overlapping_totals(rows):
     totals = defaultdict(float)
-    for workout_id, start, end, interval_start, interval_end, value in rows:
-        overlap = overlap_seconds(interval_start, interval_end, start, end)
-        interval_seconds = max(0.0, (interval_end - interval_start).total_seconds())
-        if overlap > 0 and interval_seconds > 0:
-            totals[workout_id] += value * min(1.0, overlap / interval_seconds)
+    for workout_id, start, end, reading_start, reading_end, value in rows:
+        overlap = overlap_seconds(reading_start, reading_end, start, end)
+        if overlap > 0:
+            reading_seconds = (reading_end - reading_start).total_seconds()
+            totals[workout_id] += value * min(1.0, overlap / reading_seconds)
     return {workout_id: total for workout_id, total in totals.items() if total > 0}
 
 

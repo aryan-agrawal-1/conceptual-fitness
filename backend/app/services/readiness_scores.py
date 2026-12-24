@@ -1,44 +1,31 @@
 from __future__ import annotations
 
-
 from datetime import date, timedelta
 from math import log
 from statistics import median
 from typing import Any
-from sqlalchemy.orm import Session
-from app.models import (
-    DailyScore,
-    ScoreStatus,
-    SleepSession,
-    UserProfile,
-)
-from app.services.score_data import (
-    READINESS_SCORE_VERSION,
-    STRAIN_LOAD_VERSION,
-    cached_during_rebuild,
-    score_data,
-)
+
+from app.models import DailyScore, ScoreStatus, SleepSession
+from app.services.hrv import HRV_METRIC
+from app.services.score_data import SKIN_TEMPERATURE, ScoreData, cached_during_rebuild
 from app.services.score_helpers import (
-    _baseline_for_metric,
-    _baseline_value,
+    RESIDUAL_LOAD_WEIGHTS,
+    _apply_caps,
+    _cap,
     _clamp,
     _core_sleep_need_minutes,
     _date_range,
-    _get_or_create_score,
+    _days_before,
     _interpolate_anchors,
-    _main_sleep,
-    _mark_score_waiting,
     _reason,
     _residual_load_exposure,
     _robust_spread,
-    _score_for_day,
-    _set_score,
-    _summary_for_day,
+    _save_score,
 )
 from app.services.sleep_scores import (
     _continuity_score,
     _duration_score,
-    _valid_main_sleep,
+    _scorable_main_sleep,
     _valid_sleep_achieved_minutes,
 )
 
@@ -92,29 +79,42 @@ BURDEN_SCORE_ANCHORS = [
     (4.0, 0.0),
 ]
 
+REQUIRED_BLOCKS = ("sleep_adequacy_debt", "autonomic_recovery", "recent_load_fit")
 
-def _upsert_readiness_score(
-    session: Session,
-    *,
-    user_id: str,
-    profile: UserProfile,
-    day: date,
-) -> DailyScore:
-    score = _get_or_create_score(session, user_id, day, "readiness", READINESS_SCORE_VERSION)
-    sleep = _main_sleep(session, user_id, day)
-    if sleep is None or not _valid_main_sleep(sleep):
-        return _mark_score_waiting(
-            score,
-            unit="score_0_100",
+ANOMALY_PENALTIES = (0.0, 5.0, 12.0)
+IMPAIRED_ANOMALY_EFFECTS = (
+    (0.0, None, None),
+    (10.0, 75.0, "persistent_anomaly_with_impaired_autonomic_recovery"),
+    (18.0, 60.0, "multiple_persistent_anomalies_with_impaired_autonomic_recovery"),
+)
+RESPIRATORY_SIGNALS = (
+    ("respiratory_rate", "high", "respiratory_rate_elevated"),
+    ("oxygen_saturation", "low", "oxygen_saturation_low"),
+)
+TEMPERATURE_SIGNALS = ((SKIN_TEMPERATURE, "high", "skin_temperature_elevated"),)
+
+
+def _upsert_readiness_score(data: ScoreData, day: date) -> DailyScore:
+    sleep = _scorable_main_sleep(data, day)
+    if sleep is None:
+        return _save_score(
+            data,
+            day,
+            "readiness",
             status=ScoreStatus.waiting_for_sleep,
-            reason_code="waiting_for_main_sleep",
-            message="Readiness is waiting for the sleep session that ended on this day.",
+            reasons=[
+                _reason(
+                    "waiting_for_main_sleep",
+                    "info",
+                    "Readiness is waiting for the sleep session that ended on this day.",
+                )
+            ],
         )
 
-    sleep_component = _readiness_sleep_component(session, user_id, profile, day, sleep)
-    autonomic = _autonomic_component(session, user_id, day)
-    load_recovery = _load_recovery_component(session, user_id, day)
-    anomaly = _anomaly_component(session, user_id, day, autonomic)
+    sleep_component = _readiness_sleep_component(data, day, sleep)
+    autonomic = _autonomic_component(data, day)
+    load_recovery = _load_recovery_component(data, day)
+    anomaly = _anomaly_component(data, day, autonomic)
     components = {
         "sleep_adequacy_debt": sleep_component,
         "autonomic_recovery": autonomic,
@@ -123,23 +123,23 @@ def _upsert_readiness_score(
     }
     missing_blocks = [
         key
-        for key in ("sleep_adequacy_debt", "autonomic_recovery", "recent_load_fit")
-        if not isinstance(components.get(key), dict) or components[key].get("score") is None
+        for key in REQUIRED_BLOCKS
+        if components[key] is None or components[key]["score"] is None
     ]
     confidence = _readiness_confidence(components, score_available=not missing_blocks)
     components["confidence"] = confidence
+    inputs = {"main_sleep_id": sleep.id, "uses_same_day_strain": False}
     if missing_blocks:
-        return _set_score(
-            score,
-            value=None,
-            unit="score_0_100",
+        return _save_score(
+            data,
+            day,
+            "readiness",
             status=ScoreStatus.missing_data,
             confidence_phase=confidence["phase"],
             data_quality=confidence["data_quality"],
             components=components,
             inputs={
-                "main_sleep_id": sleep.id,
-                "uses_same_day_strain": False,
+                **inputs,
                 "required_blocks_missing": missing_blocks,
                 "algorithm_config": READINESS_V3_CONFIG,
             },
@@ -154,40 +154,32 @@ def _upsert_readiness_score(
         )
 
     base_readiness = sum(
-        float(components[key]["score"]) * weight
+        components[key]["score"] * weight
         for key, weight in READINESS_V3_CONFIG["base_weights"].items()
     )
     load_penalty = READINESS_V3_CONFIG["load_penalty_weight"] * max(
         0.0,
-        READINESS_V3_CONFIG["load_neutral_score"] - float(load_recovery["score"]),
+        READINESS_V3_CONFIG["load_neutral_score"] - load_recovery["score"],
     )
-    value = _clamp(base_readiness - load_penalty - float(anomaly["penalty"]), 0, 100)
+    value = _clamp(base_readiness - load_penalty - anomaly["penalty"], 0, 100)
     cap_rules = [*sleep_component["readiness_caps"]]
-    duration_ceiling = float(sleep_component["duration_ceiling"])
+    duration_ceiling = sleep_component["duration_ceiling"]
     if value > duration_ceiling:
-        cap_rules.append({"reason": "sleep_duration_ceiling", "value": duration_ceiling})
-    if anomaly.get("readiness_cap") is not None:
-        cap_rules.append(
-            {
-                "reason": anomaly.get("cap_reason") or "illness_anomaly",
-                "value": float(anomaly["readiness_cap"]),
-            }
-        )
-    caps = [cap for cap in cap_rules if value > float(cap["value"])]
-    if cap_rules:
-        value = min(value, *(float(cap["value"]) for cap in cap_rules))
-    value = round(value)
-    return _set_score(
-        score,
-        value=value,
-        unit="score_0_100",
+        cap_rules.append(_cap("sleep_duration_ceiling", duration_ceiling))
+    if anomaly["readiness_cap"] is not None:
+        cap_rules.append(_cap(anomaly["cap_reason"], anomaly["readiness_cap"]))
+    value, caps = _apply_caps(value, cap_rules)
+    return _save_score(
+        data,
+        day,
+        "readiness",
+        value=round(value),
         status=ScoreStatus.scored,
         confidence_phase=confidence["phase"],
         data_quality=confidence["data_quality"],
         components=components,
         inputs={
-            "main_sleep_id": sleep.id,
-            "uses_same_day_strain": False,
+            **inputs,
             "base_readiness": round(base_readiness, 2),
             "load_penalty": round(load_penalty, 2),
             "anomaly_penalty": anomaly["penalty"],
@@ -198,397 +190,274 @@ def _upsert_readiness_score(
     )
 
 
-def _readiness_sleep_component(
-    session: Session,
-    user_id: str,
-    profile: UserProfile,
-    day: date,
-    sleep: SleepSession,
-) -> dict[str, Any]:
-    core_need = _core_sleep_need_minutes(profile, day)
-    achieved = _valid_sleep_achieved_minutes(session, user_id, day, sleep)
-    duration = _duration_score(achieved, core_need)
+def _readiness_sleep_component(data: ScoreData, day: date, sleep: SleepSession) -> dict[str, Any]:
+    weights = READINESS_V3_CONFIG["sleep_weights"]
+    core_need = _core_sleep_need_minutes(data.profile, day)
+    duration = _duration_score(_valid_sleep_achieved_minutes(data, day, sleep), core_need)
     continuity = _continuity_score(sleep)
-    burden = _sleep_burden_state(session, user_id, profile, day)
-    burden_score = _interpolate_anchors(
-        burden["burden_before_latest_shortfall_minutes"] / core_need,
-        BURDEN_SCORE_ANCHORS,
-    )
+    current_burden, previous_burden, missing_nights = _sleep_burden_state(data, day)
+    burden_score = _interpolate_anchors(previous_burden / core_need, BURDEN_SCORE_ANCHORS)
     score = None
-    if burden["precise"]:
-        numerator = (
-            READINESS_V3_CONFIG["sleep_weights"]["duration"] * float(duration["score"])
-            + READINESS_V3_CONFIG["sleep_weights"]["burden"] * burden_score
-        )
-        denominator = (
-            READINESS_V3_CONFIG["sleep_weights"]["duration"]
-            + READINESS_V3_CONFIG["sleep_weights"]["burden"]
-        )
+    if missing_nights < 2:
+        numerator = weights["duration"] * duration["score"] + weights["burden"] * burden_score
+        denominator = weights["duration"] + weights["burden"]
         if continuity is not None:
-            numerator += (
-                READINESS_V3_CONFIG["sleep_weights"]["continuity"] * float(continuity["score"])
-            )
-            denominator += READINESS_V3_CONFIG["sleep_weights"]["continuity"]
+            numerator += weights["continuity"] * continuity["score"]
+            denominator += weights["continuity"]
         score = round(numerator / denominator, 1)
 
-    caps: list[dict[str, Any]] = []
-    if continuity and continuity.get("severe_fragmentation"):
-        caps.append({"reason": "severe_fragmentation", "value": 65.0})
-    duration_ceiling = min(
-        100.0,
-        float(duration["score"]) + READINESS_V3_CONFIG["duration_ceiling_buffer"],
-    )
+    fragmented = continuity is not None and continuity["severe_fragmentation"]
+    ceiling_buffer = READINESS_V3_CONFIG["duration_ceiling_buffer"]
+    duration_ceiling = min(100.0, duration["score"] + ceiling_buffer)
     return {
         "score": score,
         "duration": duration,
         "continuity": continuity,
         "burden_score": round(burden_score, 1),
-        "sleep_burden_minutes": round(burden["current_burden_minutes"], 1),
-        "burden_before_latest_shortfall_minutes": round(
-            burden["burden_before_latest_shortfall_minutes"],
-            1,
-        ),
-        "burden_nights": round(
-            burden["burden_before_latest_shortfall_minutes"] / core_need,
-            3,
-        ),
-        "missing_sleep_nights_7d": burden["missing_nights_7d"],
+        "sleep_burden_minutes": round(current_burden, 1),
+        "burden_before_latest_shortfall_minutes": round(previous_burden, 1),
+        "burden_nights": round(previous_burden / core_need, 3),
+        "missing_sleep_nights_7d": missing_nights,
         "duration_ceiling": round(duration_ceiling, 1),
-        "readiness_caps": caps,
+        "readiness_caps": [_cap("severe_fragmentation", 65.0)] if fragmented else [],
     }
 
 
-def _sleep_burden_state(
-    session: Session,
-    user_id: str,
-    profile: UserProfile,
-    day: date,
-) -> dict[str, Any]:
-    data = score_data(session, user_id, day)
-    if data.first_sleep_day is None or data.first_sleep_day > day:
-        return {
-            "current_burden_minutes": 0.0,
-            "burden_before_latest_shortfall_minutes": 0.0,
-            "missing_nights_7d": 7,
-            "precise": False,
-        }
-
+def _sleep_burden_state(data: ScoreData, day: date) -> tuple[float, float, int]:
     first_day, burden, latest_shortfall = data.sleep_burden or (data.first_sleep_day, 0.0, 0.0)
     for current in _date_range(first_day, day):
-        sleep = _main_sleep(session, user_id, current)
-        if sleep is None or not _valid_main_sleep(sleep):
+        sleep = _scorable_main_sleep(data, current)
+        if sleep is None:
             continue
-        need = _core_sleep_need_minutes(profile, current)
-        achieved = _valid_sleep_achieved_minutes(session, user_id, current, sleep)
+        need = _core_sleep_need_minutes(data.profile, current)
+        achieved = _valid_sleep_achieved_minutes(data, current, sleep)
         latest_shortfall = max(0.0, need - achieved - 30)
         extra_sleep = min(120.0, max(0.0, achieved - need))
         burden = max(0.0, 0.90 * burden + latest_shortfall - 0.50 * extra_sleep)
     data.sleep_burden = (day + timedelta(days=1), burden, latest_shortfall)
 
-    missing_nights = sum(
-        (
-            (sleep := _main_sleep(session, user_id, current)) is None
-            or not _valid_main_sleep(sleep)
-        )
-        for current in _date_range(day - timedelta(days=6), day)
-    )
-    return {
-        "current_burden_minutes": burden,
-        "burden_before_latest_shortfall_minutes": max(0.0, burden - latest_shortfall),
-        "missing_nights_7d": missing_nights,
-        "precise": missing_nights < 2,
-    }
+    recent_nights = _date_range(day - timedelta(days=6), day)
+    missing_nights = sum(_scorable_main_sleep(data, night) is None for night in recent_nights)
+    return burden, max(0.0, burden - latest_shortfall), missing_nights
 
 
-def _autonomic_component(session: Session, user_id: str, day: date) -> dict[str, Any] | None:
-    hrv = _autonomic_metric_component(session, user_id, day, "heart_rate_variability")
-    rhr = _autonomic_metric_component(session, user_id, day, "resting_heart_rate")
-    if hrv is None and rhr is None:
+def _autonomic_component(data: ScoreData, day: date) -> dict[str, Any] | None:
+    hrv = _autonomic_metric_component(data, day, HRV_METRIC)
+    rhr = _autonomic_metric_component(data, day, "resting_heart_rate")
+    available = [component for component in (hrv, rhr) if component is not None]
+    if not available:
         return None
-    if hrv is not None and rhr is not None:
-        score = (
-            READINESS_V3_CONFIG["autonomic_weights"]["hrv"] * float(hrv["score"])
-            + READINESS_V3_CONFIG["autonomic_weights"]["rhr"] * float(rhr["score"])
-        )
+    if len(available) == 2:
+        weights = READINESS_V3_CONFIG["autonomic_weights"]
+        score = weights["hrv"] * hrv["score"] + weights["rhr"] * rhr["score"]
     else:
-        score = float((hrv or rhr or {})["score"])
+        score = available[0]["score"]
     return {
         "score": round(score, 1),
         "hrv": hrv,
         "rhr": rhr,
-        "available_metrics": sum(item is not None for item in (hrv, rhr)),
+        "available_metrics": len(available),
     }
 
 
 def _autonomic_metric_component(
-    session: Session,
-    user_id: str,
+    data: ScoreData,
     day: date,
     metric: str,
 ) -> dict[str, Any] | None:
-    current = _metric_z_for_day(session, user_id, day, metric)
+    current = _metric_z_for_day(data, day, metric)
     if current is None:
         return None
-    recent = []
-    for current_day in _date_range(day - timedelta(days=4), day - timedelta(days=1)):
-        item = _metric_z_for_day(session, user_id, current_day, metric)
-        if item is not None:
-            recent.append(item)
-    recent = [item for item in recent if item["measurement_type"] == current["measurement_type"]][-3:]
-    recent_z = float(median(item["z"] for item in recent)) if recent else float(current["z"])
+    recent = [
+        item["z"]
+        for recent_day in _days_before(day, 4)
+        if (item := _metric_z_for_day(data, recent_day, metric)) is not None
+        and item["measurement_type"] == current["measurement_type"]
+    ][-3:]
+    recent_z = float(median(recent)) if recent else current["z"]
     combined_z = (
-        READINESS_V3_CONFIG["current_autonomic_weight"] * float(current["z"])
+        READINESS_V3_CONFIG["current_autonomic_weight"] * current["z"]
         + READINESS_V3_CONFIG["recent_autonomic_weight"] * recent_z
     )
-    favourable = combined_z if metric == "heart_rate_variability" else -combined_z
-    score = _interpolate_anchors(favourable, AUTONOMIC_SCORE_ANCHORS)
+    favourable = combined_z if metric == HRV_METRIC else -combined_z
     return {
-        "score": round(score, 1),
+        "score": round(_interpolate_anchors(favourable, AUTONOMIC_SCORE_ANCHORS), 1),
         "value": current["value"],
         "baseline": current["baseline"],
         "spread": current["spread"],
-        "current_z": round(float(current["z"]), 3),
+        "current_z": round(current["z"], 3),
         "recent_z": round(recent_z, 3),
         "favourable_deviation": round(favourable, 3),
         "adverse_deviation": round(max(0.0, -favourable), 3),
         "recent_valid_nights": len(recent),
         "reference_days": current["reference_days"],
-        "measurement_type": current.get("measurement_type"),
+        "measurement_type": current["measurement_type"],
     }
 
 
+def _established_baseline(data: ScoreData, day: date, metric: str) -> Any | None:
+    baseline = data.baselines.get((day, metric))
+    if baseline is None or baseline.median_value is None or baseline.valid_day_count < 7:
+        return None
+    return baseline
+
+
 @cached_during_rebuild
-def _metric_z_for_day(
-    session: Session,
-    user_id: str,
-    day: date,
-    metric: str,
-) -> dict[str, Any] | None:
-    summary = _summary_for_day(session, user_id, day)
-    value = getattr(summary, metric, None) if summary is not None else None
-    baseline = _baseline_for_metric(session, user_id, day, metric)
-    if (
-        value is None
-        or baseline is None
-        or baseline.median_value is None
-        or baseline.valid_day_count < 7
-    ):
+def _metric_z_for_day(data: ScoreData, day: date, metric: str) -> dict[str, Any] | None:
+    summary = data.summaries.get(day)
+    value = getattr(summary, metric, None)
+    baseline = _established_baseline(data, day, metric)
+    if value is None or baseline is None:
         return None
     metadata = baseline.metadata_json or {}
-    if metric == "heart_rate_variability":
+    value, centre = float(value), float(baseline.median_value)
+    if metric == HRV_METRIC:
         if summary.heart_rate_variability_type != metadata.get("hrv_measurement_type"):
             return None
-        if value <= 0 or baseline.median_value <= 0:
+        if value <= 0 or centre <= 0:
             return None
         spread = float(metadata.get("log_spread") or 0)
-        if spread <= 0:
-            return None
-        z_value = (log(float(value)) - log(float(baseline.median_value))) / spread
+        deviation = log(value) - log(centre)
     else:
         spread = float(baseline.spread_value or 0)
-        if spread <= 0:
-            return None
-        z_value = (float(value) - float(baseline.median_value)) / spread
+        deviation = value - centre
+    if spread <= 0:
+        return None
     return {
-        "z": z_value,
-        "value": float(value),
-        "baseline": float(baseline.median_value),
+        "z": deviation / spread,
+        "value": value,
+        "baseline": centre,
         "spread": spread,
         "reference_days": baseline.valid_day_count,
         "measurement_type": metadata.get("hrv_measurement_type"),
     }
 
 
-def _load_recovery_component(session: Session, user_id: str, day: date) -> dict[str, Any] | None:
-    cardio = _load_channel_component(session, user_id, day, "cardio")
-    muscular = _load_channel_component(session, user_id, day, "muscular")
-    if cardio is None and muscular is None:
+def _load_recovery_component(data: ScoreData, day: date) -> dict[str, Any] | None:
+    cardio = _load_channel_component(data, day, "cardio")
+    muscular = _load_channel_component(data, day, "muscular")
+    available = [component for component in (cardio, muscular) if component is not None]
+    if not available:
         return None
-    channel_scores = [
-        float(component["score"]) for component in (cardio, muscular) if component is not None
-    ]
-    if len(channel_scores) == 2:
-        lower, higher = sorted(channel_scores)
+    score = available[0]["score"]
+    if len(available) == 2:
+        lower, higher = sorted(component["score"] for component in available)
         score = (
             READINESS_V3_CONFIG["affected_load_weight"] * lower
             + READINESS_V3_CONFIG["better_load_weight"] * higher
         )
-    else:
-        score = channel_scores[0]
     return {
         "score": round(score, 1),
         "cardio": cardio,
         "muscular": muscular,
-        "available_channels": len(channel_scores),
-        "valid_strain_days": max(
-            (
-                int(component["reference_days"])
-                for component in (cardio, muscular)
-                if component is not None
-            ),
-            default=0,
-        ),
-        "local_readiness_warnings": _local_muscle_warnings(session, user_id, day),
+        "available_channels": len(available),
+        "valid_strain_days": max(component["reference_days"] for component in available),
+        "local_readiness_warnings": _local_muscle_warnings(data, day),
     }
 
 
-def _load_channel_component(
-    session: Session,
-    user_id: str,
-    day: date,
-    channel: str,
-) -> dict[str, Any] | None:
-    exposure = _residual_load_exposure(session, user_id, day, channel)
-    baseline = _baseline_for_metric(session, user_id, day, f"{channel}_residual_exposure")
-    if (
-        exposure is None
-        or baseline is None
-        or baseline.median_value is None
-        or baseline.valid_day_count < 7
-    ):
+def _load_channel_component(data: ScoreData, day: date, channel: str) -> dict[str, Any] | None:
+    exposure = _residual_load_exposure(data, day, channel)
+    baseline = _established_baseline(data, day, f"{channel}_residual_exposure")
+    if exposure is None or baseline is None:
         return None
+    residual, daily_loads = exposure
+    centre = float(baseline.median_value)
     spread = float(baseline.spread_value or 0)
-    if spread <= 0:
-        if exposure[0] > float(baseline.median_value):
-            return None
-        z_value = 0.0
+    if spread > 0:
+        adverse = max(0.0, (residual - centre) / spread)
+    elif residual <= centre:
+        adverse = 0.0
     else:
-        z_value = (exposure[0] - float(baseline.median_value)) / spread
-    adverse = max(0.0, z_value)
-    score = _interpolate_anchors(adverse, LOAD_SCORE_ANCHORS)
+        return None
     return {
-        "score": round(score, 1),
-        "residual_exposure": round(exposure[0], 3),
-        "daily_loads": [round(value, 3) for value in exposure[1]],
-        "baseline": round(float(baseline.median_value), 3),
+        "score": round(_interpolate_anchors(adverse, LOAD_SCORE_ANCHORS), 1),
+        "residual_exposure": round(residual, 3),
+        "daily_loads": [round(value, 3) for value in daily_loads],
+        "baseline": round(centre, 3),
         "spread": round(spread, 3),
         "adverse_deviation": round(adverse, 3),
         "reference_days": baseline.valid_day_count,
     }
 
 
-def _local_muscle_warnings(
-    session: Session,
-    user_id: str,
-    day: date,
-) -> list[dict[str, Any]]:
-    current = _local_muscle_residuals(session, user_id, day)
+def _local_muscle_warnings(data: ScoreData, day: date) -> list[dict[str, Any]]:
+    current = _local_muscle_residuals(data, day)
     if current is None:
         return []
-    history: dict[str, list[float]] = {muscle: [] for muscle in current}
-    for reference_day in _date_range(day - timedelta(days=60), day - timedelta(days=1)):
-        residuals = _local_muscle_residuals(session, user_id, reference_day)
-        if residuals is None:
-            continue
-        for muscle in history:
-            history[muscle].append(residuals.get(muscle, 0.0))
-
+    history = [
+        residuals
+        for reference_day in _days_before(day, 60)
+        if (residuals := _local_muscle_residuals(data, reference_day)) is not None
+    ][-28:]
+    if len(history) < 7:
+        return []
     warnings = []
     for muscle, exposure in current.items():
-        values = history[muscle][-28:] if len(history[muscle]) >= 28 else history[muscle]
-        if len(values) < 7:
-            continue
-        centre = float(median(values))
+        values = [residuals.get(muscle, 0.0) for residuals in history]
         spread = _robust_spread(values)
         if spread <= 0:
             continue
-        adverse = max(0.0, (exposure - centre) / spread)
-        if adverse <= 2:
-            continue
-        warnings.append(
-            {
-                "muscle": muscle,
-                "level": "very_reduced" if adverse > 3 else "reduced",
-                "adverse_deviation": round(adverse, 2),
-                "residual_exposure": round(exposure, 2),
-            }
-        )
+        adverse = (exposure - float(median(values))) / spread
+        if adverse > 2:
+            warnings.append(
+                {
+                    "muscle": muscle,
+                    "level": "very_reduced" if adverse > 3 else "reduced",
+                    "adverse_deviation": round(adverse, 2),
+                    "residual_exposure": round(exposure, 2),
+                }
+            )
     return sorted(warnings, key=lambda item: item["adverse_deviation"], reverse=True)
 
 
 @cached_during_rebuild
-def _local_muscle_residuals(
-    session: Session,
-    user_id: str,
-    day: date,
-) -> dict[str, float] | None:
-    if _residual_load_exposure(session, user_id, day, "muscular") is None:
+def _local_muscle_residuals(data: ScoreData, day: date) -> dict[str, float] | None:
+    if _residual_load_exposure(data, day, "muscular") is None:
         return None
-    weights = (0.50, 0.30, 0.20)
-    daily = [
-        _local_muscle_loads_for_day(session, user_id, day - timedelta(days=offset))
-        for offset in range(1, 4)
-    ]
-    muscles = {muscle for values in daily for muscle in values}
+    daily = [_local_muscle_loads(data, day - timedelta(days=offset)) for offset in range(1, 4)]
+    weights = RESIDUAL_LOAD_WEIGHTS["muscular"]
     return {
-        muscle: sum(weight * values.get(muscle, 0.0) for weight, values in zip(weights, daily))
-        for muscle in muscles
+        muscle: sum(weight * loads.get(muscle, 0.0) for weight, loads in zip(weights, daily))
+        for muscle in {muscle for loads in daily for muscle in loads}
     }
 
 
-def _local_muscle_loads_for_day(
-    session: Session,
-    user_id: str,
-    day: date,
-) -> dict[str, float]:
-    score = _score_for_day(session, user_id, day, "strain", STRAIN_LOAD_VERSION)
-    muscular = (score.components or {}).get("muscular_load") if score is not None else None
-    workouts = muscular.get("workouts") if isinstance(muscular, dict) else None
+def _local_muscle_loads(data: ScoreData, day: date) -> dict[str, float]:
     totals: dict[str, float] = {}
-    for workout in workouts or []:
-        local_points = workout.get("local_muscle_points")
-        if not isinstance(local_points, dict):
-            continue
-        for muscle, value in local_points.items():
-            if isinstance(value, (int, float)):
-                totals[str(muscle)] = totals.get(str(muscle), 0.0) + float(value)
+    for workout in data.scores[day, "strain"].components["muscular_load"].get("workouts") or []:
+        for muscle, points in (workout.get("local_muscle_points") or {}).items():
+            totals[muscle] = totals.get(muscle, 0.0) + points
     return totals
 
 
 def _anomaly_component(
-    session: Session,
-    user_id: str,
+    data: ScoreData,
     day: date,
     autonomic: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    respiratory = _respiratory_group(session, user_id, day)
-    temperature = _temperature_group(session, user_id, day)
-    impaired_autonomic = bool(autonomic and float(autonomic["score"]) < 70)
-    active_groups = sum(group["active"] for group in (respiratory, temperature))
-    penalty = 0.0
-    cap = None
-    cap_reason = None
-    if active_groups == 1:
-        penalty = 10.0 if impaired_autonomic else 5.0
-        if impaired_autonomic:
-            cap = 75.0
-            cap_reason = "persistent_anomaly_with_impaired_autonomic_recovery"
-    elif active_groups == 2:
-        penalty = 18.0 if impaired_autonomic else 12.0
-        if impaired_autonomic:
-            cap = 60.0
-            cap_reason = "multiple_persistent_anomalies_with_impaired_autonomic_recovery"
+    respiratory = _anomaly_group(data, day, RESPIRATORY_SIGNALS)
+    temperature = _anomaly_group(data, day, TEMPERATURE_SIGNALS)
+    impaired_autonomic = autonomic is not None and autonomic["score"] < 70
+    active_groups = respiratory["active"] + temperature["active"]
+    penalty, cap, cap_reason = ANOMALY_PENALTIES[active_groups], None, None
+    if impaired_autonomic:
+        penalty, cap, cap_reason = IMPAIRED_ANOMALY_EFFECTS[active_groups]
 
-    summary = _summary_for_day(session, user_id, day)
-    severe_oxygen = bool(
-        summary
-        and summary.oxygen_saturation is not None
-        and float(summary.oxygen_saturation) < 90
+    summary = data.summaries.get(day)
+    oxygen = summary.oxygen_saturation if summary else None
+    severe_oxygen = oxygen is not None and oxygen < 90
+    explicit_illness = any(
+        context.context_type == "illness" for context in data.contexts.get(day, [])
     )
-    explicit_illness = _has_context(session, user_id, day, "illness")
-    if severe_oxygen or explicit_illness:
-        cap = min(cap or 100.0, 40.0)
-        cap_reason = "severe_oxygen_warning" if severe_oxygen else "explicit_illness"
-    anomalies = [
-        signal
-        for group in (respiratory, temperature)
-        for signal in group["signals"]
-    ]
+    anomalies = [*respiratory["signals"], *temperature["signals"]]
     if impaired_autonomic:
         anomalies.append("autonomic_recovery_impaired")
     if explicit_illness:
+        cap, cap_reason = 40.0, "explicit_illness"
         anomalies.append("illness_tag")
     if severe_oxygen:
+        cap, cap_reason = 40.0, "severe_oxygen_warning"
         anomalies.append("oxygen_saturation_severe")
     return {
         "penalty": penalty,
@@ -602,99 +471,40 @@ def _anomaly_component(
     }
 
 
-def _respiratory_group(session: Session, user_id: str, day: date) -> dict[str, Any]:
-    respiratory = _metric_alert(session, user_id, day, "respiratory_rate", "high")
-    oxygen = _metric_alert(session, user_id, day, "oxygen_saturation", "low")
-    respiratory_previous = _metric_alert(
-        session,
-        user_id,
-        day - timedelta(days=1),
-        "respiratory_rate",
-        "high",
-    )
-    oxygen_previous = _metric_alert(
-        session,
-        user_id,
-        day - timedelta(days=1),
-        "oxygen_saturation",
-        "low",
-    )
-    persistent = (
-        respiratory["crossed"] and respiratory_previous["crossed"]
-    ) or (oxygen["crossed"] and oxygen_previous["crossed"])
-    concordant = respiratory["crossed"] and oxygen["crossed"]
-    signals = []
-    if respiratory["crossed"]:
-        signals.append("respiratory_rate_elevated")
-    if oxygen["crossed"]:
-        signals.append("oxygen_saturation_low")
+def _anomaly_group(
+    data: ScoreData,
+    day: date,
+    signals: tuple[tuple[str, str, str], ...],
+) -> dict[str, Any]:
+    previous_day = day - timedelta(days=1)
+    current = [_crossed_alert(data, day, metric, direction) for metric, direction, _ in signals]
+    previous = [
+        _crossed_alert(data, previous_day, metric, direction) for metric, direction, _ in signals
+    ]
+    persistent = any(now and before for now, before in zip(current, previous))
+    concordant = len(signals) > 1 and all(current)
     return {
-        "active": bool(persistent or concordant),
-        "persistent": bool(persistent),
-        "current_night_concordant": bool(concordant),
-        "signals": signals,
-        "complete": respiratory["valid"] and oxygen["valid"],
-    }
-
-
-def _temperature_group(session: Session, user_id: str, day: date) -> dict[str, Any]:
-    current = _metric_alert(session, user_id, day, "skin_temperature_variation", "high")
-    previous = _metric_alert(
-        session,
-        user_id,
-        day - timedelta(days=1),
-        "skin_temperature_variation",
-        "high",
-    )
-    persistent = current["crossed"] and previous["crossed"]
-    return {
-        "active": bool(persistent),
-        "persistent": bool(persistent),
-        "current_night_concordant": False,
-        "signals": ["skin_temperature_elevated"] if current["crossed"] else [],
-        "complete": current["valid"],
+        "active": persistent or concordant,
+        "persistent": persistent,
+        "current_night_concordant": concordant,
+        "signals": [name for (_, _, name), crossed in zip(signals, current) if crossed],
+        "complete": None not in current,
     }
 
 
 @cached_during_rebuild
-def _metric_alert(
-    session: Session,
-    user_id: str,
-    day: date,
-    metric: str,
-    direction: str,
-) -> dict[str, Any]:
-    baseline = _baseline_for_metric(session, user_id, day, metric)
-    if metric == "skin_temperature_variation":
-        value = score_data(session, user_id, day).average_skin_temperatures.get(day)
+def _crossed_alert(data: ScoreData, day: date, metric: str, direction: str) -> bool | None:
+    baseline = data.baselines.get((day, metric))
+    if metric == SKIN_TEMPERATURE:
+        value = data.average_skin_temperatures.get(day)
     else:
-        summary = _summary_for_day(session, user_id, day)
-        value = getattr(summary, metric, None) if summary is not None else None
-    boundary = (
-        baseline.upper_bound
-        if baseline is not None and direction == "high"
-        else baseline.lower_bound if baseline is not None else None
-    )
-    valid = (
-        value is not None
-        and boundary is not None
-        and baseline is not None
-        and baseline.valid_day_count >= 7
-    )
-    crossed = bool(
-        valid
-        and (
-            float(value) > float(boundary)
-            if direction == "high"
-            else float(value) < float(boundary)
-        )
-    )
-    return {
-        "valid": valid,
-        "crossed": crossed,
-        "value": float(value) if value is not None else None,
-        "boundary": float(boundary) if boundary is not None else None,
-    }
+        value = getattr(data.summaries.get(day), metric, None)
+    if value is None or baseline is None or baseline.valid_day_count < 7:
+        return None
+    boundary = baseline.upper_bound if direction == "high" else baseline.lower_bound
+    if boundary is None:
+        return None
+    return value > boundary if direction == "high" else value < boundary
 
 
 def _readiness_confidence(
@@ -702,46 +512,36 @@ def _readiness_confidence(
     *,
     score_available: bool,
 ) -> dict[str, Any]:
-    sleep = components.get("sleep_adequacy_debt") or {}
-    autonomic = components.get("autonomic_recovery") or {}
-    load = components.get("recent_load_fit") or {}
-    anomaly = components.get("illness_anomaly_context") or {}
-    reference_days = [
-        int(item["reference_days"])
-        for item in (
-            autonomic.get("hrv"),
-            autonomic.get("rhr"),
-            load.get("cardio"),
-            load.get("muscular"),
-        )
-        if isinstance(item, dict) and isinstance(item.get("reference_days"), int)
-    ]
-    minimum_reference_days = min(reference_days, default=0)
+    sleep = components["sleep_adequacy_debt"]
+    autonomic = components["autonomic_recovery"] or {}
+    load = components["recent_load_fit"] or {}
+    references = (
+        autonomic.get("hrv"),
+        autonomic.get("rhr"),
+        load.get("cardio"),
+        load.get("muscular"),
+    )
+    minimum_reference_days = min(
+        (item["reference_days"] for item in references if item is not None), default=0
+    )
     supporting_missing = sum(
         (
-            sleep.get("continuity") is None,
-            int(autonomic.get("available_metrics") or 0) < 2,
-            int(load.get("available_channels") or 0) < 2,
-            not anomaly.get("optional_groups_complete", False),
-            int(sleep.get("missing_sleep_nights_7d") or 0) > 0,
+            sleep["continuity"] is None,
+            autonomic.get("available_metrics", 0) < 2,
+            load.get("available_channels", 0) < 2,
+            not components["illness_anomaly_context"]["optional_groups_complete"],
+            sleep["missing_sleep_nights_7d"] > 0,
         )
     )
     if not score_available:
-        level = "calibrating"
         phase = "provisional" if minimum_reference_days else "missing"
-        data_quality = "weak"
+        level, data_quality = "calibrating", "weak"
     elif minimum_reference_days >= 28 and supporting_missing == 0:
-        level = "high"
-        phase = "personalized"
-        data_quality = "strong"
+        level, phase, data_quality = "high", "personalized", "strong"
     elif minimum_reference_days >= 14 or supporting_missing <= 1:
-        level = "moderate"
-        phase = "calibrating"
-        data_quality = "moderate"
+        level, phase, data_quality = "moderate", "calibrating", "moderate"
     else:
-        level = "low"
-        phase = "provisional"
-        data_quality = "weak"
+        level, phase, data_quality = "low", "provisional", "weak"
     return {
         "level": level,
         "phase": phase,
@@ -751,80 +551,42 @@ def _readiness_confidence(
     }
 
 
-def _adjusted_sleep_need_minutes(
-    session: Session,
-    user_id: str,
-    profile: UserProfile,
-    day: date,
-) -> int:
-    base = max(420, min(540, profile.sleep_target_minutes or 480))
-    yesterday = _score_for_day(
-        session,
-        user_id,
-        day - timedelta(days=1),
-        "strain",
-        STRAIN_LOAD_VERSION,
-    )
-    baseline = _baseline_value(session, user_id, day, "strain_load")
-    if yesterday and yesterday.value is not None and baseline and yesterday.value > baseline * 1.5:
-        return min(570, base + 30)
-    return base
-
-
-def _has_context(session: Session, user_id: str, day: date, context_type: str) -> bool:
-    contexts = score_data(session, user_id, day).contexts.get(day, [])
-    return any(context.context_type == context_type for context in contexts)
-
-
 def _readiness_reasons(
     components: dict[str, Any],
     caps: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     reasons = []
-    for key in ("sleep_adequacy_debt", "autonomic_recovery", "recent_load_fit"):
-        component = components[key]
-        if key == "recent_load_fit":
-            if component["score"] < READINESS_V3_CONFIG["load_neutral_score"]:
-                reasons.append(
-                    _reason(
-                        "readiness_recent_load_fit_low",
-                        "medium",
-                        "Recent load reduced readiness.",
-                    )
-                )
-            continue
-        if component["score"] < 70:
-            reasons.append(_reason(f"readiness_{key}_low", "medium", f"{key} reduced readiness."))
-        elif component["score"] >= 90:
-            reasons.append(
-                _reason(f"readiness_{key}_strong", "low", f"{key} supported readiness.", "positive")
-            )
-    anomaly = components["illness_anomaly_context"]
-    if anomaly["penalty"] > 0:
-        reasons.insert(
-            0,
+    if caps:
+        reasons.append(
+            _reason("readiness_cap", "high", "A severe recovery signal capped readiness.")
+        )
+    if components["illness_anomaly_context"]["penalty"] > 0:
+        reasons.append(
             _reason(
                 "readiness_anomaly_modifier",
                 "high",
                 "Persistent or concordant recovery signals reduced readiness.",
-            ),
+            )
         )
-    warnings = components["recent_load_fit"].get("local_readiness_warnings") or []
-    if warnings:
+    for key in ("sleep_adequacy_debt", "autonomic_recovery"):
+        score = components[key]["score"]
+        if score < 70:
+            reasons.append(_reason(f"readiness_{key}_low", "medium", f"{key} reduced readiness."))
+        elif score >= 90:
+            reasons.append(
+                _reason(f"readiness_{key}_strong", "low", f"{key} supported readiness.", "positive")
+            )
+    load = components["recent_load_fit"]
+    if load["score"] < READINESS_V3_CONFIG["load_neutral_score"]:
+        reasons.append(
+            _reason("readiness_recent_load_fit_low", "medium", "Recent load reduced readiness.")
+        )
+    if load["local_readiness_warnings"]:
         reasons.append(
             _reason(
                 "readiness_local_muscular_warning",
                 "medium",
                 "One or more muscle groups still carry elevated residual load.",
             )
-        )
-    if caps:
-        reasons.insert(
-            0,
-            _reason(
-                "readiness_cap",
-                "high",
-                "A severe recovery signal capped readiness.",
-            ),
         )
     return reasons[:4]

@@ -11,10 +11,10 @@ enum EarthLand {
     static let points: [EarthPoint] = {
         var points: [EarthPoint] = []
         for (row, bits) in grid.enumerated() {
-            let latitude = (90 - (Double(row) + 0.5) * 180 / Double(grid.count)) * .pi / 180
-            let stride = max(1, Int((1 / max(cos(latitude), 0.05)).rounded()))
+            let rowLatitude = latitude(ofRow: row)
+            let stride = max(1, Int((1 / max(cos(rowLatitude), 0.05)).rounded()))
             for column in Swift.stride(from: 0, to: columns, by: stride) where bits[column] {
-                points.append(EarthPoint(latitude: latitude, longitude: ((Double(column) + 0.5) * 360 / Double(columns) - 180) * .pi / 180))
+                points.append(EarthPoint(latitude: rowLatitude, longitude: longitude(ofColumn: column)))
             }
         }
         return points
@@ -25,11 +25,16 @@ enum EarthLand {
         let column = min(columns - 1, max(0, Int((degrees + 180) / 360 * Double(columns))))
         let rows = grid.indices.sorted { abs($0 - 16) < abs($1 - 16) }
         let row = rows.first { grid[$0][column] } ?? 16
-        return EarthPoint(
-            latitude: (90 - (Double(row) + 0.5) * 180 / Double(grid.count)) * .pi / 180,
-            longitude: ((Double(column) + 0.5) * 360 / Double(columns) - 180) * .pi / 180
-        )
+        return EarthPoint(latitude: latitude(ofRow: row), longitude: longitude(ofColumn: column))
     }()
+
+    private static func latitude(ofRow row: Int) -> Double {
+        (90 - (Double(row) + 0.5) * 180 / Double(grid.count)) * .pi / 180
+    }
+
+    private static func longitude(ofColumn column: Int) -> Double {
+        ((Double(column) + 0.5) * 360 / Double(columns) - 180) * .pi / 180
+    }
 
     private static let grid: [[Bool]] = rows.map { row in
         row.flatMap { digit -> [Bool] in

@@ -14,7 +14,6 @@ struct Experiment: Decodable, Equatable, Identifiable {
     let outcomeLabel: String
     let title: String
     let changeText: String
-    let usualText: String
     let status: String
     let startDate: String
     let endDate: String
@@ -27,7 +26,6 @@ struct Experiment: Decodable, Equatable, Identifiable {
 
     var isActive: Bool { status == "active" }
     var isOffTrack: Bool { status == "off_track" }
-    var hasStarted: Bool { today != nil }
 
     func plan(on day: String) -> ExperimentDay? {
         guard isActive else { return nil }
@@ -67,7 +65,6 @@ struct ExperimentResult: Decodable, Equatable {
     let status: String
     let changeDays: Int
     let usualDays: Int
-    let minimumDays: Int
     let difference: Double?
     let unit: String
     let benefit: String?

@@ -8,15 +8,14 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AwareDatetime, Field, StrictBool, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.security import utcnow
-from app.journal import JournalModel, ManualJournalResponse
+from app.core.security import aware, utcnow
+from app.journal import JournalModel, ManualJournalResponse, require_known_timezone
 from app.models import JournalCompletion, JournalEntry, JournalPreference, JournalState, User
 from app.services.health_dates import get_or_create_profile, local_date_for_profile
 from app.services.journal_catalogue import (
@@ -98,11 +97,7 @@ class CompletionMutation(JournalMutation):
     @field_validator("timezone")
     @classmethod
     def known_timezone(cls, value: str) -> str:
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError) as exc:
-            raise ValueError("Unknown timezone") from exc
-        return value
+        return require_known_timezone(value)
 
 
 class JournalSync(JournalModel):
@@ -111,11 +106,10 @@ class JournalSync(JournalModel):
     completions: list[CompletionMutation] = Field(default_factory=list, max_length=100)
 
 
-def aware(value: datetime) -> datetime:
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+JournalRow = JournalEntry | JournalPreference | JournalCompletion
 
 
-def wins(mutation: JournalMutation, row: JournalEntry | JournalPreference | JournalCompletion) -> bool:
+def wins(mutation: JournalMutation, row: JournalRow) -> bool:
     return (mutation.edited_at, mutation.mutation_id) > (aware(row.edited_at), row.mutation_id)
 
 
@@ -136,15 +130,21 @@ def completion_payload(row: JournalCompletion) -> dict:
                 edited_at=aware(row.edited_at), mutation_id=row.mutation_id, revision=row.revision)
 
 
+def saved_row(session: Session, model: type[JournalRow], user_id: str, **key) -> JournalRow | None:
+    return session.scalar(select(model).filter_by(user_id=user_id, **key))
+
+
+def oldest_first(mutations: list[JournalMutation]) -> list[JournalMutation]:
+    return sorted(mutations, key=lambda item: (item.edited_at, item.mutation_id))
+
+
 def apply_completion(session: Session, state: JournalState, user_id: str, mutation: CompletionMutation) -> dict:
     """The current state is last-write-wins; the earliest completion always survives.
 
     Later edits can make a day incomplete without losing the moment it was first completed,
     which is what lets streak calculation keep days already earned.
     """
-    row = session.scalar(select(JournalCompletion).where(
-        JournalCompletion.user_id == user_id, JournalCompletion.journal_date == mutation.journal_date,
-    ))
+    row = saved_row(session, JournalCompletion, user_id, journal_date=mutation.journal_date)
     newer = row is None or wins(mutation, row)
     earlier = row is not None and mutation.first_completed_at < aware(row.first_completed_at)
     if newer or earlier:
@@ -193,10 +193,8 @@ def apply_sync(session: Session, user_id: str, payload: JournalSync) -> dict:
         session.add(state)
     acknowledgements = []
     inputs_toggled = False
-    for mutation in sorted(payload.preferences, key=lambda item: (item.edited_at, item.mutation_id)):
-        row = session.scalar(select(JournalPreference).where(
-            JournalPreference.user_id == user_id, JournalPreference.key == mutation.key,
-        ))
+    for mutation in oldest_first(payload.preferences):
+        row = saved_row(session, JournalPreference, user_id, key=mutation.key)
         if row is None or wins(mutation, row):
             state.revision += 1
             if row is None:
@@ -216,13 +214,11 @@ def apply_sync(session: Session, user_id: str, payload: JournalSync) -> dict:
     ) if row.key.startswith("opt_in:")}
     known = {item.id for item in CATALOGUE_V1.behaviours}
     changed_days = set()
-    for mutation in sorted(payload.entries, key=lambda item: (item.edited_at, item.mutation_id)):
+    for mutation in oldest_first(payload.entries):
         if mutation.behaviour_id not in known:
             raise ValueError("unknown_behaviour")
-        row = session.scalar(select(JournalEntry).where(
-            JournalEntry.user_id == user_id, JournalEntry.journal_date == mutation.journal_date,
-            JournalEntry.behaviour_id == mutation.behaviour_id,
-        ))
+        row = saved_row(session, JournalEntry, user_id, journal_date=mutation.journal_date,
+                        behaviour_id=mutation.behaviour_id)
         if row is None or wins(mutation, row):
             normalized = None if mutation.deleted else normalize_journal_response(
                 mutation.response, opted_in_categories=opted_in,
@@ -241,7 +237,7 @@ def apply_sync(session: Session, user_id: str, payload: JournalSync) -> dict:
                 changed_days.add(mutation.journal_date)
             session.flush()
         acknowledgements.append(entry_payload(row))
-    for mutation in sorted(payload.completions, key=lambda item: (item.edited_at, item.mutation_id)):
+    for mutation in oldest_first(payload.completions):
         acknowledgements.append(apply_completion(session, state, user_id, mutation))
     if inputs_toggled and not changed_days:
         state.analysis_revision += 1
@@ -258,18 +254,14 @@ def apply_sync(session: Session, user_id: str, payload: JournalSync) -> dict:
 
 def changes(session: Session, user_id: str, after: int, limit: int) -> dict:
     lock_account(session, user_id)
-    entries = session.scalars(select(JournalEntry).where(
-        JournalEntry.user_id == user_id, JournalEntry.revision > after,
-    ).order_by(JournalEntry.revision).limit(limit + 1)).all()
-    preferences = session.scalars(select(JournalPreference).where(
-        JournalPreference.user_id == user_id, JournalPreference.revision > after,
-    ).order_by(JournalPreference.revision).limit(limit + 1)).all()
-    completions = session.scalars(select(JournalCompletion).where(
-        JournalCompletion.user_id == user_id, JournalCompletion.revision > after,
-    ).order_by(JournalCompletion.revision).limit(limit + 1)).all()
-    rows = sorted([*(entry_payload(row) for row in entries),
-                   *(preference_payload(row) for row in preferences),
-                   *(completion_payload(row) for row in completions)], key=lambda row: row["revision"])
+    payloads = {JournalEntry: entry_payload, JournalPreference: preference_payload,
+                JournalCompletion: completion_payload}
+    rows = []
+    for model, payload in payloads.items():
+        rows += [payload(row) for row in session.scalars(select(model).where(
+            model.user_id == user_id, model.revision > after,
+        ).order_by(model.revision).limit(limit + 1))]
+    rows.sort(key=lambda row: row["revision"])
     page = rows[:limit]
     cursor = page[-1]["revision"] if page else after
     return dict(changes=page, cursor=cursor, has_more=len(rows) > limit,

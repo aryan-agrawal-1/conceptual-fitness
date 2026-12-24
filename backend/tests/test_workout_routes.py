@@ -1,53 +1,34 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 
 from fastapi.testclient import TestClient
 
 from app.main import app
 from app.models import (
-    DailySummary,
     HealthConnection,
     MetricInterval,
-    MetricSample,
     RawHealthRecord,
     User,
-    UserProfile,
     Workout,
     WorkoutExercise,
     WorkoutSet,
 )
-
-
-def _dt(day: date, hour: int, minute: int = 0) -> datetime:
-    return datetime.combine(day, datetime.min.time(), tzinfo=UTC) + timedelta(
-        hours=hour,
-        minutes=minute,
-    )
-
-
-def _user(session) -> User:
-    user = User()
-    session.add(user)
-    session.flush()
-    session.add(
-        UserProfile(
-            user_id=user.id,
-            timezone="UTC",
-            birth_year=1990,
-            sleep_target_minutes=480,
-        )
-    )
-    session.flush()
-    return user
+from tests.health_data import (
+    add_sample,
+    add_summary,
+    add_user_with_profile,
+    get_payload,
+    moment,
+)
 
 
 def _workout(session, user: User, day: date, raw_summary: dict | None = None) -> Workout:
     workout = Workout(
         user_id=user.id,
         workout_type="run",
-        start_time=_dt(day, 8),
-        end_time=_dt(day, 8, 40),
+        start_time=moment(day, 8),
+        end_time=moment(day, 8, 40),
         civil_date=day,
         duration_seconds=2400,
         raw_summary=raw_summary or {},
@@ -58,7 +39,7 @@ def _workout(session, user: User, day: date, raw_summary: dict | None = None) ->
 
 
 def test_workout_list_returns_enriched_provider_zone_summary(session, auth_headers) -> None:
-    user = _user(session)
+    user = add_user_with_profile(session)
     day = date(2026, 6, 19)
     workout = _workout(
         session,
@@ -78,47 +59,35 @@ def test_workout_list_returns_enriched_provider_zone_summary(session, auth_heade
         },
     )
     for index, bpm in enumerate((120, 130, 150)):
-        session.add(
-            MetricSample(
-                user_id=user.id,
-                metric="heart_rate",
-                observed_at=workout.start_time + timedelta(minutes=index * 10),
-                civil_date=day,
-                value=bpm,
-                unit="bpm",
-            )
-        )
+        add_sample(session, user, workout.start_time + timedelta(minutes=index * 10), bpm)
     session.commit()
 
-    response = TestClient(app).get(
-        f"/workouts?start={day}&end={day}",
-        headers=auth_headers(user),
-    )
+    [payload] = get_payload(auth_headers(user), "/workouts", start=day, end=day)
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload[0]["id"] == workout.id
-    assert payload[0]["distance_meters"] == 5000.0
-    assert payload[0]["active_calories"] == 420.0
-    assert payload[0]["heart_rate"]["average_bpm"] == 133.33
-    assert payload[0]["zone_source"] == "provider_workout_summary"
-    assert [zone["zone"] for zone in payload[0]["heart_rate_zones"]] == [
+    assert payload["id"] == workout.id
+    assert payload["distance_meters"] == 5000.0
+    assert payload["active_calories"] == 420.0
+    assert payload["heart_rate"]["average_bpm"] == 133.33
+    assert payload["zone_source"] == "provider_workout_summary"
+    assert [zone["zone"] for zone in payload["heart_rate_zones"]] == [
         "zone_1",
         "zone_2",
         "zone_3",
         "zone_4",
     ]
-    assert [zone["minutes"] for zone in payload[0]["heart_rate_zones"]] == [
+    assert [zone["minutes"] for zone in payload["heart_rate_zones"]] == [
         5.0,
         20.0,
         10.0,
         5.0,
     ]
-    assert payload[0]["intensity"] == "moderate"
+    assert payload["intensity"] == "moderate"
 
 
-def test_workout_detail_uses_time_in_zone_intervals_when_provider_zones_missing(session, auth_headers) -> None:
-    user = _user(session)
+def test_workout_detail_uses_time_in_zone_intervals_when_provider_zones_missing(
+    session, auth_headers
+) -> None:
+    user = add_user_with_profile(session)
     day = date(2026, 6, 19)
     account = HealthConnection(user_id=user.id, external_user_id="health-id", granted_scopes=[])
     session.add(account)
@@ -140,29 +109,18 @@ def test_workout_detail_uses_time_in_zone_intervals_when_provider_zones_missing(
             user_id=user.id,
             raw_record_id=raw.id,
             metric="time_in_heart_rate_zone",
-            start_time=_dt(day, 8, 10),
-            end_time=_dt(day, 8, 30),
+            start_time=moment(day, 8, 10),
+            end_time=moment(day, 8, 30),
             civil_date=day,
             value=1200,
             unit="seconds",
         )
     )
-    session.add(
-        MetricSample(
-            user_id=user.id,
-            metric="heart_rate",
-            observed_at=_dt(day, 8, 12),
-            civil_date=day,
-            value=155,
-            unit="bpm",
-        )
-    )
+    add_sample(session, user, moment(day, 8, 12), 155)
     session.commit()
 
-    response = TestClient(app).get(f"/workouts/{workout.id}", headers=auth_headers(user))
+    payload = get_payload(auth_headers(user), f"/workouts/{workout.id}")
 
-    assert response.status_code == 200
-    payload = response.json()
     assert payload["zone_source"] == "time_in_heart_rate_zone"
     assert payload["heart_rate_zones"][2]["zone"] == "zone_3"
     assert payload["heart_rate_zones"][2]["minutes"] == 20.0
@@ -179,34 +137,16 @@ def test_workout_detail_uses_time_in_zone_intervals_when_provider_zones_missing(
 
 
 def test_workout_detail_infers_zones_from_heart_rate_reserve(session, auth_headers) -> None:
-    user = _user(session)
+    user = add_user_with_profile(session)
     day = date(2026, 6, 19)
     workout = _workout(session, user, day)
-    session.add(
-        DailySummary(
-            user_id=user.id,
-            summary_date=day,
-            resting_heart_rate=60,
-            data_quality="weak",
-        )
-    )
+    add_summary(session, user, day, resting_heart_rate=60, data_quality="weak")
     for minute, bpm in ((0, 100), (10, 140), (20, 150), (30, 170), (40, 170)):
-        session.add(
-            MetricSample(
-                user_id=user.id,
-                metric="heart_rate",
-                observed_at=workout.start_time + timedelta(minutes=minute),
-                civil_date=day,
-                value=bpm,
-                unit="bpm",
-            )
-        )
+        add_sample(session, user, workout.start_time + timedelta(minutes=minute), bpm)
     session.commit()
 
-    response = TestClient(app).get(f"/workouts/{workout.id}", headers=auth_headers(user))
+    payload = get_payload(auth_headers(user), f"/workouts/{workout.id}")
 
-    assert response.status_code == 200
-    payload = response.json()
     assert payload["zone_source"] == "heart_rate_reserve_inferred"
     assert [zone["seconds"] for zone in payload["heart_rate_zones"]] == [120, 120, 120, 120]
     assert payload["heart_rate_zones"][0]["thresholds"]["zone_2"]["min_bpm"] == 136.78
@@ -215,8 +155,8 @@ def test_workout_detail_infers_zones_from_heart_rate_reserve(session, auth_heade
 
 
 def test_workout_detail_404s_for_other_users_workout(session, auth_headers) -> None:
-    owner = _user(session)
-    other = _user(session)
+    owner = add_user_with_profile(session)
+    other = add_user_with_profile(session)
     workout = _workout(session, owner, date(2026, 6, 19))
     session.commit()
 
@@ -225,16 +165,18 @@ def test_workout_detail_404s_for_other_users_workout(session, auth_headers) -> N
     assert response.status_code == 404
 
 
-def test_workout_detail_includes_canonical_strength_session_and_states(session, auth_headers) -> None:
-    user = _user(session)
+def test_workout_detail_includes_canonical_strength_session_and_states(
+    session, auth_headers
+) -> None:
+    user = add_user_with_profile(session)
     day = date(2026, 6, 19)
     workout = Workout(
         user_id=user.id,
         client_id="client-strength-0001",
         workout_type="strength",
         title="Push",
-        start_time=_dt(day, 8),
-        end_time=_dt(day, 9),
+        start_time=moment(day, 8),
+        end_time=moment(day, 9),
         civil_date=day,
         duration_seconds=3600,
         status="completed",
@@ -273,8 +215,8 @@ def test_workout_detail_includes_canonical_strength_session_and_states(session, 
         user_id=user.id,
         client_id="client-pending-0001",
         workout_type="strength",
-        start_time=_dt(day, 10),
-        end_time=_dt(day, 10),
+        start_time=moment(day, 10),
+        end_time=moment(day, 10),
         civil_date=day,
         duration_seconds=0,
         status="active",
@@ -284,12 +226,11 @@ def test_workout_detail_includes_canonical_strength_session_and_states(session, 
     session.add(pending)
     wearable = _workout(session, user, day)
     session.commit()
-    client = TestClient(app)
     headers = auth_headers(user)
 
-    structured = client.get(f"/workouts/{workout.id}", headers=headers).json()
-    pending_payload = client.get(f"/workouts/{pending.id}", headers=headers).json()
-    unavailable = client.get(f"/workouts/{wearable.id}", headers=headers).json()
+    structured = get_payload(headers, f"/workouts/{workout.id}")
+    pending_payload = get_payload(headers, f"/workouts/{pending.id}")
+    unavailable = get_payload(headers, f"/workouts/{wearable.id}")
 
     assert structured["session_structure_status"] == "available"
     assert structured["awaiting_wearable"] is True

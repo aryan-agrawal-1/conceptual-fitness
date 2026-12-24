@@ -8,6 +8,10 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
     @Published private(set) var locationName: String?
     @Published private(set) var revision = 0
 
+    var isAuthorized: Bool {
+        authorizationStatus == .authorizedWhenInUse || authorizationStatus == .authorizedAlways
+    }
+
     private let manager = CLLocationManager()
     private let geocoder = CLGeocoder()
     private var wantsLocation = false
@@ -47,7 +51,7 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Task { @MainActor in
             authorizationStatus = manager.authorizationStatus
-            if wantsLocation && (authorizationStatus == .authorizedWhenInUse || authorizationStatus == .authorizedAlways) {
+            if wantsLocation && isAuthorized {
                 manager.requestLocation()
             }
         }

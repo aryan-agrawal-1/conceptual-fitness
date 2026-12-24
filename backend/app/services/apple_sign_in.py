@@ -9,20 +9,12 @@ from sqlalchemy.orm import Session
 
 from app.apple.client import AppleClient
 from app.core.config import get_settings, missing_apple_keys
-from app.core.security import (
-    expires_in,
-    generate_state_token,
-    state_digest,
-    token_digest,
-    verify_token_digest,
-)
-from app.models import AppSession, OAuthState, User
+from app.core.security import token_digest, verify_token_digest
+from app.models import AppSession, User
 from app.services.account_deletion import schedule_account_deletion
-from app.services.app_auth import device_id_digest, revoke_session
-from app.services.device_keys import DeviceKeyError, normalize_public_key
+from app.services.app_auth import revoke_session
 from app.services.oauth import (
     APPLE_SIGN_IN_PROVIDER,
-    SENSITIVE_PURPOSES,
     SIGN_IN,
     OAuthConfigurationError,
     OAuthStateError,
@@ -30,6 +22,7 @@ from app.services.oauth import (
     complete_sign_in,
     consume_oauth_state,
     sign_in_identity,
+    store_oauth_state,
 )
 
 logger = logging.getLogger(__name__)
@@ -52,25 +45,17 @@ def create_apple_nonce(
     missing = missing_apple_keys(get_settings())
     if missing:
         raise OAuthConfigurationError(f"Apple configuration is incomplete: {', '.join(missing)}")
-    normalized_public_key = normalize_public_key(device_public_key) if device_public_key else None
-    if purpose in SENSITIVE_PURPOSES and not normalized_public_key:
-        raise DeviceKeyError("Device public key is required")
-    nonce = generate_state_token()
-    session.add(
-        OAuthState(
-            provider=APPLE_SIGN_IN_PROVIDER,
-            state_hash=state_digest(nonce),
-            user_id=user_id,
-            device_id_hash=device_id_digest(device_id),
-            purpose=purpose,
-            device_public_key=normalized_public_key,
-            source_session_id=source_session_id,
-            scopes=APPLE_SCOPES,
-            expires_at=expires_in(NONCE_LIFETIME_MINUTES),
-        )
+    return store_oauth_state(
+        session,
+        provider=APPLE_SIGN_IN_PROVIDER,
+        purpose=purpose,
+        device_id=device_id,
+        scopes=APPLE_SCOPES,
+        lifetime_minutes=NONCE_LIFETIME_MINUTES,
+        user_id=user_id,
+        device_public_key=device_public_key,
+        source_session_id=source_session_id,
     )
-    session.commit()
-    return nonce
 
 
 def hashed_nonce(nonce: str) -> str:

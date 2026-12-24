@@ -70,10 +70,14 @@ struct DashboardView: View {
                         }
                     }
                     if let failureMessage = syncCoordinator.failureMessage {
-                        syncFailureCard(failureMessage)
+                        inlineNotice(failureMessage, actionTitle: "Retry", hint: "Attempts the health data refresh again") {
+                            await syncCoordinator.retry()
+                        }
                     }
                     if let dashboardFailureMessage {
-                        dashboardFailureCard(dashboardFailureMessage)
+                        inlineNotice(dashboardFailureMessage, actionTitle: "Reload", hint: "Loads the latest dashboard data again") {
+                            await reload()
+                        }
                     }
                     content
                 }
@@ -177,6 +181,11 @@ struct DashboardView: View {
         nonmutating set { loadStore.state = newValue }
     }
 
+    private var loadedData: DashboardData? {
+        if case .loaded(let data) = loadState { return data }
+        return nil
+    }
+
     private static func cachedLoadState(
         client: DashboardAPIClient, insightProvider: DailyInsightProvider
     ) -> DashboardLoadState {
@@ -185,18 +194,6 @@ struct DashboardView: View {
         return .loaded(DashboardData(
             cached, dailyBrief: insightProvider.cachedDailyBrief(for: cached.bundle.snapshot, now: now)
         ))
-    }
-
-    private func syncFailureCard(_ message: String) -> some View {
-        inlineNotice(message, actionTitle: "Retry", hint: "Attempts the health data refresh again") {
-            await syncCoordinator.retry()
-        }
-    }
-
-    private func dashboardFailureCard(_ message: String) -> some View {
-        inlineNotice(message, actionTitle: "Reload", hint: "Loads the latest dashboard data again") {
-            await reload()
-        }
     }
 
     private func inlineNotice(
@@ -311,20 +308,16 @@ struct DashboardView: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityHint("Loads the latest dashboard data again")
             }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .panelSurface(cornerRadius: 20)
+            .paddedPanel()
             .padding(.horizontal, 20)
 
         case .loaded(let data):
-            dashboardSections(data: data)
+            VStack(spacing: 28) {
+                RecentWorkoutsSection(workouts: data.workouts)
+                HealthMetricsSection(items: MetricCardItem.items(from: data, units: units))
+            }
+            .padding(.horizontal, 20)
         }
-    }
-
-    private var previewData: DashboardData {
-        DashboardData.preview(
-            dailyBrief: insightProvider.previewDailyBrief()
-        )
     }
 
     private var heroBriefText: String? {
@@ -340,24 +333,14 @@ struct DashboardView: View {
 
     private var heroHeight: CGFloat {
         switch loadState {
-        case .loaded(let data) where !data.hasDailyBriefText:
-            if usesWeatherBackground {
-                return data.dateContext == .yesterday ? 330 : 304
-            }
-            return data.dateContext == .yesterday ? 294 : 268
-        case .loaded(let data) where data.dateContext == .yesterday:
-            return 464
-        default:
+        case .loaded(let data):
+            let isYesterday = data.dateContext == .yesterday
+            if heroBriefText != nil { return isYesterday ? 464 : 444 }
+            if usesWeatherBackground { return isYesterday ? 330 : 304 }
+            return isYesterday ? 294 : 268
+        case .loading, .failed:
             return 444
         }
-    }
-
-    private func dashboardSections(data: DashboardData) -> some View {
-        VStack(spacing: 28) {
-            RecentWorkoutsSection(workouts: data.workouts)
-            HealthMetricsSection(items: MetricCardItem.items(from: data, units: units))
-        }
-        .padding(.horizontal, 20)
     }
 
     private var greeting: String {
@@ -365,14 +348,11 @@ struct DashboardView: View {
             return greetingOverride
         }
 
-        let hour = Calendar.current.component(.hour, from: Date())
         let base: String
-        if hour >= 4 && hour < 12 {
-            base = "Good morning"
-        } else if hour >= 12 && hour < 18 {
-            base = "Good afternoon"
-        } else {
-            base = "Good evening"
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 4..<12: base = "Good morning"
+        case 12..<18: base = "Good afternoon"
+        default: base = "Good evening"
         }
         guard let firstName = firstName?.trimmingCharacters(in: .whitespacesAndNewlines),
               !firstName.isEmpty
@@ -384,51 +364,38 @@ struct DashboardView: View {
 
     private var heroTextColor: Color {
         guard usesWeatherBackground else { return HealthTheme.ink }
-        return weather.isDay || weather.scene == .sunrise || weather.scene == .sunset ? Color.black.opacity(0.84) : Color.white
+        return weather.isDay || weather.isNearSunriseOrSunset ? Color.black.opacity(0.84) : Color.white
     }
 
     private var usesWeatherBackground: Bool {
-        weatherEnabled
-            && (!loadsLiveData || locationProvider.authorizationStatus == .authorizedWhenInUse
-                || locationProvider.authorizationStatus == .authorizedAlways)
+        weatherEnabled && (!loadsLiveData || locationProvider.isAuthorized)
     }
 
     @MainActor
     private func reload() async {
         reloadRevision += 1
         let revision = reloadRevision
-        let hadLoadedData: Bool
-        if case .loaded = loadState {
-            hadLoadedData = true
-        } else {
-            hadLoadedData = false
-            loadState = .loading
-        }
+        let hadLoadedData = loadedData != nil
+        if !hadLoadedData { loadState = .loading }
 
         do {
             let now = Date()
             let displayBundle = try await client.loadDashboard(now: now)
             let bundle = displayBundle.bundle
             guard revision == reloadRevision, !Task.isCancelled else { return }
-            let previousBrief: String?
-            if case .loaded(let previous) = loadState,
-               previous.snapshot.userID == bundle.snapshot.userID,
-               previous.snapshot.date == bundle.snapshot.date {
-                previousBrief = insightProvider.missingScoreBrief(for: bundle.snapshot) ?? previous.dailyBrief
-            } else {
-                previousBrief = nil
+            var data = DashboardData(displayBundle, dailyBrief: nil)
+            if let previous = loadedData?.snapshot, previous.userID == bundle.snapshot.userID, previous.date == bundle.snapshot.date {
+                data.dailyBrief = insightProvider.missingScoreBrief(for: bundle.snapshot) ?? loadedData?.dailyBrief
             }
-            loadState = .loaded(DashboardData(displayBundle, dailyBrief: previousBrief))
-            if case .loaded(let data) = loadState {
-                syncCoordinator.updateFromDashboard(data)
-            }
+            loadState = .loaded(data)
+            syncCoordinator.updateFromDashboard(data)
             dashboardFailureMessage = nil
             let dailyBrief = await insightProvider.dailyBrief(for: bundle, now: now)
             guard revision == reloadRevision, !Task.isCancelled,
-                  case .loaded(var data) = loadState,
-                  let dailyBrief, dailyBrief != data.dailyBrief else { return }
-            data.dailyBrief = dailyBrief
-            loadState = .loaded(data)
+                  var current = loadedData,
+                  let dailyBrief, dailyBrief != current.dailyBrief else { return }
+            current.dailyBrief = dailyBrief
+            loadState = .loaded(current)
         } catch {
             guard revision == reloadRevision, !Task.isCancelled else { return }
             print("Dashboard reload failed: \(String(describing: type(of: error)))")
@@ -448,25 +415,9 @@ struct DashboardView: View {
     }
 
     private var lastSyncedTitle: String {
-        if syncCoordinator.isSyncing {
-            return "Syncing"
-        }
-        return "Synced \(lastSyncedTime ?? "--:--")"
-    }
-
-    private var lastSyncedTime: String? {
-        displayedLastSyncAt.map(DashboardFormatters.lastSyncedTime.string)
-    }
-
-    private var displayedLastSyncAt: Date? {
-        switch loadState {
-        case .loaded(let data):
-            return data.lastSyncAt ?? syncCoordinator.lastSyncAt
-        case .loading:
-            return syncCoordinator.lastSyncAt
-        case .failed:
-            return syncCoordinator.lastSyncAt
-        }
+        if syncCoordinator.isSyncing { return "Syncing" }
+        let syncedAt = loadedData?.lastSyncAt ?? syncCoordinator.lastSyncAt
+        return "Synced \(syncedAt.map(DashboardFormatters.lastSyncedTime.string) ?? "--:--")"
     }
 }
 
@@ -493,76 +444,46 @@ private extension DashboardData {
             workouts: display.bundle.recentWorkouts,
             vo2Max: display.bundle.vo2Max,
             connections: display.bundle.connections,
-            syncStatus: display.bundle.syncStatus,
             dateContext: display.dateContext,
-            dailyBrief: dailyBrief,
-            aiDebugStatus: nil
-        )
-    }
-
-    var hasDailyBriefText: Bool {
-        dailyBrief?.nonEmptyDashboardText != nil
-    }
-}
-
-#Preview {
-    NavigationStack {
-        DashboardView(
-            client: DashboardAPIClient(),
-            syncCoordinator: AppSyncCoordinator(client: DashboardAPIClient()),
-            weatherProvider: WeatherProvider(),
-            locationProvider: LocationProvider(),
-            insightProvider: DailyInsightProvider(),
-            firstName: "Aryan",
-            weatherEnabled: true
+            dailyBrief: dailyBrief
         )
     }
 }
 
-#Preview("Dashboard - AI insights") {
-    NavigationStack {
-        DashboardView(
-            client: DashboardAPIClient(),
-            syncCoordinator: AppSyncCoordinator(client: DashboardAPIClient()),
-            weatherProvider: WeatherProvider(),
-            locationProvider: LocationProvider(),
-            insightProvider: DailyInsightProvider(),
-            firstName: "Aryan",
-            weatherEnabled: true,
-            previewLoadState: .loaded(.sample),
-            greetingOverride: "Good evening, Aryan"
-        )
-    }
+#Preview("Live") {
+    DashboardView.preview(loadState: nil)
 }
 
-#Preview("Dashboard - no AI") {
-    NavigationStack {
-        DashboardView(
-            client: DashboardAPIClient(),
-            syncCoordinator: AppSyncCoordinator(client: DashboardAPIClient()),
-            weatherProvider: WeatherProvider(),
-            locationProvider: LocationProvider(),
-            insightProvider: DailyInsightProvider(),
-            firstName: "Aryan",
-            weatherEnabled: true,
-            previewLoadState: .loaded(.previewWithoutInsights()),
-            greetingOverride: "Good evening, Aryan"
-        )
-    }
+#Preview("AI insights") {
+    DashboardView.preview(loadState: .loaded(.sample))
 }
 
-#Preview("Dashboard - no AI, no location") {
-    NavigationStack {
-        DashboardView(
-            client: DashboardAPIClient(),
-            syncCoordinator: AppSyncCoordinator(client: DashboardAPIClient()),
-            weatherProvider: WeatherProvider(),
-            locationProvider: LocationProvider(),
-            insightProvider: DailyInsightProvider(),
-            firstName: "Aryan",
-            weatherEnabled: false,
-            previewLoadState: .loaded(.previewWithoutInsights()),
-            greetingOverride: "Good evening, Aryan"
-        )
+#Preview("No AI") {
+    DashboardView.preview(loadState: .loaded(.previewWithoutInsights()))
+}
+
+#Preview("No AI, no location") {
+    DashboardView.preview(loadState: .loaded(.previewWithoutInsights()), weatherEnabled: false)
+}
+
+extension DashboardView {
+    static func preview(
+        loadState: DashboardLoadState?,
+        weatherEnabled: Bool = true,
+        greetingOverride: String? = nil
+    ) -> some View {
+        NavigationStack {
+            DashboardView(
+                client: DashboardAPIClient(),
+                syncCoordinator: AppSyncCoordinator(client: DashboardAPIClient()),
+                weatherProvider: WeatherProvider(),
+                locationProvider: LocationProvider(),
+                insightProvider: DailyInsightProvider(),
+                firstName: "Aryan",
+                weatherEnabled: weatherEnabled,
+                previewLoadState: loadState,
+                greetingOverride: greetingOverride
+            )
+        }
     }
 }

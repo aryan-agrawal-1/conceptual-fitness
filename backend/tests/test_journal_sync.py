@@ -15,7 +15,7 @@ from sqlalchemy import select, text
 
 from app.core.config import get_settings
 from app.main import app
-from app.models import JournalCompletion, JournalEntry, JournalPreference, JournalState, User, UserProfile
+from app.models import JournalCompletion, JournalEntry, JournalPreference, JournalState, User
 from app.services.account_export import build_account_export
 
 
@@ -34,22 +34,54 @@ def pref(key, value=True, *, stamp="2026-10-25T12:00:00Z"):
     return dict(key=key, value=value, edited_at=stamp, mutation_id=str(uuid4()))
 
 
-def account(session, auth_headers):
-    user = User(email="journal-owner@example.com")
-    session.add(user)
-    session.flush()
-    session.add(UserProfile(user_id=user.id, timezone="Pacific/Auckland", fitness_goal="Better sleep"))
-    session.commit()
-    return user, auth_headers(user)
+@pytest.fixture
+def owner(make_user):
+    return make_user(
+        "journal-owner@example.com",
+        profile={"timezone": "Pacific/Auckland", "fitness_goal": "Better sleep"},
+    )
 
 
-def test_offline_retry_crud_tombstones_and_historical_invalidation(session, auth_headers):
-    user, headers = account(session, auth_headers)
-    client = TestClient(app)
-    assert client.get("/journal/changes").status_code == 401
-    assert client.get("/journal/changes", headers=headers).json()["changes"] == []
+@pytest.fixture
+def client(owner, signed_in):
+    return signed_in(owner)
+
+
+@pytest.fixture
+def sync(client):
+    def post(**changes):
+        return client.post("/journal/sync", json=changes)
+
+    return post
+
+
+def all_changes(client):
+    cursor, changes = 0, []
+    while True:
+        page = client.get(f"/journal/changes?after={cursor}&limit=2").json()
+        changes.extend(page["changes"])
+        cursor = page["cursor"]
+        if not page["has_more"]:
+            return changes
+
+
+def exported_tables(session, user, local_journal=None):
+    archive = build_account_export(
+        session,
+        user_id=user.id,
+        categories={"journal"},
+        local_insights=[],
+        local_journal=local_journal,
+    )
+    with ZipFile(archive) as output:
+        return json.loads(output.read("journal.json"))["tables"]
+
+
+def test_offline_retry_crud_tombstones_and_historical_invalidation(session, owner, client, sync):
+    assert TestClient(app).get("/journal/changes").status_code == 401
+    assert client.get("/journal/changes").json()["changes"] == []
     change = edit(value={"type": "rating", "value": 4})
-    first = client.post("/journal/sync", headers=headers, json={"entries": [change]})
+    first = sync(entries=[change])
     assert first.status_code == 200
     assert first.json()["timezone"] == "Pacific/Auckland"
     assert first.json()["goals"] == ["Better sleep"]
@@ -57,181 +89,146 @@ def test_offline_retry_crud_tombstones_and_historical_invalidation(session, auth
     assert saved["timezone"] == "Europe/London"
     assert saved["journal_date"] == change["journal_date"]
     assert saved["recorded_at"] == change["response"]["recorded_at"]
-    assert client.post("/journal/sync", headers=headers, json={"entries": [change]}).json() == first.json()
-    state = session.get(JournalState, user.id)
+    assert sync(entries=[change]).json() == first.json()
+    state = session.get(JournalState, owner.id)
     assert state.revision == state.analysis_revision == 1
     assert state.analysis_dirty_from == date(2026, 10, 24)
     update = edit(value={"type": "rating", "value": 2}, stamp="2026-10-25T13:00:00Z")
-    assert client.post("/journal/sync", headers=headers, json={"entries": [update]}).status_code == 200
+    assert sync(entries=[update]).status_code == 200
     delete = edit(deleted=True, stamp="2026-10-25T14:00:00Z")
-    assert client.post("/journal/sync", headers=headers, json={"entries": [delete]}).status_code == 200
-    stale = client.post("/journal/sync", headers=headers, json={"entries": [change]})
+    assert sync(entries=[delete]).status_code == 200
+    stale = sync(entries=[change])
     assert stale.json()["acknowledgements"][0]["deleted"] is True
-    rows = client.get("/journal/entries?start=2020-01-01&end=2020-12-31", headers=headers)
+    rows = client.get("/journal/entries?start=2020-01-01&end=2020-12-31")
     assert rows.json() == []
-    feed = client.get("/journal/changes", headers=headers).json()
+    feed = client.get("/journal/changes").json()
     assert feed["changes"][0]["response"] is None
     assert feed["analysis_revision"] == 3
     restore = edit(value={"type": "rating", "value": 5}, stamp="2026-10-25T15:00:00Z")
-    assert client.post("/journal/sync", headers=headers, json={"entries": [restore]}).status_code == 200
-    rows = client.get("/journal/entries?start=2026-10-24&end=2026-10-24", headers=headers).json()
+    assert sync(entries=[restore]).status_code == 200
+    rows = client.get("/journal/entries?start=2026-10-24&end=2026-10-24").json()
     assert rows[0]["response"]["answer"]["value"] == 5
     session.expire_all()
-    assert session.get(JournalState, user.id).analysis_dirty_from == date(2026, 10, 24)
+    assert session.get(JournalState, owner.id).analysis_dirty_from == date(2026, 10, 24)
 
 
-def test_concurrent_edits_converge_independent_of_delivery_order(session, auth_headers):
-    user, headers = account(session, auth_headers)
-    client = TestClient(app)
+def test_concurrent_edits_converge_independent_of_delivery_order(session, owner, client, sync):
     low = edit(value={"type": "rating", "value": 1}, mutation_id="00000000-0000-0000-0000-000000000001")
     high = edit(value={"type": "rating", "value": 5}, mutation_id="00000000-0000-0000-0000-000000000002")
     for pair in ((low, high), (high, low)):
         for mutation in pair:
-            assert client.post("/journal/sync", headers=headers, json={"entries": [mutation]}).status_code == 200
-        row = session.scalar(select(JournalEntry).where(JournalEntry.user_id == user.id))
+            assert sync(entries=[mutation]).status_code == 200
+        row = session.scalar(select(JournalEntry).where(JournalEntry.user_id == owner.id))
         session.refresh(row)
         assert row.response["answer"]["value"] == 5
     independent = edit("energy", value={"type": "rating", "value": 3})
-    assert client.post("/journal/sync", headers=headers, json={"entries": [independent]}).status_code == 200
-    assert len(client.get("/journal/changes", headers=headers).json()["changes"]) == 2
+    assert sync(entries=[independent]).status_code == 200
+    assert len(client.get("/journal/changes").json()["changes"]) == 2
 
 
-def test_sensitive_consent_normalization_missingness_and_no_provider_impersonation(session, auth_headers, caplog):
-    user, headers = account(session, auth_headers)
-    client = TestClient(app)
+def test_sensitive_consent_normalization_missingness_and_no_provider_impersonation(sync, caplog):
     caffeine = edit("caffeine", value={"type": "boolean", "value": True})
     caffeine["response"]["details"] = {"amount": {"type": "quantity", "value": 0.2, "unit": "g"}}
-    assert client.post("/journal/sync", headers=headers, json={"entries": [caffeine]}).status_code == 422
-    result = client.post("/journal/sync", headers=headers, json={
-        "preferences": [pref("opt_in:substances")], "entries": [caffeine],
-    })
+    assert sync(entries=[caffeine]).status_code == 422
+    result = sync(preferences=[pref("opt_in:substances")], entries=[caffeine])
     assert result.status_code == 200
     saved = result.json()["acknowledgements"][-1]
     assert saved["response"]["details"]["amount"]["unit"] == "g"
     assert saved["normalized"]["canonical_details"]["amount"] == {"type": "quantity", "value": 200, "unit": "mg"}
     missing = edit(value=None, missing_reason="skipped")
-    assert client.post("/journal/sync", headers=headers, json={"entries": [missing]}).status_code == 200
+    assert sync(entries=[missing]).status_code == 200
     automatic = edit("travel", value={"type": "boolean", "value": False})
     automatic["response"]["kind"] = "automatic"
-    rejected = client.post("/journal/sync", headers=headers, json={"entries": [automatic]})
+    rejected = sync(entries=[automatic])
     assert rejected.status_code == 422
     assert "automatic" not in rejected.text
     assert "journal-owner" not in caplog.text
     assert "caffeine" not in caplog.text
     assert "0.2" not in caplog.text
-    assert client.post("/journal/sync", headers=headers, json={"preferences": [
+    assert sync(preferences=[
         pref("opt_in:substances", False, stamp="2026-10-25T13:00:00Z"),
-    ]}).status_code == 200
+    ]).status_code == 200
     caffeine["edited_at"] = "2026-10-25T14:00:00Z"
-    assert client.post("/journal/sync", headers=headers, json={"entries": [caffeine]}).status_code == 422
-    assert client.post("/journal/sync", headers=headers, json={"entries": [
+    assert sync(entries=[caffeine]).status_code == 422
+    assert sync(entries=[
         edit("caffeine", deleted=True, stamp="2026-10-25T15:00:00Z"),
-    ]}).status_code == 200
+    ]).status_code == 200
 
 
-def test_changes_pagination_isolation_atomic_validation_export_and_cascade(session, auth_headers):
-    owner, headers = account(session, auth_headers)
-    other = User()
-    session.add(other)
-    session.commit()
-    other_headers = auth_headers(other)
-    client = TestClient(app)
+def test_changes_pagination_isolation_atomic_validation_export_and_cascade(
+    session, owner, client, sync, make_user, signed_in
+):
     entries = [edit(item, value={"type": "boolean", "value": False})
                for item in ("travel", "worked_late", "night_shift")]
-    result = client.post("/journal/sync", headers=headers, json={
-        "entries": entries, "preferences": [pref("pin:travel"), pref("pin:worked_late")],
-    })
+    result = sync(entries=entries, preferences=[pref("pin:travel"), pref("pin:worked_late")])
     assert result.status_code == 200
-    cursor, changes = 0, []
-    while True:
-        page = client.get(f"/journal/changes?after={cursor}&limit=2", headers=headers).json()
-        changes.extend(page["changes"])
-        cursor = page["cursor"]
-        if not page["has_more"]:
-            break
+    changes = all_changes(client)
     assert len(changes) == 5
     assert len({row["revision"] for row in changes}) == 5
-    assert client.get("/journal/changes", headers=other_headers).json()["changes"] == []
+    assert signed_in(make_user()).get("/journal/changes").json()["changes"] == []
     invalid = edit(value={"type": "rating", "value": 8})
-    assert client.post("/journal/sync", headers=headers, json={
-        "entries": [invalid], "preferences": [pref("pin:energy")],
-    }).status_code == 422
+    assert sync(entries=[invalid], preferences=[pref("pin:energy")]).status_code == 422
     assert session.scalar(select(JournalPreference).where(JournalPreference.key == "pin:energy")) is None
-    with ZipFile(build_account_export(session, user_id=owner.id, categories={"journal"}, local_insights=[])) as archive:
-        data = json.loads(archive.read("journal.json"))["tables"]
-        assert len(data["journal_entries"]) == 3
-        assert len(data["journal_preferences"]) == 2
-        assert data["journal_states"][0]["analysis_revision"] == 1
-    with ZipFile(build_account_export(
-        session, user_id=owner.id, categories={"journal"}, local_insights=[],
-        local_journal={"entries": [entries[0]], "preferences": []},
-    )) as archive:
-        local = json.loads(archive.read("journal.json"))["tables"]["client_journal_entries"]
-        assert local[0]["response"]["answer"]["value"] is False
+    data = exported_tables(session, owner)
+    assert len(data["journal_entries"]) == 3
+    assert len(data["journal_preferences"]) == 2
+    assert data["journal_states"][0]["analysis_revision"] == 1
+    data = exported_tables(session, owner, {"entries": [entries[0]], "preferences": []})
+    assert data["client_journal_entries"][0]["response"]["answer"]["value"] is False
     session.delete(owner)
     session.commit()
     for model in (JournalEntry, JournalPreference, JournalState):
         assert session.scalar(select(model)) is None
 
 
-def test_changes_advertise_the_latest_catalogue_version(session, auth_headers):
-    _, headers = account(session, auth_headers)
-    page = TestClient(app).get("/journal/changes", headers=headers).json()
+def test_changes_advertise_the_latest_catalogue_version(client):
+    page = client.get("/journal/changes").json()
     assert page["catalogue_version"] == 1
 
 
-def test_clock_ahead_is_actionable_retryable_and_payload_free(session, auth_headers, caplog):
-    user, headers = account(session, auth_headers)
-    client = TestClient(app)
+def test_clock_ahead_is_actionable_retryable_and_payload_free(session, owner, sync, caplog):
     ahead = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
-    rejected = client.post("/journal/sync", headers=headers, json={"entries": [
-        edit(value={"type": "rating", "value": 3}, stamp=ahead),
-    ]})
+    rejected = sync(entries=[edit(value={"type": "rating", "value": 3}, stamp=ahead)])
     assert rejected.status_code == 422
     assert rejected.json()["detail"]["code"] == "clock_ahead"
     assert "clock" in rejected.json()["detail"]["message"]
     assert ahead not in rejected.text + caplog.text
     assert "reason=clock_ahead" in caplog.text
-    assert session.scalar(select(JournalEntry).where(JournalEntry.user_id == user.id)) is None
+    assert session.scalar(select(JournalEntry).where(JournalEntry.user_id == owner.id)) is None
 
     close = (datetime.now(timezone.utc) + timedelta(minutes=4)).isoformat()
-    accepted = client.post("/journal/sync", headers=headers, json={"entries": [
-        edit(value={"type": "rating", "value": 3}, stamp=close),
-    ]})
+    accepted = sync(entries=[edit(value={"type": "rating", "value": 3}, stamp=close)])
     assert accepted.status_code == 200
 
 
-def test_other_invalid_requests_keep_the_generic_response(session, auth_headers):
-    _, headers = account(session, auth_headers)
-    rejected = TestClient(app).post("/journal/sync", headers=headers, json={"entries": [{"bad": 1}]})
+def test_other_invalid_requests_keep_the_generic_response(sync):
+    rejected = sync(entries=[{"bad": 1}])
     assert rejected.status_code == 422
     assert rejected.json()["detail"] == "Invalid journal request"
 
 
-def test_sync_failure_is_retryable_and_payload_free(session, auth_headers, monkeypatch, caplog):
-    user, headers = account(session, auth_headers)
+def test_sync_failure_is_retryable_and_payload_free(sync, monkeypatch, caplog):
     from app.api.routes import journal
 
     def fail(*args):
         raise RuntimeError("private health payload must not leak")
 
     monkeypatch.setattr(journal, "apply_sync", fail)
-    response = TestClient(app).post("/journal/sync", headers=headers, json={"entries": []})
+    response = sync(entries=[])
     assert response.status_code == 503
     assert "private health" not in caplog.text + response.text
     assert "reason=storage_failure" in caplog.text
 
 
-def test_inflight_sync_cannot_write_after_deletion_scheduling(session, auth_headers):
+def test_inflight_sync_cannot_write_after_deletion_scheduling(session, owner):
     from app.core.security import utcnow
     from app.services.journal_storage import JournalAccountUnavailable, JournalSync, apply_sync
     import pytest
 
-    user, headers = account(session, auth_headers)
-    user.deletion_scheduled_for = utcnow()
+    owner.deletion_scheduled_for = utcnow()
     session.commit()
     with pytest.raises(JournalAccountUnavailable):
-        apply_sync(session, user.id, JournalSync.model_validate({
+        apply_sync(session, owner.id, JournalSync.model_validate({
             "entries": [edit(value={"type": "rating", "value": 3})],
         }))
     assert session.scalar(select(JournalEntry)) is None
@@ -243,29 +240,27 @@ def completion(day="2026-10-24", *, completed=True, first="2026-10-25T08:00:00Z"
                 edited_at=stamp, mutation_id=mutation_id or str(uuid4()))
 
 
-def test_completion_retries_are_idempotent_and_do_not_invalidate_analysis(session, auth_headers):
-    user, headers = account(session, auth_headers)
-    client = TestClient(app)
+def test_completion_retries_are_idempotent_and_do_not_invalidate_analysis(
+    session, owner, client, sync
+):
     change = completion()
-    first = client.post("/journal/sync", headers=headers, json={"completions": [change]})
+    first = sync(completions=[change])
     assert first.status_code == 200
     saved = first.json()["acknowledgements"][0]
     assert saved["kind"] == "completion"
     assert saved["journal_date"] == "2026-10-24"
     assert saved["completed"] is True
     assert saved["timezone"] == "Europe/London"
-    assert client.post("/journal/sync", headers=headers, json={"completions": [change]}).json() == first.json()
-    state = session.get(JournalState, user.id)
+    assert sync(completions=[change]).json() == first.json()
+    state = session.get(JournalState, owner.id)
     assert state.revision == 1
     assert state.analysis_revision == 0
     assert state.analysis_dirty_from is None
-    feed = client.get("/journal/changes", headers=headers).json()["changes"]
+    feed = client.get("/journal/changes").json()["changes"]
     assert [row["kind"] for row in feed] == ["completion"]
 
 
-def test_withdrawn_completion_keeps_the_first_completion_in_any_delivery_order(session, auth_headers):
-    _, headers = account(session, auth_headers)
-    client = TestClient(app)
+def test_withdrawn_completion_keeps_the_first_completion_in_any_delivery_order(sync):
     earned = completion(first="2026-10-25T08:00:00Z", stamp="2026-10-25T08:00:00Z")
     withdrawn = completion(completed=False, first="2026-10-25T08:00:00Z", stamp="2026-10-25T09:00:00Z")
     again = completion(first="2026-10-26T07:00:00Z", stamp="2026-10-26T07:00:00Z",
@@ -274,7 +269,7 @@ def test_withdrawn_completion_keeps_the_first_completion_in_any_delivery_order(s
     for order in ((earned, withdrawn, again), (again, withdrawn, earned)):
         for change in order:
             change = {**change, "journal_date": "2026-10-24" if order[0] is earned else "2026-10-23"}
-            result = client.post("/journal/sync", headers=headers, json={"completions": [change]})
+            result = sync(completions=[change])
             assert result.status_code == 200
         results.append(result.json()["acknowledgements"][0])
     for result in results:
@@ -284,53 +279,35 @@ def test_withdrawn_completion_keeps_the_first_completion_in_any_delivery_order(s
     assert results[0]["mutation_id"] == results[1]["mutation_id"] == again["mutation_id"]
 
 
-def test_late_earlier_completion_is_visible_to_other_devices(session, auth_headers):
-    _, headers = account(session, auth_headers)
-    client = TestClient(app)
-    client.post("/journal/sync", headers=headers, json={"completions": [
-        completion(first="2026-10-26T07:00:00Z", stamp="2026-10-26T07:00:00Z")]})
-    cursor = client.get("/journal/changes", headers=headers).json()["cursor"]
-    client.post("/journal/sync", headers=headers, json={"completions": [
-        completion(completed=False, first="2026-10-25T08:00:00Z", stamp="2026-10-25T09:00:00Z")]})
-    change = client.get(f"/journal/changes?after={cursor}", headers=headers).json()["changes"][0]
+def test_late_earlier_completion_is_visible_to_other_devices(client, sync):
+    sync(completions=[completion(first="2026-10-26T07:00:00Z", stamp="2026-10-26T07:00:00Z")])
+    cursor = client.get("/journal/changes").json()["cursor"]
+    sync(completions=[
+        completion(completed=False, first="2026-10-25T08:00:00Z", stamp="2026-10-25T09:00:00Z")])
+    change = client.get(f"/journal/changes?after={cursor}").json()["changes"][0]
     assert change["completed"] is True
     assert change["first_completed_at"].startswith("2026-10-25T08:00:00")
 
 
-def test_completion_validation_is_payload_free_and_future_stamps_are_rejected(session, auth_headers, caplog):
-    _, headers = account(session, auth_headers)
-    client = TestClient(app)
-    invalid = client.post("/journal/sync", headers=headers, json={"completions": [
-        completion(timezone_name="Not/AZone")]})
+def test_completion_validation_is_payload_free_and_future_stamps_are_rejected(sync, caplog):
+    invalid = sync(completions=[completion(timezone_name="Not/AZone")])
     assert invalid.status_code == 422
     assert "Not/AZone" not in invalid.text
     future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-    ahead = client.post("/journal/sync", headers=headers, json={"completions": [completion(first=future)]})
+    ahead = sync(completions=[completion(first=future)])
     assert ahead.status_code == 422
     assert ahead.json()["detail"]["code"] == "clock_ahead"
     assert "Not/AZone" not in caplog.text
 
 
-def test_completion_pages_export_and_cascade(session, auth_headers):
-    owner, headers = account(session, auth_headers)
-    client = TestClient(app)
+def test_completion_pages_export_and_cascade(session, owner, client, sync):
     changes = [completion(day=f"2026-10-{day}") for day in (21, 22, 23)]
-    assert client.post("/journal/sync", headers=headers, json={"completions": changes}).status_code == 200
-    cursor, seen = 0, []
-    while True:
-        page = client.get(f"/journal/changes?after={cursor}&limit=2", headers=headers).json()
-        seen.extend(page["changes"])
-        cursor = page["cursor"]
-        if not page["has_more"]:
-            break
+    assert sync(completions=changes).status_code == 200
+    seen = all_changes(client)
     assert sorted(row["journal_date"] for row in seen) == ["2026-10-21", "2026-10-22", "2026-10-23"]
-    with ZipFile(build_account_export(
-        session, user_id=owner.id, categories={"journal"}, local_insights=[],
-        local_journal={"completions": [changes[0]]},
-    )) as archive:
-        tables = json.loads(archive.read("journal.json"))["tables"]
-        assert len(tables["journal_completions"]) == 3
-        assert tables["client_journal_completions"][0]["journal_date"] == "2026-10-21"
+    tables = exported_tables(session, owner, {"completions": [changes[0]]})
+    assert len(tables["journal_completions"]) == 3
+    assert tables["client_journal_completions"][0]["journal_date"] == "2026-10-21"
     session.delete(owner)
     session.commit()
     assert session.scalar(select(JournalCompletion)) is None
@@ -354,13 +331,13 @@ def use_journal_key(monkeypatch, key):
     monkeypatch.setattr("app.db.sealed_json.get_settings", lambda: settings)
 
 
-def test_note_text_is_encrypted_at_rest_and_readable_through_every_route(session, auth_headers):
-    owner, headers = account(session, auth_headers)
-    client = TestClient(app)
-    synced = client.post("/journal/sync", headers=headers, json={
-        "entries": [note_edit(), edit(value={"type": "rating", "value": 4})],
-        "preferences": [pref("opt_in:reflection")],
-    })
+def test_note_text_is_encrypted_at_rest_and_readable_through_every_route(
+    session, owner, client, sync
+):
+    synced = sync(
+        entries=[note_edit(), edit(value={"type": "rating", "value": 4})],
+        preferences=[pref("opt_in:reflection")],
+    )
     assert synced.status_code == 200
     note_ack = next(row for row in synced.json()["acknowledgements"] if row.get("behaviour_id") == "daily_note")
     assert note_ack["response"]["answer"] == {"type": "text", "value": NOTE_TEXT}
@@ -372,20 +349,17 @@ def test_note_text_is_encrypted_at_rest_and_readable_through_every_route(session
     assert "ciphertext" not in mood_columns
     assert '"rating"' in mood_columns
 
-    feed = client.get("/journal/changes", headers=headers).json()["changes"]
+    feed = client.get("/journal/changes").json()["changes"]
     note = next(row for row in feed if row.get("behaviour_id") == "daily_note")
     assert note["response"]["answer"]["value"] == NOTE_TEXT
     assert note["normalized"]["canonical_answer"]["value"] == NOTE_TEXT
-    entries = client.get("/journal/entries?start=2026-10-24&end=2026-10-24", headers=headers).json()
+    entries = client.get("/journal/entries?start=2026-10-24&end=2026-10-24").json()
     assert NOTE_TEXT in json.dumps(entries)
-    with ZipFile(build_account_export(session, user_id=owner.id, categories={"journal"}, local_insights=[])) as archive:
-        exported = json.loads(archive.read("journal.json"))["tables"]["journal_entries"]
+    exported = exported_tables(session, owner)["journal_entries"]
     assert NOTE_TEXT in json.dumps(exported)
     assert "ciphertext" not in json.dumps(exported)
 
-    client.post("/journal/sync", headers=headers, json={"entries": [
-        edit("daily_note", deleted=True, stamp="2026-10-26T12:00:00Z"),
-    ]})
+    sync(entries=[edit("daily_note", deleted=True, stamp="2026-10-26T12:00:00Z")])
     session.expire_all()
     assert "ciphertext" not in stored_columns(session)[0]
     session.delete(owner)
@@ -393,49 +367,41 @@ def test_note_text_is_encrypted_at_rest_and_readable_through_every_route(session
     assert session.scalar(select(JournalEntry)) is None
 
 
-def test_unreadable_note_text_is_retryable_and_payload_free(session, auth_headers, monkeypatch, caplog):
-    _, headers = account(session, auth_headers)
-    client = TestClient(app)
-    assert client.post("/journal/sync", headers=headers, json={
-        "entries": [note_edit()], "preferences": [pref("opt_in:reflection")],
-    }).status_code == 200
+def test_unreadable_note_text_is_retryable_and_payload_free(
+    session, client, sync, monkeypatch, caplog
+):
+    assert sync(entries=[note_edit()], preferences=[pref("opt_in:reflection")]).status_code == 200
     use_journal_key(monkeypatch, Fernet.generate_key().decode())
     session.expire_all()
-    response = client.get("/journal/changes", headers=headers)
+    response = client.get("/journal/changes")
     assert response.status_code == 503
     assert NOTE_TEXT not in response.text
     assert "reason=note_text_unavailable" in caplog.text
     assert NOTE_TEXT not in caplog.text
 
 
-def test_a_missing_key_queues_notes_without_blocking_typed_answers(session, auth_headers, monkeypatch, caplog):
-    _, headers = account(session, auth_headers)
-    client = TestClient(app)
-    client.post("/journal/sync", headers=headers, json={"preferences": [pref("opt_in:reflection")]})
+def test_a_missing_key_queues_notes_without_blocking_typed_answers(
+    session, sync, monkeypatch, caplog
+):
+    sync(preferences=[pref("opt_in:reflection")])
     use_journal_key(monkeypatch, "")
-    assert client.post("/journal/sync", headers=headers, json={"entries": [note_edit()]}).status_code == 503
+    assert sync(entries=[note_edit()]).status_code == 503
     assert NOTE_TEXT not in caplog.text
     session.rollback()
     assert session.scalar(select(JournalEntry)) is None
-    assert client.post("/journal/sync", headers=headers, json={
-        "entries": [edit(value={"type": "rating", "value": 4})],
-    }).status_code == 200
+    assert sync(entries=[edit(value={"type": "rating", "value": 4})]).status_code == 200
 
 
-def test_older_keys_keep_opening_notes_after_rotation(session, auth_headers, monkeypatch):
-    _, headers = account(session, auth_headers)
-    client = TestClient(app)
-    client.post("/journal/sync", headers=headers, json={
-        "entries": [note_edit()], "preferences": [pref("opt_in:reflection")],
-    })
+def test_older_keys_keep_opening_notes_after_rotation(session, client, sync, monkeypatch):
+    sync(entries=[note_edit()], preferences=[pref("opt_in:reflection")])
     old_key = get_settings().journal_encryption_key
     use_journal_key(monkeypatch, f"{Fernet.generate_key().decode()},{old_key}")
     session.expire_all()
-    note = client.get("/journal/changes", headers=headers).json()["changes"]
+    note = client.get("/journal/changes").json()["changes"]
     assert NOTE_TEXT in json.dumps(note)
 
 
-def test_migration_seals_existing_notes_and_can_reverse(session):
+def test_migration_seals_existing_notes_and_can_reverse(session, owner):
     migration_path = Path(__file__).parents[1] / "migrations/versions/0026_seal_journal_notes.py"
     spec = importlib.util.spec_from_file_location("seal_journal_notes", migration_path)
     migration = importlib.util.module_from_spec(spec)
@@ -450,15 +416,15 @@ def test_migration_seals_existing_notes_and_can_reverse(session):
         " '2026-10-25 12:00:00', :mutation, :deleted, :response, :response, 1)"
     )
     connection = session.connection()
-    connection.execute(insert, dict(id=str(uuid4()), user_id=user.id, behaviour="daily_note",
+    connection.execute(insert, dict(id=str(uuid4()), user_id=owner.id, behaviour="daily_note",
                                     mutation=str(uuid4()), deleted=False, response=value))
-    connection.execute(insert, dict(id=str(uuid4()), user_id=user.id, behaviour="energy",
+    connection.execute(insert, dict(id=str(uuid4()), user_id=owner.id, behaviour="energy",
                                     mutation=str(uuid4()), deleted=False,
                                     response=json.dumps({"answer": {"type": "rating", "value": 4}})))
     connection.execute(text(
         "INSERT INTO journal_entries (id, user_id, journal_date, behaviour_id, edited_at, mutation_id, deleted,"
         " revision) VALUES (:id, :user_id, '2026-10-23', 'daily_note', '2026-10-25 12:00:00', :mutation, :deleted, 2)"
-    ), dict(id=str(uuid4()), user_id=user.id, mutation=str(uuid4()), deleted=True))
+    ), dict(id=str(uuid4()), user_id=owner.id, mutation=str(uuid4()), deleted=True))
     with Operations.context(MigrationContext.configure(connection)):
         migration.upgrade()
         tombstone = connection.execute(text(
@@ -481,44 +447,31 @@ def test_migration_seals_existing_notes_and_can_reverse(session):
     session.rollback()
 
 
-def test_note_edits_do_not_invalidate_analysis_but_inputs_still_do(session, auth_headers):
-    user, headers = account(session, auth_headers)
-    client = TestClient(app)
-    client.post("/journal/sync", headers=headers, json={
-        "entries": [note_edit()], "preferences": [pref("opt_in:reflection")],
-    })
-    client.post("/journal/sync", headers=headers, json={"entries": [
-        edit("daily_note", deleted=True, stamp="2026-10-26T12:00:00Z"),
-    ]})
-    state = session.get(JournalState, user.id)
+def test_note_edits_do_not_invalidate_analysis_but_inputs_still_do(session, owner, sync):
+    sync(entries=[note_edit()], preferences=[pref("opt_in:reflection")])
+    sync(entries=[edit("daily_note", deleted=True, stamp="2026-10-26T12:00:00Z")])
+    state = session.get(JournalState, owner.id)
     assert state.analysis_revision == 0
     assert state.analysis_dirty_from is None
-    client.post("/journal/sync", headers=headers, json={"entries": [
+    sync(entries=[
         edit(value={"type": "rating", "value": 4}, day="2026-10-20"),
         note_edit(day="2026-10-10", stamp="2026-10-26T13:00:00Z"),
-    ]})
+    ])
     session.expire_all()
-    state = session.get(JournalState, user.id)
+    state = session.get(JournalState, owner.id)
     assert state.analysis_revision == 1
     assert state.analysis_dirty_from == date(2026, 10, 20)
 
 
-def test_ai_consent_is_per_feature_and_never_enables_recording(session, auth_headers):
-    user, headers = account(session, auth_headers)
-    client = TestClient(app)
-    assert client.post("/journal/sync", headers=headers, json={"preferences": [
-        pref("ai_context:unknown:reflection"),
-    ]}).status_code == 422
-    synced = client.post("/journal/sync", headers=headers, json={"preferences": [
-        pref("ai_context:daily_brief:reflection"),
-    ]})
+def test_ai_consent_is_per_feature_and_never_enables_recording(session, owner, client, sync):
+    assert sync(preferences=[pref("ai_context:unknown:reflection")]).status_code == 422
+    synced = sync(preferences=[pref("ai_context:daily_brief:reflection")])
     assert synced.status_code == 200
-    assert client.post("/journal/sync", headers=headers, json={"entries": [note_edit()]}).status_code == 422
-    saved = {row["key"]: row["value"] for row in client.get("/journal/changes", headers=headers).json()["changes"]}
+    assert sync(entries=[note_edit()]).status_code == 422
+    saved = {row["key"]: row["value"] for row in client.get("/journal/changes").json()["changes"]}
     assert saved == {"ai_context:daily_brief:reflection": True}
-    assert session.get(JournalState, user.id).analysis_revision == 0
-    with ZipFile(build_account_export(session, user_id=user.id, categories={"journal"}, local_insights=[])) as archive:
-        exported = json.loads(archive.read("journal.json"))["tables"]["journal_preferences"]
+    assert session.get(JournalState, owner.id).analysis_revision == 0
+    exported = exported_tables(session, owner)["journal_preferences"]
     assert [row["key"] for row in exported] == ["ai_context:daily_brief:reflection"]
 
 
@@ -527,9 +480,6 @@ def test_ai_consent_is_per_feature_and_never_enables_recording(session, auth_hea
     ("x" * 2001, 422),
     ("\U0001F468\u200D\U0001F469\u200D\U0001F467\u200D\U0001F466" * 400, 422),
 ])
-def test_note_limit_counts_code_points(session, auth_headers, body, status):
-    _, headers = account(session, auth_headers)
-    response = TestClient(app).post("/journal/sync", headers=headers, json={
-        "entries": [note_edit(body)], "preferences": [pref("opt_in:reflection")],
-    })
+def test_note_limit_counts_code_points(sync, body, status):
+    response = sync(entries=[note_edit(body)], preferences=[pref("opt_in:reflection")])
     assert response.status_code == status

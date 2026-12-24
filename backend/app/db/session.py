@@ -1,15 +1,23 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from datetime import datetime
+from typing import Any
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import JSON, DateTime, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import get_settings
 
 
 class Base(DeclarativeBase):
-    pass
+    type_annotation_map = {
+        datetime: DateTime(timezone=True),
+        dict[str, Any]: JSON,
+        list[dict[str, Any]]: JSON,
+        list[int]: JSON,
+        list[str]: JSON,
+    }
 
 
 def _connect_args(database_url: str) -> dict[str, object]:

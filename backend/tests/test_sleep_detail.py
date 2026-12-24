@@ -1,32 +1,10 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, timedelta
 
-from fastapi.testclient import TestClient
-
-from app.main import app
-from app.models import DailyScore, ScoreStatus, SleepSession, User, UserProfile
+from app.models import DailyScore, ScoreStatus, SleepSession, User
 from app.services.scores import SLEEP_SCORE_VERSION
-
-
-def _dt(day: date, hour: int, minute: int = 0) -> datetime:
-    return datetime.combine(day, time(hour, minute), tzinfo=UTC)
-
-
-def _user(session) -> User:
-    user = User()
-    session.add(user)
-    session.flush()
-    session.add(
-        UserProfile(
-            user_id=user.id,
-            timezone="UTC",
-            birth_year=1990,
-            sleep_target_minutes=480,
-        )
-    )
-    session.flush()
-    return user
+from tests.health_data import add_user_with_profile, get_payload, moment
 
 
 def _sleep(
@@ -41,7 +19,7 @@ def _sleep(
     is_main_sleep: bool = True,
 ) -> SleepSession:
     start_day = day - timedelta(days=1) if start_hour >= 12 else day
-    start = _dt(start_day, start_hour, start_minute)
+    start = moment(start_day, start_hour, start_minute)
     sleep = SleepSession(
         user_id=user.id,
         start_time=start,
@@ -100,8 +78,10 @@ def _sleep_score(session, user: User, day: date, *, value: float = 84.2) -> None
     )
 
 
-def test_sleep_detail_returns_current_score_consistency_series_and_sessions(session, auth_headers) -> None:
-    user = _user(session)
+def test_sleep_detail_returns_current_score_consistency_series_and_sessions(
+    session, auth_headers
+) -> None:
+    user = add_user_with_profile(session)
     day_1 = date(2026, 6, 18)
     day_2 = date(2026, 6, 19)
     day_3 = date(2026, 6, 20)
@@ -128,14 +108,8 @@ def test_sleep_detail_returns_current_score_consistency_series_and_sessions(sess
     _sleep_score(session, user, day_2)
     session.commit()
 
-    response = TestClient(app).get(
-        "/sleep/detail",
-        params={"start": day_1.isoformat(), "end": day_3.isoformat()},
-        headers=auth_headers(user),
-    )
+    payload = get_payload(auth_headers(user), "/sleep/detail", start=day_1, end=day_3)
 
-    assert response.status_code == 200
-    payload = response.json()
     assert payload["range"] == {"start": "2026-06-18", "end": "2026-06-20"}
     assert payload["current"]["id"] == current.id
     assert payload["current"]["date"] == "2026-06-19"
@@ -180,7 +154,7 @@ def test_sleep_detail_returns_current_score_consistency_series_and_sessions(sess
 
 
 def test_sleep_detail_uses_longest_sleep_when_no_provider_main_sleep(session, auth_headers) -> None:
-    user = _user(session)
+    user = add_user_with_profile(session)
     day = date(2026, 6, 19)
     shorter = _sleep(
         session,
@@ -202,14 +176,8 @@ def test_sleep_detail_uses_longest_sleep_when_no_provider_main_sleep(session, au
     )
     session.commit()
 
-    response = TestClient(app).get(
-        "/sleep/detail",
-        params={"start": day.isoformat(), "end": day.isoformat()},
-        headers=auth_headers(user),
-    )
+    payload = get_payload(auth_headers(user), "/sleep/detail", start=day, end=day)
 
-    assert response.status_code == 200
-    payload = response.json()
     assert payload["current"]["id"] == longer.id
     assert payload["previous"] is None
     assert payload["score"] is None
@@ -219,7 +187,7 @@ def test_sleep_detail_uses_longest_sleep_when_no_provider_main_sleep(session, au
 
 
 def test_sleep_detail_returns_timeframe_scoped_score_page_payload(session, auth_headers) -> None:
-    user = _user(session)
+    user = add_user_with_profile(session)
     day_1 = date(2026, 6, 18)
     day_2 = date(2026, 6, 19)
     first = _sleep(session, user, day_1, minutes_asleep=400, minutes_awake=50)
@@ -236,14 +204,8 @@ def test_sleep_detail_returns_timeframe_scoped_score_page_payload(session, auth_
     _sleep_score(session, user, day_2, value=84.0)
     session.commit()
 
-    response = TestClient(app).get(
-        "/sleep/detail",
-        params={"date": day_2.isoformat(), "timeframe": "week"},
-        headers=auth_headers(user),
-    )
+    payload = get_payload(auth_headers(user), "/sleep/detail", date=day_2, timeframe="week")
 
-    assert response.status_code == 200
-    payload = response.json()
     assert payload["timeframe"] == "week"
     assert payload["start"] == "2026-06-15"
     assert payload["end"] == "2026-06-21"

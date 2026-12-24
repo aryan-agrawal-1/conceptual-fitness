@@ -59,8 +59,12 @@ final class PatternsTests: XCTestCase {
         ], newFindings: 1)
     }
 
+    private func decode(_ data: Data) throws -> PatternsResponse {
+        try JournalCoding.decoder().decode(PatternsResponse.self, from: data)
+    }
+
     func testPayloadDecodesIntoFindingsCheckedWaitingAndNotLogged() throws {
-        let response = try JournalCoding.decoder().decode(PatternsResponse.self, from: sample)
+        let response = try decode(sample)
         XCTAssertEqual(response.run?.nextCheckpointDay, 60)
         XCTAssertEqual(response.stories[0].findings[0].effects[0].rangeText, "Likely range +2.2 to +3.6 bpm.")
         let sections = PatternSections(response.stories)
@@ -76,9 +80,9 @@ final class PatternsTests: XCTestCase {
         {"status": "not_started", "run": null, "stories": [], "new_findings": 0,
          "general_note": "Patterns are observations from your own data, not medical advice."}
         """.utf8)
-        let empty = try JournalCoding.decoder().decode(PatternsResponse.self, from: data)
+        let empty = try decode(data)
         XCTAssertEqual(empty.generalNote, "Patterns are observations from your own data, not medical advice.")
-        let response = try JournalCoding.decoder().decode(PatternsResponse.self, from: payload([
+        let response = try decode(payload([
             story("usual_medication", state: "possible", findings: [finding("usual_medication:rhr:d1", state: "possible")],
                   safetyNote: "\"\(note)\""),
             story("sauna", state: "collecting", findings: [finding("sauna:rhr:d1", state: "collecting")]),
@@ -92,7 +96,7 @@ final class PatternsTests: XCTestCase {
         for state in ["consistent", "possible", "early_signal", "inconclusive", "neutral", "overlapping",
                       "insufficient_variation", "collecting", "held"] {
             let data = payload([story("x", state: state, findings: [finding("x:rhr:d1", state: state)])])
-            XCTAssertNoThrow(try JournalCoding.decoder().decode(PatternsResponse.self, from: data), state)
+            XCTAssertNoThrow(try decode(data), state)
         }
     }
 
@@ -171,7 +175,7 @@ final class PatternsTests: XCTestCase {
             ]),
             story("caffeine", state: "inconclusive", findings: [finding("caffeine:rhr:d1", state: "inconclusive")]),
         ])
-        let stories = try JournalCoding.decoder().decode(PatternsResponse.self, from: data).stories
+        let stories = try decode(data).stories
         let recovery = PatternBoard(stories, group: .recovery)
         XCTAssertEqual(recovery.cards.map(\.story.inputId), ["steps", "alcohol"])
         XCTAssertEqual(recovery.cards[1].rows.map(\.finding.outcomeShortLabel), ["Resting HR", "HRV"])

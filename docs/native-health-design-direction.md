@@ -41,7 +41,7 @@ The relevant app surface is concentrated in:
 - `ios/ConceptualFitness/Dashboard/DashboardModels.swift`
 - dashboard and metric payloads in `backend/app/api/routes/dashboard.py` and `backend/app/api/routes/metrics.py`
 
-The app already has useful shared primitives: `AppBackground`, `glassSurface`, `MetricDetailScreen`, `StatusPill`, `HeroMetricValue`, `MetricSummaryRow`, `MetricTrendRow`, `SelectedChartReadout`, `CircularProgressMetric`, `ScoreRangeNavigator`, and shared chart geometry helpers. The issue is not lack of components; it is that the visual language is not centralized enough and most screens still compose the same glass panel pattern repeatedly.
+The app already has useful shared primitives: `AppBackground`, `glassSurface`, `MetricDetailScreen`, `StatusPill`, `MetricSummaryRow`, `ScoreReadout`, `CircularProgressMetric`, `ScoreRangeNavigator`, and shared chart geometry helpers. The issue is not lack of components; it is that the visual language is not centralized enough and most screens still compose the same glass panel pattern repeatedly.
 
 ## Dashboard Direction
 
