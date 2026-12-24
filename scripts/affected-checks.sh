@@ -4,8 +4,9 @@ set -euo pipefail
 backend=false
 ios=false
 
-if ! changed_files=$(git diff --name-only --no-renames "$1...HEAD"); then
-  echo "Cannot compare with $1, so every check runs" >&2
+base=${1:-}
+if [ -z "$base" ] || ! changed_files=$(git diff --name-only --no-renames "$base...HEAD"); then
+  echo "Cannot compare with '$base', so every check runs" >&2
   changed_files=unknown
 fi
 
