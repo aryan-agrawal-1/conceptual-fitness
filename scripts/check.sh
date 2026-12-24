@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+if [ -z "${HEAVY_WORK_QUEUED:-}" ]; then
+  exec "$(dirname "$0")/one-at-a-time.py" "$(dirname "$0")/check.sh" "$@"
+fi
+
 cd "$(dirname "$0")/../backend" || exit 1
 
 python=.venv/bin/python

@@ -266,7 +266,7 @@ open_app() {
   simulator=$(find_simulator)
   [ -n "$simulator" ] || fail "No installed simulator is called $simulator_name"
 
-  xcodebuild build -quiet \
+  "$checkout/scripts/one-at-a-time.py" xcodebuild build -quiet \
     -project "$checkout/ios/ConceptualFitness.xcodeproj" \
     -scheme ConceptualFitness \
     -destination "platform=iOS Simulator,id=$simulator" \
