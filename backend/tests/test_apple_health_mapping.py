@@ -156,6 +156,103 @@ def test_deleting_a_segment_rebuilds_the_session(session) -> None:
     assert len(sleep.stages) == 4
 
 
+@pytest.fixture
+def two_part_night(session, rebuilds):  # noqa: F811
+    client, user = connected(session)
+    evening = stage("evening", "2026-11-08T22:00:00+00:00", 90, 3)
+    upload(client, SLEEP, [evening, stage("morning", "2026-11-08T23:30:00+00:00", 390, 3)])
+    run_queued_rebuild(session, rebuilds)
+    assert sleep_by_date(session, user) == {date(2026, 11, 9): 480}
+    return client, user
+
+
+def run_queued_rebuild(session, rebuilds) -> None:  # noqa: F811
+    user_id, start, end = rebuilds[-1]
+    sync_tasks.rebuild_scores(user_id, start.isoformat(), end.isoformat())
+    session.expire_all()
+
+
+def sleep_by_date(session, user) -> dict[date, int]:
+    return {item.civil_date: item.minutes_asleep for item in rows_for(session, SleepSession, user)}
+
+
+def summary_sleep(session, user, day: date) -> int | None:
+    [summary] = rows_for(session, DailySummary, user, DailySummary.summary_date == day)
+    return summary.sleep_minutes
+
+
+def test_deleting_an_evening_segment_keeps_the_rest_of_the_night(
+    session, rebuilds, two_part_night  # noqa: F811
+) -> None:
+    client, user = two_part_night
+
+    upload(client, SLEEP, [], deleted_ids=["evening"])
+    run_queued_rebuild(session, rebuilds)
+
+    assert sleep_by_date(session, user) == {date(2026, 11, 9): 390}
+    assert summary_sleep(session, user, date(2026, 11, 9)) == 390
+
+
+def test_shortening_an_evening_segment_updates_the_night(
+    session, rebuilds, two_part_night  # noqa: F811
+) -> None:
+    client, user = two_part_night
+
+    upload(client, SLEEP, [stage("evening", "2026-11-08T22:00:00+00:00", 30, 3)])
+    run_queued_rebuild(session, rebuilds)
+
+    assert sleep_by_date(session, user) == {date(2026, 11, 8): 30, date(2026, 11, 9): 390}
+    assert summary_sleep(session, user, date(2026, 11, 8)) == 30
+    assert summary_sleep(session, user, date(2026, 11, 9)) == 390
+
+
+def test_deleting_the_only_sleep_in_a_night_clears_its_summary(session, rebuilds) -> None:  # noqa: F811
+    client, user = connected(session)
+    asleep = stage("asleep", "2026-11-08T22:00:00+00:00", 90, 3)
+    upload(client, SLEEP, [asleep, stage("awake", "2026-11-08T23:30:00+00:00", 60, 2)])
+    run_queued_rebuild(session, rebuilds)
+    assert summary_sleep(session, user, date(2026, 11, 9)) == 90
+
+    upload(client, SLEEP, [], deleted_ids=["asleep"])
+    run_queued_rebuild(session, rebuilds)
+
+    assert sleep_by_date(session, user) == {}
+    assert summary_sleep(session, user, date(2026, 11, 9)) is None
+
+
+@pytest.mark.parametrize(
+    ("zone", "wake_date"),
+    [("Asia/Tokyo", date(2026, 11, 9)), ("America/Los_Angeles", date(2026, 11, 8))],
+)
+def test_rebuilding_after_a_time_zone_change_keeps_the_night(session, zone, wake_date) -> None:
+    client, user = connected(session)
+    upload(client, SLEEP, [stage("A", "2026-11-08T15:00:00+00:00", 480, 3)])
+    sync_tasks.rebuild_scores(user.id, "2026-11-08", "2026-11-08")
+    assert client.patch("/profile", json={"timezone": zone}).status_code == 200
+
+    sync_tasks.rebuild_scores(user.id, "2026-11-08", "2026-11-08")
+    session.expire_all()
+
+    assert sleep_by_date(session, user) == {wake_date: 480}
+    assert summary_sleep(session, user, wake_date) == 480
+
+
+def test_rebuilding_one_night_leaves_its_unchanged_neighbours_alone(session) -> None:
+    client, user = connected(session)
+    for day in (6, 7, 8, 9):
+        upload(client, SLEEP, [stage(f"n{day}", f"2026-11-0{day}T22:30:00+00:00", 420, 3)])
+    everything = {"user_id": user.id, "start": date(2026, 11, 6), "end": date(2026, 11, 10)}
+    rebuild_apple_health_derived(session, **everything)
+    before = {item.id for item in rows_for(session, SleepSession, user)}
+
+    night = date(2026, 11, 8)
+    first, _ = rebuild_apple_health_derived(session, user_id=user.id, start=night, end=night)
+
+    assert first == night
+    assert len(before) == 4
+    assert {item.id for item in rows_for(session, SleepSession, user)} == before
+
+
 def test_nightly_vitals_use_the_main_sleep_window_only(session) -> None:
     client, user = connected(session)
     upload(client, SLEEP, night("n1", "2026-11-08T23:00:00+00:00"))

@@ -14,6 +14,7 @@ from app.models import (
     DeviceSyncProgress,
     HealthConnection,
     RawHealthRecord,
+    SleepSession,
     SyncStatus,
     User,
 )
@@ -179,6 +180,14 @@ def ingest_device_batch(session: Session, connection: HealthConnection, batch: D
     affected_dates.update(record.civil_date for record in deleted_records if record.civil_date)
     deleted_record_ids = [record.id for record in deleted_records]
     if deleted_record_ids:
+        affected_dates.update(
+            session.scalars(
+                select(SleepSession.civil_date).where(
+                    SleepSession.raw_record_id.in_(deleted_record_ids),
+                    SleepSession.civil_date.is_not(None),
+                )
+            )
+        )
         remove_provider_workouts(session, raw_record_ids=deleted_record_ids)
         remove_normalized_records(session, deleted_record_ids)
         session.execute(delete(RawHealthRecord).where(RawHealthRecord.id.in_(deleted_record_ids)))
