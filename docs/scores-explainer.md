@@ -277,7 +277,7 @@ Function: `_upsert_strain_score`
 
 The stored total is `cardio load + muscular load`. Both channels and their routing evidence remain in `components`, including workout contributions, local muscle points, coverage, fallback use, and confidence. The displayed one-decimal score is derived from the unrounded channel estimates.
 
-Reasons are created with `_strain_reasons`, and confidence comes from `_strain_confidence_phase`, which is based on how many prior Strain days exist.
+Reasons are created with `_strain_reasons`, and confidence comes from `_phase_for_count`, which is based on how many prior Strain days exist.
 
 ## Weekly Strain Target
 
@@ -576,7 +576,7 @@ The phase is based on how many valid days went into the baseline:
 - `calibrating`: 7 to 27 valid readings.
 - `personalized`: 28 or more valid days.
 
-When a score depends on multiple baselines, `_combined_phase` takes the weakest one. This is intentionally conservative. If HRV is personalised but Strain history is still provisional, Readiness should still admit that part of the picture is young.
+When a score depends on multiple baselines, the one with the least history limits the phase. This is intentionally conservative. If HRV is personalised but Strain history is still provisional, Readiness should still admit that part of the picture is young.
 
 ### How Baselines Update Over Time
 
@@ -640,7 +640,7 @@ Only the first four reasons are kept.
 
 ### Waiting Reasons
 
-Function: `_mark_score_waiting`
+Function: `_save_score`
 
 When a score cannot be calculated yet, it still stores a reason. For example:
 
