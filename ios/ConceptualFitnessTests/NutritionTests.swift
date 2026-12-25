@@ -1,0 +1,271 @@
+import XCTest
+@testable import ConceptualFitness
+
+private let day = "2026-12-20"
+
+private func food(_ name: String? = "Soup", on date: String = day, at time: String = "12:30", meal: Meal? = .lunch,
+                  kcal: Double? = nil, protein: Double? = nil, origin: String = "manual") -> FoodValue {
+    FoodValue(entryDate: date, loggedAt: "\(date)T\(time):00.000Z", origin: origin, name: name, meal: meal,
+              caloriesKcal: kcal, proteinG: protein)
+}
+
+private func log(_ id: String, _ value: FoodValue?, copyOf: String? = nil, edited: String = "2026-12-20T13:00:00.000Z",
+                 mutation: String = "m") -> NutritionLog<FoodValue> {
+    NutritionLog(id: id, editedAt: edited, mutationId: mutation, deleted: value == nil, copyOf: copyOf, value: value)
+}
+
+final class NutritionDayTests: XCTestCase {
+    private func summary(_ logs: NutritionLog<FoodValue>..., water: Double? = nil) -> NutritionDay {
+        var snapshot = NutritionSnapshot()
+        snapshot.merge(logs.map(NutritionChange.food))
+        if let water {
+            snapshot.edit(\.water, id: "w", value: WaterValue(entryDate: day, loggedAt: "\(day)T09:00:00Z", amountMl: water))
+        }
+        return NutritionDay.byDate(snapshot)[day] ?? NutritionDay()
+    }
+
+    func testCopiesFromAnotherSourceAreLeftOut() {
+        let result = summary(log("a", food(kcal: 620)), log("g", food(kcal: 620), copyOf: "a"), log("m", food(kcal: 80)))
+        XCTAssertEqual(result.total(.calories), 700)
+        XCTAssertEqual(result.food.count, 2)
+    }
+
+    func testUnknownAmountsStayUnknown() {
+        let result = summary(log("a", food(kcal: 100, protein: 5)), log("b", food(kcal: 50)))
+        XCTAssertEqual(result.total(.protein), 5)
+        XCTAssertNil(result.total(.fat))
+        XCTAssertTrue(result.hasPartialTotals)
+        XCTAssertFalse(summary(log("a", food(kcal: 0))).hasPartialTotals)
+        XCTAssertNil(Nutrient.protein.text(nil))
+        XCTAssertNil(summary(log("a", food(kcal: 100))).waterMl)
+    }
+
+    func testFoodsAreGroupedByMealInTimeOrder() {
+        let result = summary(log("late", food("Pie", at: "13:00")), log("early", food("Soup")),
+                             log("none", food("Shake", meal: nil)))
+        XCTAssertEqual(result.food(in: .lunch).map(\.id), ["early", "late"])
+        XCTAssertEqual(result.food(in: nil).map(\.id), ["none"])
+    }
+
+    func testDashboardCardHidesNumbers() {
+        let result = summary(log("a", food(kcal: 620, protein: 40)), water: 250)
+        func text(_ day: NutritionDay, hidden: Bool) -> String {
+            NutritionDashboardCard.summary(day, units: .metric, hidesNumbers: hidden)
+        }
+        XCTAssertEqual(text(result, hidden: false), "620 kcal · 40 g protein · 250 ml water")
+        XCTAssertEqual(text(result, hidden: true), "Logged today")
+        XCTAssertEqual(text(NutritionDay(), hidden: true), "Nothing logged today")
+    }
+
+    func testFoodBelongsToTheDayInTheAccountsTimeZone() {
+        var draft = FoodDraft(new: JournalCoding.instant("2026-12-20T23:30:00Z"), timezone: "Europe/Berlin")
+        draft.name = "Toast"
+        XCTAssertEqual(draft.value(timezone: "Europe/Berlin").entryDate, "2026-12-21")
+        let moved = NutritionTime.sameTime(as: JournalCoding.instant("2026-12-20T07:15:00Z"), on: "2026-07-01", timezone: "Europe/London")
+        XCTAssertEqual(JournalCoding.timestamp(moved), "2026-07-01T06:15:00.000Z")
+    }
+
+    func testDraftNeedsAUsableEntry() {
+        var draft = FoodDraft(new: Date(), timezone: "UTC")
+        XCTAssertNotNil(draft.problem)
+        draft.amounts[.calories] = "250"
+        XCTAssertNil(draft.problem)
+        XCTAssertNil(draft.value(timezone: "UTC").proteinG)
+        for bad in ["-1", "lots", "100001"] {
+            draft.amounts[.calories] = bad
+            XCTAssertNotNil(draft.problem, bad)
+        }
+    }
+}
+
+@MainActor
+private final class FakeNutritionServer {
+    var rows: [String: [String: Any]] = [:]
+    var revision = 0
+    var isOffline = false
+    var rejectsFutureChanges = false
+    var uploads: [[String: Any]] = []
+    var duringUpload: (() -> Void)?
+
+    func save(_ row: [String: Any]) {
+        revision += 1
+        rows[row["id"] as! String] = row.merging(["revision": revision]) { $1 }
+    }
+
+    func handle(_ request: URLRequest) async throws -> Data {
+        if isOffline { throw URLError(.notConnectedToInternet) }
+        if request.httpMethod != "POST" {
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: true)?.queryItems ?? []
+            let after = Int(query.first { $0.name == "after" }?.value ?? "") ?? 0
+            let changes = rows.values.filter { $0["revision"] as! Int > after }
+            return try JSONSerialization.data(withJSONObject: ["changes": changes, "cursor": revision, "has_more": false])
+        }
+        let change = duringUpload
+        duringUpload = nil
+        change?()
+        let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: [[String: Any]]]
+        var acknowledged: [[String: Any]] = []
+        var heldBack = false
+        for kind in ["food", "water"] {
+            for item in body[kind] ?? [] {
+                uploads.append(item)
+                if rejectsFutureChanges, JournalCoding.instant(item["edited_at"] as! String) > Date().addingTimeInterval(300) {
+                    heldBack = true
+                    continue
+                }
+                save(item.merging(["kind": kind]) { $1 })
+                acknowledged.append(rows[item["id"] as! String]!)
+            }
+        }
+        if heldBack { throw HTTPResponseError(statusCode: 422, code: "clock_ahead") }
+        return try JSONSerialization.data(withJSONObject: ["acknowledgements": acknowledged])
+    }
+}
+
+@MainActor
+final class NutritionStoreTests: XCTestCase {
+    private var directory: URL!
+    private var server: FakeNutritionServer!
+    private var stores: [NutritionStore] = []
+    private var fileURL: URL { directory.appending(path: "nutrition.json") }
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        server = FakeNutritionServer()
+    }
+
+    override func tearDown() async throws {
+        stores.forEach { $0.stop() }
+        stores = []
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func makeStore() -> NutritionStore {
+        let server = server!
+        let store = NutritionStore(authStore: .signedOut, userID: "test", fileURL: fileURL, perform: { try await server.handle($0) })
+        store.timezone = "UTC"
+        stores.append(store)
+        return store
+    }
+
+    private func calories(_ store: NutritionStore) -> Double? { store.day(day).total(.calories) }
+
+    func testFoodLoggedOfflineSurvivesARestartAndSyncsLater() async {
+        server.isOffline = true
+        let store = makeStore()
+        XCTAssertTrue(store.saveFood(food(kcal: 300)))
+        await store.synchronize()
+        XCTAssertNotNil(store.message)
+        XCTAssertTrue(store.needsRetry)
+        store.stop()
+
+        server.isOffline = false
+        let restarted = makeStore()
+        XCTAssertEqual(calories(restarted), 300)
+        await restarted.synchronize()
+
+        XCTAssertNil(restarted.message)
+        XCTAssertFalse(restarted.needsRetry)
+        XCTAssertEqual(server.rows.count, 1)
+    }
+
+    func testUploadsHoldOnlyWhatTheServerAccepts() async throws {
+        let store = makeStore()
+        store.saveFood(food(kcal: 300))
+        store.addWater(250, on: day)
+        await store.synchronize()
+
+        XCTAssertEqual(server.uploads.count, 2)
+        for upload in server.uploads {
+            XCTAssertEqual(Set(upload.keys), ["id", "edited_at", "mutation_id", "deleted", "value"])
+        }
+        let values = server.uploads.compactMap { $0["value"] as? [String: Any] }
+        XCTAssertEqual(Set(values[0].keys), ["entry_date", "logged_at", "origin", "name", "meal", "calories_kcal"])
+        XCTAssertEqual(Set(values[1].keys), ["entry_date", "logged_at", "origin", "amount_ml"])
+    }
+
+    func testDeletingSendsNoValueAndRemovesTheFood() async throws {
+        let store = makeStore()
+        store.saveFood(food(kcal: 300), id: "a")
+        await store.synchronize()
+        store.deleteFood("a")
+        XCTAssertNil(calories(store))
+        await store.synchronize()
+
+        let upload = try XCTUnwrap(server.uploads.last)
+        XCTAssertEqual(upload["deleted"] as? Bool, true)
+        XCTAssertNil(upload["value"])
+        XCTAssertNil(store.snapshot.food["a"])
+        XCTAssertFalse(store.needsRetry)
+    }
+
+    func testAnEditMadeDuringAnUploadIsKeptAndSent() async {
+        let store = makeStore()
+        store.saveFood(food(kcal: 300), id: "a")
+        server.duringUpload = { store.saveFood(food(kcal: 450), id: "a") }
+
+        await store.synchronize()
+
+        XCTAssertEqual(calories(store), 450)
+        XCTAssertEqual((server.rows["a"]?["value"] as? [String: Any])?["calories_kcal"] as? Double, 450)
+        XCTAssertFalse(store.needsRetry)
+    }
+
+    func testAFoodThatBecomesACopyStopsCounting() async {
+        let store = makeStore()
+        func row(_ id: String, copyOf: Any) -> [String: Any] {
+            ["kind": "food", "id": id, "edited_at": "2026-12-20T13:00:00Z", "mutation_id": "m", "deleted": false, "copy_of": copyOf,
+             "value": ["entry_date": day, "logged_at": "2026-12-20T12:00:00Z", "origin": "imported", "name": "Chilli",
+                       "calories_kcal": 620, "protein_g": NSNull(), "source_name": "Fitbit"] as [String: Any]]
+        }
+        server.save(row("google", copyOf: NSNull()))
+        await store.synchronize()
+        XCTAssertEqual(calories(store), 620)
+
+        server.save(row("apple", copyOf: NSNull()))
+        server.save(row("google", copyOf: "apple"))
+        await store.synchronize()
+
+        XCTAssertEqual(calories(store), 620)
+        XCTAssertEqual(store.day(day).food.map(\.id), ["apple"])
+    }
+
+    func testChangesFromAFastClockAreRedatedAndSent() async throws {
+        let store = makeStore()
+        store.saveFood(food(kcal: 300), id: "a")
+        store.stop()
+        var saved = try JSONDecoder().decode(NutritionSnapshot.self, from: Data(contentsOf: fileURL))
+        saved.food["a"]?.editedAt = JournalCoding.timestamp(Date().addingTimeInterval(86_400))
+        try JSONEncoder().encode(saved).write(to: fileURL)
+        server.rejectsFutureChanges = true
+
+        let corrected = makeStore()
+        await corrected.synchronize()
+
+        XCTAssertNil(corrected.message)
+        XCTAssertFalse(corrected.needsRetry)
+        XCTAssertEqual(server.rows.count, 1)
+    }
+
+    func testAnUnreadableFileIsKeptAndBlocksLogging() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("broken".utf8).write(to: fileURL)
+        let store = makeStore()
+
+        XCTAssertTrue(store.storageBlocked)
+        XCTAssertFalse(store.saveFood(food()))
+        await store.synchronize()
+        XCTAssertEqual(try Data(contentsOf: fileURL), Data("broken".utf8))
+    }
+
+    func testRecentFoodsListEachNameOnceNewestFirst() {
+        let store = makeStore()
+        store.saveFood(food("Soup", kcal: 100))
+        store.saveFood(food("soup", on: "2026-12-21", kcal: 200))
+        store.saveFood(food("Cake", on: "2026-12-19"))
+        store.saveFood(food(nil, kcal: 50))
+
+        XCTAssertEqual(store.recentFoods().map(\.name), ["soup", "Cake"])
+        XCTAssertEqual(store.recentFoods().first?.caloriesKcal, 200)
+    }
+}

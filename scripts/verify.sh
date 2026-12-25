@@ -21,7 +21,7 @@ bundle_id=com.aryan.conceptualfitness.verify
 simulator_name=${VERIFY_SIMULATOR:-iPhone 17}
 started_simulator_file=$state/simulator
 screenshots=$checkout/tmp/verify/screens
-all_screens="dashboard fitness journal patterns check-in workout strain readiness sleep
+all_screens="dashboard fitness nutrition journal patterns check-in workout strain readiness sleep
   heart_rate_variability resting_heart_rate skin_temperature_variation oxygen_saturation
   respiratory_rate vo2_max heart_rate steps total_calories distance"
 . "$checkout/scripts/simulators.sh"

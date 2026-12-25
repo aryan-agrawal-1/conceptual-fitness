@@ -8,6 +8,7 @@ struct AppShellView: View {
     @State private var selectedTab: AppTab = .dashboard
     @State private var dashboardPath: [AppRoute] = []
     @State private var fitnessPath: [AppRoute] = []
+    @State private var nutritionPath: [AppRoute] = []
     @State private var insightsPath: [AppRoute] = []
     @State private var insightsSegment = InsightsSegment.journal
     @StateObject private var syncCoordinator: AppSyncCoordinator
@@ -17,6 +18,7 @@ struct AppShellView: View {
     @StateObject private var patternsStore: PatternsStore
     @StateObject private var experimentStore: ExperimentStore
     @StateObject private var fitnessStore: SharedFitnessStore
+    @StateObject private var nutritionStore: NutritionStore
     @ObservedObject private var notificationRouter = JournalNotificationRouter.shared
     @State private var checkIn: JournalCheckInSelection?
 
@@ -34,12 +36,15 @@ struct AppShellView: View {
         _patternsStore = StateObject(wrappedValue: PatternsStore(authStore: authStore))
         _experimentStore = StateObject(wrappedValue: ExperimentStore(authStore: authStore))
         _fitnessStore = StateObject(wrappedValue: SharedFitnessStore(authStore: authStore, userID: session.user.id))
+        _nutritionStore = StateObject(wrappedValue: NutritionStore(authStore: authStore, userID: session.user.id))
         #if DEBUG
         _selectedTab = State(
             initialValue: LaunchArguments.contains("-OpenInsightsTab")
                 ? .insights
                 : LaunchArguments.contains("-OpenFitnessTab")
                 ? .fitness
+                : LaunchArguments.contains("-OpenNutritionTab")
+                ? .nutrition
                 : .dashboard
         )
         _insightsSegment = State(initialValue: LaunchArguments.contains("-OpenPatterns") ? .patterns : .journal)
@@ -66,11 +71,19 @@ struct AppShellView: View {
                     firstName: session.user.firstName,
                     weatherEnabled: profileStore.profile?.weatherEnabled ?? session.profile.weatherEnabled,
                     profileStore: profileStore,
-                    journalReminders: journalReminders
+                    journalReminders: journalReminders,
+                    nutritionStore: nutritionStore,
+                    openNutrition: { selectedTab = .nutrition }
                 )
             }
             tab(.fitness, path: $fitnessPath, client: appClient) {
                 FitnessView(authStore: authStore, userID: session.user.id)
+            }
+            tab(.nutrition, path: $nutritionPath, client: appClient) {
+                NutritionView(store: nutritionStore) {
+                    await syncCoordinator.syncIfNeeded()
+                    await nutritionStore.synchronize()
+                }
             }
             tab(.insights, path: $insightsPath, client: appClient) {
                 InsightsView(journal: journalStore, reminders: journalReminders, patterns: patternsStore,
@@ -92,12 +105,20 @@ struct AppShellView: View {
                 if UIApplication.shared.applicationState == .active, journalStore.needsRetry {
                     await journalStore.synchronize()
                 }
+                if UIApplication.shared.applicationState == .active, nutritionStore.needsRetry {
+                    await nutritionStore.synchronize()
+                }
             }
         }
         .onDisappear {
             journalStore.stop()
             journalReminders.stop()
+            nutritionStore.stop()
         }
+        .onChange(of: journalStore.timezone, initial: true) { _, timezone in
+            if let timezone { nutritionStore.timezone = timezone }
+        }
+        .onChange(of: syncCoordinator.refreshToken) { _, _ in Task { await nutritionStore.synchronize() } }
         .onChange(of: reminderInputs) { _, _ in journalReminders.refresh(journalStore.snapshot) }
         .onChange(of: notificationRouter.openRequested) { _, _ in presentCheckInIfNeeded() }
         .onChange(of: selectedTab) { _, _ in presentCheckInIfNeeded() }
@@ -116,6 +137,7 @@ struct AppShellView: View {
                 presentCheckInIfNeeded()
             }
             Task { await syncCoordinator.refresh() }
+            Task { await nutritionStore.synchronize() }
         }
     }
 
@@ -153,6 +175,8 @@ struct AppShellView: View {
             selectedTab = .dashboard
         case "fitness":
             selectedTab = .fitness
+        case "nutrition":
+            selectedTab = .nutrition
         case "journal", "patterns":
             selectedTab = .insights
             insightsSegment = screen == "journal" ? .journal : .patterns
