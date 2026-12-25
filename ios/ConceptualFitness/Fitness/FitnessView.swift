@@ -1,7 +1,17 @@
 import SwiftUI
 
 struct FitnessView: View {
-    @StateObject private var store: FitnessStore
+    @EnvironmentObject private var sharedStore: SharedFitnessStore
+    let authStore: AuthStore
+    let userID: String
+
+    var body: some View {
+        FitnessHomeView(store: sharedStore.store, authStore: authStore, userID: userID)
+    }
+}
+
+private struct FitnessHomeView: View {
+    @ObservedObject var store: FitnessStore
     @StateObject private var weekStore: FitnessWeekStore
     @State private var showEditor = false
     @State private var showPastWorkout = false
@@ -10,10 +20,8 @@ struct FitnessView: View {
 
     private static let sectionSpacing: CGFloat = 28
 
-    init(authStore: AuthStore, userID: String) {
-        _store = StateObject(
-            wrappedValue: FitnessStore(authStore: authStore, userID: userID, restoringOverview: true)
-        )
+    init(store: FitnessStore, authStore: AuthStore, userID: String) {
+        self.store = store
         _weekStore = StateObject(wrappedValue: FitnessWeekStore(authStore: authStore, userID: userID))
     }
 
@@ -135,10 +143,9 @@ struct FitnessView: View {
         }
     }
 
-    private func openEditor(after prepare: @escaping () async -> Void) {
+    private func openEditor(after prepare: @escaping () async -> Bool) {
         Task {
-            await prepare()
-            if store.draft != nil { showEditor = true }
+            if await prepare() { showEditor = true }
         }
     }
 

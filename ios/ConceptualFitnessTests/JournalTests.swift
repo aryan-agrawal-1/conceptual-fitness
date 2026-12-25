@@ -1067,6 +1067,8 @@ final class FakeJournalServer {
     var pullError: Error?
     var extraPageFields: [String: Any] = [:]
     var duringUpload: (() -> Void)?
+    var rejectsFutureChanges = false
+    var rejectedUploads = 0
 
     var paths: [String] { requests.compactMap { $0.url?.path } }
 
@@ -1094,7 +1096,20 @@ final class FakeJournalServer {
         let entries = (body["entries"] as? [[String: Any]] ?? []).map { $0.merging(["kind": "entry"]) { $1 } }
         let settings = (body["preferences"] as? [[String: Any]] ?? []).map { $0.merging(["kind": "preference"]) { $1 } }
         let completions = (body["completions"] as? [[String: Any]] ?? []).map { $0.merging(["kind": "completion"]) { $1 } }
-        return try JSONSerialization.data(withJSONObject: ["acknowledgements": entries + settings + completions])
+        let changes = entries + settings + completions
+        guard rejectsFutureChanges else {
+            return try JSONSerialization.data(withJSONObject: ["acknowledgements": changes])
+        }
+        let accepted = changes.filter { change in
+            ["edited_at", "first_completed_at"].compactMap { change[$0] as? String }
+                .allSatisfy { JournalCoding.instant($0) < Date().addingTimeInterval(300) }
+        }
+        guard accepted.count < changes.count else {
+            return try JSONSerialization.data(withJSONObject: ["acknowledgements": changes])
+        }
+        rejectedUploads += 1
+        pageChanges = accepted
+        throw HTTPResponseError(statusCode: 422, code: "clock_ahead")
     }
 }
 
@@ -1220,6 +1235,65 @@ final class JournalStoreTests: XCTestCase {
         await store.synchronize()
         XCTAssertNil(store.message)
         XCTAssertEqual(store.pendingCount, 0)
+    }
+
+    private func storeWithChangesFrom(_ stamp: String) throws -> JournalStore {
+        var late = entry("sauna", day: day, stamp: stamp)
+        late.response?.recordedAt = stamp
+        late.pending = true
+        var pin = setting("pin:worked_late")
+        pin.editedAt = stamp
+        pin.pending = true
+        let saved = snapshot(entries: [late], settings: [pin], completions: [completion(day, first: stamp, pending: true)])
+        try JournalFile.encode(saved).write(to: fileURL)
+        return makeStore()
+    }
+
+    func testChangesDatedAheadSyncOnceTheClockIsRight() async throws {
+        server.rejectsFutureChanges = true
+        let store = try storeWithChangesFrom("2099-01-01T00:00:00.000Z")
+        XCTAssertTrue(store.save(answer()))
+
+        await store.synchronize()
+
+        XCTAssertEqual(store.pendingCount, 0)
+        XCTAssertNil(store.message)
+        XCTAssertEqual(uploads, 2)
+        XCTAssertEqual(store.entry("sauna", day: day)?.response?.answer?.value, .boolean(true))
+        XCTAssertTrue(store.enabled("pin:worked_late"))
+        let stamps = store.snapshot.entries.flatMap { [$0.editedAt, $0.response?.recordedAt ?? ""] }
+            + store.snapshot.preferences.map(\.editedAt)
+            + store.snapshot.completions.flatMap { [$0.editedAt, $0.firstCompletedAt] }
+        XCTAssertTrue(stamps.allSatisfy { JournalCoding.instant($0) < Date().addingTimeInterval(1) }, "\(stamps)")
+    }
+
+    func testAnAnswerChangedDuringARejectedUploadStillSyncs() async throws {
+        server.rejectsFutureChanges = true
+        let store = try storeWithChangesFrom("2099-01-01T00:00:00.000Z")
+        server.duringUpload = {
+            XCTAssertTrue(store.save(self.answer("sauna", value: false)))
+        }
+        await store.synchronize()
+
+        XCTAssertEqual(server.rejectedUploads, 2)
+        XCTAssertEqual(store.pendingCount, 0)
+        XCTAssertNil(store.message)
+        XCTAssertEqual(store.entry("sauna", day: day)?.response?.answer?.value, .boolean(false))
+    }
+
+    func testAChangeDatedAheadDoesNotDateOtherAnswersAhead() throws {
+        let store = try storeWithChangesFrom("2099-01-01T00:00:00.000Z")
+
+        XCTAssertTrue(store.save(answer()))
+        store.set("pin:sauna", value: true)
+
+        for stamp in [store.entry("worked_late", day: day)?.editedAt,
+                      store.snapshot.preferences.first { $0.key == "pin:sauna" }?.editedAt] {
+            XCTAssertLessThan(JournalCoding.instant(try XCTUnwrap(stamp)), Date().addingTimeInterval(1))
+        }
+        XCTAssertTrue(store.save(answer("sauna", value: false)))
+        let replaced = try XCTUnwrap(store.entry("sauna", day: day)?.editedAt)
+        XCTAssertEqual(replaced, "2099-01-01T00:00:00.001Z", "An edit still has to win over the one it replaces")
     }
 
     func testOtherFailuresKeepTheirMessages() {

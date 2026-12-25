@@ -278,7 +278,7 @@ private struct FitnessRoutineExerciseBody: Encodable {
         self.targetSets = max(1, targetSets.count)
         targetRepsMin = reps.min()
         targetRepsMax = reps.max()
-        targetLoadValue = exercise.recordsPerImplement ? enteredLoad.map { $0 * 2 } : enteredLoad
+        targetLoadValue = enteredLoad.map { $0 * Double(exercise.implementCount) }
         targetLoadUnit = enteredLoad == nil ? nil : "kg"
         targetDurationSeconds = last.flatMap { Int($0.durationSeconds) }
         targetDistanceMeters = last.flatMap { Double($0.distanceMeters) }
@@ -384,8 +384,8 @@ private struct FitnessWorkoutSetBody: Encodable {
             assistanceKG = nil
             addedLoadKG = nil
             loadPerImplement = enteredLoad
-            implementCount = exercise.recordsPerSide ? 1 : 2
-            loadValue = enteredLoad * Double(implementCount ?? 1)
+            implementCount = exercise.implementCount
+            loadValue = enteredLoad * Double(exercise.implementCount)
         } else {
             assistanceKG = nil
             addedLoadKG = nil

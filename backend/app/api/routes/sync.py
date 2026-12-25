@@ -51,13 +51,11 @@ def current_sync(session: DbSession, user: CurrentUser) -> dict[str, object]:
     if fresh and not failed_types:
         return {**_current_status_payload(session, account, cursors), "status": "skipped_fresh"}
 
-    today = date.today()
     requested_types = failed_types if fresh else MVP_SYNC_DATA_TYPES
     window = sync_window_from_cursors(
         session,
         account=account,
         data_types=requested_types,
-        today=today,
     )
     try:
         result = asyncio.run(sync_google_health_range(
@@ -107,27 +105,27 @@ def retry_current_historical_backfill(
 @router.post("/manual")
 async def manual_sync(
     session: DbSession,
+    user: CurrentUser,
     account_id: str = Query(...),
     start: date | None = Query(default=None),
     end: date | None = Query(default=None),
     data_type: list[str] | None = Query(default=None),
 ) -> dict[str, object]:
     account = session.get(HealthConnection, account_id)
-    if account is None:
+    if account is None or account.user_id != user.id:
         raise HTTPException(status_code=404, detail="Google account not found")
     _require_google_connection(account)
-    today = date.today()
     requested_types = tuple(data_type or MVP_SYNC_DATA_TYPES)
     if start is None and end is None:
         window = sync_window_from_cursors(
             session,
             account=account,
             data_types=requested_types,
-            today=today,
         )
         start_date = window.start
         end_date = window.end
     else:
+        today = local_date_for_profile(get_or_create_profile(session, user.id))
         start_date = start or today - timedelta(days=1)
         end_date = end or today
     try:
@@ -144,8 +142,16 @@ async def manual_sync(
 
 
 @router.get("/status")
-def sync_status(session: DbSession, account_id: str | None = Query(default=None)) -> list[dict[str, object]]:
-    statement = select(SyncCursor)
+def sync_status(
+    session: DbSession,
+    user: CurrentUser,
+    account_id: str | None = Query(default=None),
+) -> list[dict[str, object]]:
+    statement = (
+        select(SyncCursor)
+        .join(HealthConnection, HealthConnection.id == SyncCursor.connection_id)
+        .where(HealthConnection.user_id == user.id)
+    )
     if account_id:
         statement = statement.where(SyncCursor.connection_id == account_id)
     cursors = session.scalars(statement.order_by(SyncCursor.updated_at.desc())).all()

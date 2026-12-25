@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,12 +23,15 @@ from app.models import (
     MetricMinuteRollup,
     MetricSample,
     RawHealthRecord,
+    SleepSession,
     SyncCursor,
     SyncStatus,
     User,
+    UserProfile,
     Workout,
 )
 from app.services import sync as sync_service
+from app.services.metric_rollups import HighVolumeRecord, replace_high_volume_rollups
 from app.services.sync import (
     SyncResult,
     run_initial_backfill,
@@ -136,14 +140,17 @@ def connected_account(session, health_id: str = "health-id") -> HealthConnection
     return account
 
 
-def set_today(monkeypatch, day: date) -> None:
-    class FixedDate(date):
-        @classmethod
-        def today(cls) -> date:
-            return cls(day.year, day.month, day.day)
+def set_now(monkeypatch, now: datetime) -> None:
+    monkeypatch.setattr(sync_service, "utcnow", lambda: now)
 
-    for module in (sync_service, sync_tasks):
-        monkeypatch.setattr(module, "date", FixedDate)
+
+def set_today(monkeypatch, day: date) -> None:
+    set_now(monkeypatch, datetime.combine(day, time(12), UTC))
+
+
+def set_timezone(session, account: HealthConnection, zone: str) -> None:
+    session.add(UserProfile(user_id=account.user_id, timezone=zone))
+    session.commit()
 
 
 def add_cursor(
@@ -207,6 +214,16 @@ def date_filter(path: str, start: str, end: str) -> str:
     return f'{path} >= "{start}" AND {path} < "{end}"'
 
 
+def sleep_point(day: date) -> dict[str, object]:
+    return {
+        "dataPointName": f"users/me/dataTypes/sleep/dataPoints/{day}",
+        "sleep": {
+            "interval": interval(day, "00:00:00", "07:00:00"),
+            "summary": {"minutesAsleep": "420"},
+        },
+    }
+
+
 def daily_heart_rate_pages(call):
     day = date(2026, 6, 16) + timedelta(days=call["index"])
     yield [
@@ -256,6 +273,183 @@ def test_sync_window_from_cursors(
 
     assert (window.start, window.end) == (expected_start, TODAY)
     assert window.is_initial_backfill is is_initial_backfill
+
+
+@pytest.mark.parametrize(
+    ("zone", "now", "local_today"),
+    [
+        ("Pacific/Auckland", datetime(2026, 6, 20, 20, tzinfo=UTC), TODAY),
+        ("America/Los_Angeles", datetime(2026, 6, 22, 3, tzinfo=UTC), TODAY),
+    ],
+)
+def test_sync_windows_end_on_the_users_local_day(
+    session, account, monkeypatch, zone, now, local_today
+) -> None:
+    set_timezone(session, account, zone)
+    set_now(monkeypatch, now)
+
+    assert sync_window_from_cursors(session, account=account).end == local_today
+    rows = sync_service.prepare_historical_backfill(session, account=account)
+    assert {row.range_end for row in rows} == {local_today}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("zone", "now", "day_start", "day_end"),
+    [
+        (
+            "America/Los_Angeles", "2026-06-22T03:00:00Z",
+            "2026-06-21T07:00:00Z", "2026-06-22T07:00:00Z",
+        ),
+        (
+            "Asia/Tokyo", "2026-06-20T20:00:00Z",
+            "2026-06-20T15:00:00Z", "2026-06-21T15:00:00Z",
+        ),
+    ],
+)
+async def test_a_sync_reads_the_whole_local_day(
+    session, account, monkeypatch, skip_rebuilds, zone, now, day_start, day_end
+) -> None:
+    set_timezone(session, account, zone)
+    set_now(monkeypatch, datetime.fromisoformat(now))
+    today = sync_window_from_cursors(session, account=account).end
+    client = FakeHealthClient()
+
+    await sync_days(
+        session, account, client, today, today, "heart-rate", "weight", now=datetime.fromisoformat(now)
+    )
+
+    filters = dict(zip(client.sent("data_type"), client.sent("filter_expr"), strict=True))
+    assert today == TODAY
+    assert filters == {
+        "heart-rate": date_filter("heart_rate.sample_time.physical_time", day_start, now),
+        "weight": date_filter("weight.sample_time.physical_time", day_start, day_end),
+    }
+
+
+def test_current_sync_requests_last_night_east_of_utc(
+    session, account, api, monkeypatch, recorded_sync
+) -> None:
+    set_timezone(session, account, "Pacific/Auckland")
+    set_now(monkeypatch, datetime(2026, 6, 20, 20, tzinfo=UTC))
+
+    assert api.post("/sync/current").json()["status"] == "synced"
+    assert recorded_sync.calls[0]["end"] == TODAY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [SyncStatus.failed, SyncStatus.running])
+async def test_sync_after_an_unread_page_fetches_every_record(
+    session, account, monkeypatch, skip_rebuilds, status
+) -> None:
+    nights = [TODAY - timedelta(days=offset) for offset in range(20)]
+    add_cursor(session, account, "sleep", day=nights[-1])
+    set_today(monkeypatch, TODAY)
+    is_down = True
+
+    def pages(call):
+        if call["page_token"] is None:
+            yield [sleep_point(day) for day in nights[:10]], "page-2"
+        if is_down:
+            raise GoogleHealthAPIError("temporary failure")
+        yield [sleep_point(day) for day in nights[10:]], None
+
+    client = FakeHealthClient(pages)
+    window = sync_window_from_cursors(session, account=account, data_types=("sleep",))
+    await sync_days(session, account, client, window.start, window.end, "sleep")
+    assert len(session.scalars(select(SleepSession)).all()) == 10
+    cursor_for(session, account, "sleep").status = status
+    session.commit()
+
+    is_down = False
+    retried = sync_window_from_cursors(session, account=account, data_types=("sleep",))
+    assert retried == window
+    await sync_days(session, account, client, retried.start, retried.end, "sleep")
+
+    assert set(session.scalars(select(SleepSession.civil_date))) == set(nights)
+    was_interrupted = status == SyncStatus.running
+    assert client.sent("page_token") == [None, "page-2" if was_interrupted else None]
+    caught_up = sync_window_from_cursors(session, account=account, data_types=("sleep",))
+    assert caught_up.start == TODAY - timedelta(days=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("zone", ["Asia/Kolkata", "Asia/Kathmandu", "Australia/Adelaide"])
+async def test_hourly_totals_can_be_synced_again_in_a_part_hour_time_zone(
+    session, account, zone
+) -> None:
+    set_timezone(session, account, zone)
+    local_midnight = datetime.combine(JUNE_18, time.min, ZoneInfo(zone)).astimezone(UTC)
+    legacy_hour = local_midnight.replace(minute=0)
+    session.add(
+        MetricHourlyRollup(
+            user_id=account.user_id,
+            metric="total_calories",
+            bucket_start=legacy_hour,
+            civil_date=JUNE_18,
+            sum_value=70,
+            sample_count=1,
+            unit="kcal",
+        )
+    )
+    session.commit()
+
+    def pages(call):
+        start = datetime.fromisoformat(call["start_time"])
+        yield [
+            {
+                "startTime": (start + timedelta(hours=hour)).isoformat(),
+                "endTime": (start + timedelta(hours=hour + 1)).isoformat(),
+                "totalCalories": {"kcalSum": 70},
+            }
+            for hour in range(24)
+        ], None
+
+    client = FakeHealthClient(rollup_pages=pages)
+    for _ in range(2):
+        result = await sync_days(session, account, client, JUNE_18, JUNE_18, "total-calories")
+        assert result.data_types == ["total-calories"]
+
+    hours = rows_of(session, MetricHourlyRollup, "total_calories")
+    assert min(row.bucket_start.replace(tzinfo=UTC) for row in hours) == local_midnight
+    assert [row.sum_value for row in hours] == [70] * 24
+    assert [row.sum_value for row in rows_of(session, MetricDailyRollup, "total_calories")] == [1680]
+
+
+@pytest.mark.parametrize(
+    ("zone", "day"),
+    [
+        ("America/Santiago", date(2026, 9, 6)),
+        ("Africa/Cairo", date(2026, 4, 24)),
+        ("Atlantic/Azores", date(2026, 10, 25)),
+        ("Europe/London", JUNE_18),
+    ],
+)
+def test_replacing_a_day_keeps_the_next_one_when_the_clock_changes_at_midnight(
+    session, account, zone, day
+) -> None:
+    set_timezone(session, account, zone)
+    midnights = [
+        datetime.combine(day + timedelta(days=offset), time.min, ZoneInfo(zone)) for offset in (-1, 0, 1)
+    ]
+    steps = [
+        HighVolumeRecord(
+            data_type="steps", metric="steps", value=500, unit="count", source_platform="FITBIT",
+            source_device=None, civil_date=start.date(), start_time=start.astimezone(UTC),
+            end_time=start.astimezone(UTC) + timedelta(minutes=1),
+        )
+        for start in midnights[:2]
+    ]
+
+    replaced = (steps, midnights[0], midnights[2]), (steps[:1], midnights[0], midnights[1])
+    for records, start, end in replaced:
+        replace_high_volume_rollups(
+            session, account=account, metric="steps", records=records, range_start=start, range_end=end
+        )
+        session.flush()
+
+    for model in (MetricMinuteRollup, MetricHourlyRollup, MetricDailyRollup):
+        assert [row.sum_value for row in rows_of(session, model, "steps")] == [500, 500]
 
 
 @pytest.mark.asyncio
@@ -664,7 +858,7 @@ def test_current_sync_skips_fresh_and_running_accounts(
 def test_current_sync_never_synced_account_runs_cursor_window(
     session, account, api, recorded_sync
 ) -> None:
-    today = date.today()
+    today = datetime.now(UTC).date()
     add_all_cursors(session, account, today - timedelta(days=1))
 
     response = api.post("/sync/current")
@@ -683,7 +877,7 @@ def test_current_sync_retries_only_failed_sources_even_when_fresh(
     session, account, api, recorded_sync
 ) -> None:
     account.last_sync_at = datetime.now(UTC)
-    add_cursor(session, account, "steps", last_successful_end=date.today())
+    add_cursor(session, account, "steps", last_successful_end=datetime.now(UTC).date())
     add_cursor(session, account, "sleep", status=SyncStatus.failed, last_error="provider unavailable")
 
     response = api.post("/sync/current")
@@ -741,14 +935,32 @@ def test_current_sync_status_exposes_stable_historical_backfill_progress(
     }
 
 
-def test_manual_sync_without_dates_uses_cursor_window(session, account, recorded_sync) -> None:
-    today = date.today()
+@pytest.mark.parametrize(
+    ("method", "path"), [("GET", "/sync/status"), ("POST", "/sync/manual?account_id=any")]
+)
+def test_sync_routes_need_a_login(account, method, path) -> None:
+    assert TestClient(app).request(method, path).status_code == 401
+
+
+def test_sync_routes_only_reach_the_users_own_connection(
+    session, account, api, recorded_sync
+) -> None:
+    other = connected_account(session, "other-health-id")
+    add_cursor(session, account, "sleep", day=TODAY)
+    add_cursor(session, other, "steps", day=TODAY)
+
+    assert [row["connection_id"] for row in api.get("/sync/status").json()] == [account.id]
+    assert api.get(f"/sync/status?account_id={other.id}").json() == []
+    assert api.post(f"/sync/manual?account_id={other.id}").status_code == 404
+    assert recorded_sync.calls == []
+
+
+def test_manual_sync_without_dates_uses_cursor_window(session, account, api, recorded_sync) -> None:
+    today = datetime.now(UTC).date()
     for data_type, days_ago in (("steps", 3), ("sleep", 1), ("weight", 20)):
         add_cursor(session, account, data_type, day=today - timedelta(days=days_ago))
 
-    response = TestClient(app).post(
-        f"/sync/manual?account_id={account.id}&data_type=steps&data_type=sleep"
-    )
+    response = api.post(f"/sync/manual?account_id={account.id}&data_type=steps&data_type=sleep")
 
     start = today - timedelta(days=4)
     assert response.status_code == 200
@@ -759,14 +971,8 @@ def test_manual_sync_without_dates_uses_cursor_window(session, account, recorded
     assert response.json()["end"] == today.isoformat()
 
 
-def test_manual_sync_with_explicit_dates_keeps_requested_range(
-    session, account, recorded_sync
-) -> None:
-    session.commit()
-
-    response = TestClient(app).post(
-        f"/sync/manual?account_id={account.id}&start=2026-06-01&end=2026-06-03"
-    )
+def test_manual_sync_with_explicit_dates_keeps_requested_range(account, api, recorded_sync) -> None:
+    response = api.post(f"/sync/manual?account_id={account.id}&start=2026-06-01&end=2026-06-03")
 
     assert response.status_code == 200
     assert (recorded_sync.calls[0]["start"], recorded_sync.calls[0]["end"]) == (
@@ -991,7 +1197,8 @@ async def test_targeted_worker_leaves_other_failed_sources_untouched(
 
 def test_full_range_sync_receipt_completes_history_without_a_worker(session, account, only_sleep):
     account.last_sync_at = datetime.now(UTC)
-    start, end = date.today() - timedelta(days=89), date.today()
+    end = datetime.now(UTC).date()
+    start = end - timedelta(days=89)
     add_cursor(session, account, "sleep", last_successful_start=start, last_successful_end=end)
     rows = sync_service.prepare_historical_backfill(session, account=account)
     assert rows[0].status == SyncStatus.succeeded

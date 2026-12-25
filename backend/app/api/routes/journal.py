@@ -27,12 +27,6 @@ class JournalRoute(APIRoute):
             try:
                 return await handler(request)
             except RequestValidationError as exc:
-                if any(error["type"] == CLOCK_AHEAD for error in exc.errors()):
-                    logger.warning("Journal request rejected reason=clock_ahead")
-                    raise HTTPException(422, {
-                        "code": CLOCK_AHEAD,
-                        "message": "This device's clock is ahead. Set the date and time automatically, then retry.",
-                    }) from exc
                 logger.warning("Journal request rejected reason=invalid_schema")
                 # FastAPI's default validation response echoes rejected health values.
                 raise HTTPException(422, "Invalid journal request") from exc
@@ -65,7 +59,6 @@ def synchronize(payload: JournalSync, session: DbSession, user: CurrentUser) -> 
         result = apply_sync(session, user.id, payload)
         if result["analysis_revision"] != before:
             enqueue_behaviour_analysis(user.id, "edit")
-        return result
     except JournalAccountUnavailable:
         session.rollback()
         raise
@@ -77,6 +70,13 @@ def synchronize(payload: JournalSync, session: DbSession, user: CurrentUser) -> 
         session.rollback()
         logger.error("Journal sync failed reason=storage_failure")
         raise HTTPException(503, "Journal sync is unavailable. Retry your saved changes.") from None
+    if result.pop("held_back"):
+        logger.warning("Journal changes held back reason=clock_ahead")
+        raise HTTPException(422, {
+            "code": CLOCK_AHEAD,
+            "message": "This device's clock is ahead. Set the date and time automatically, then retry.",
+        })
+    return result
 
 
 @router.get("/changes")

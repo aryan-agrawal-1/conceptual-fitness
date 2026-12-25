@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -17,7 +17,11 @@ from app.models import (
     SleepSession,
     Workout,
 )
-from app.services.health_dates import get_or_create_profile, local_date_for_profile
+from app.services.health_dates import (
+    get_or_create_profile,
+    local_date_for_profile,
+    parse_utc_offset,
+)
 from app.services.metric_rollups import HighVolumeRecord
 from app.services.hrv import HRV_METRIC, hrv_measurement
 from app.services.workout_records import normalize_provider_workout
@@ -241,7 +245,8 @@ def _measurement(spec: DataTypeSpec, payload: dict[str, Any]) -> dict[str, Any] 
     else:
         start_time, end_time = _record_times(payload)
         timing = {"start_time": start_time, "end_time": end_time}
-        if value is None and start_time is not None and end_time is not None:
+        is_duration = spec.metric == "time_in_heart_rate_zone"
+        if value is None and is_duration and start_time is not None and end_time is not None:
             value = max(0.0, (end_time - start_time).total_seconds())
     if value is None or None in timing.values():
         return None
@@ -271,12 +276,9 @@ def _sleep_wake_date(session: Session, account: HealthConnection, payload: dict[
     _, end_time = _record_times(payload)
     if end_time is None:
         return None
-    offset = interval.get("endUtcOffset")
-    if isinstance(offset, str) and offset.endswith("s"):
-        try:
-            return end_time.astimezone(timezone(timedelta(seconds=float(offset[:-1])))).date()
-        except (ValueError, OverflowError):
-            pass
+    offset = parse_utc_offset(interval.get("endUtcOffset"))
+    if offset is not None:
+        return end_time.astimezone(offset).date()
     return local_date_for_profile(get_or_create_profile(session, account.user_id), end_time)
 
 

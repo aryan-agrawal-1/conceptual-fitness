@@ -201,6 +201,47 @@ def test_clock_ahead_is_actionable_retryable_and_payload_free(session, owner, sy
     assert accepted.status_code == 200
 
 
+def test_changes_ahead_of_the_clock_do_not_hold_back_the_others(client, sync, queued_analyses):
+    now = datetime.now(timezone.utc)
+    ahead = (now + timedelta(days=1)).isoformat()
+    rating = {"type": "rating", "value": 4}
+    mood, stress = edit(value=rating), edit("stress", value=rating, stamp=ahead)
+    pin, late_pin = pref("pin:mood"), pref("pin:stress", stamp=ahead)
+    finished = completion()
+    late_finish = completion(day="2026-10-25", stamp=ahead)
+
+    response = sync(entries=[stress, mood], preferences=[late_pin, pin],
+                    completions=[late_finish, finished])
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "clock_ahead"
+    saved = {change["mutation_id"] for change in all_changes(client)}
+    assert saved == {item["mutation_id"] for item in (mood, pin, finished)}
+    assert len(queued_analyses) == 1
+
+    corrected = [{**item, "edited_at": now.isoformat()} for item in (stress, late_pin)]
+    late_finish |= {"edited_at": now.isoformat(), "first_completed_at": now.isoformat()}
+    assert sync(entries=corrected[:1], preferences=corrected[1:],
+                completions=[late_finish]).status_code == 200
+    assert len(all_changes(client)) == 6
+
+
+def test_an_answer_waits_for_its_categorys_held_back_opt_in(client, sync):
+    ahead = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    caffeine = edit("caffeine", value={"type": "boolean", "value": True})
+    mood = edit(value={"type": "rating", "value": 4})
+
+    response = sync(preferences=[pref("opt_in:substances", stamp=ahead)], entries=[caffeine, mood])
+
+    assert response.json()["detail"]["code"] == "clock_ahead"
+    assert [change["behaviour_id"] for change in all_changes(client)] == ["mood"]
+
+
+@pytest.mark.parametrize("stamp", ["9999-12-31T23:59:59-05:00", "0001-01-01T00:00:00+05:00"])
+def test_a_stamp_outside_the_calendar_is_refused(sync, stamp):
+    assert sync(entries=[edit(value={"type": "rating", "value": 4}, stamp=stamp)]).status_code == 422
+
+
 def test_other_invalid_requests_keep_the_generic_response(sync):
     rejected = sync(entries=[{"bad": 1}])
     assert rejected.status_code == 422

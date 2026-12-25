@@ -8,7 +8,7 @@ from math import exp, log
 from statistics import mean, median
 from typing import Any
 
-from app.core.security import utcnow
+from app.core.security import aware, utcnow
 from app.models import (
     DailyScore,
     MetricSample,
@@ -266,7 +266,8 @@ def _cardio_load_from_hr(
         if gap > MAX_INTERPOLATION_SECONDS:
             long_gap_count += 1
             continue
-        workout = _workout_for_timestamp(current.observed_at, workouts)
+        current_workouts = _workouts_at(current.observed_at, workouts)
+        workout = current_workouts[0] if current_workouts else None
         if gap > 75 and workout is None:
             continue
         seconds = min(gap, 60)
@@ -285,8 +286,9 @@ def _cardio_load_from_hr(
         load.add(_cardio_dose(intensity, k) * (seconds / 60), workout)
         eligible_seconds += seconds
         covered_minute_starts.add(minute_start)
-        if workout is not None:
-            workout_covered_seconds[workout.id] += seconds
+        for covered_workout in current_workouts:
+            remaining = (covered_workout.end_time - current.observed_at).total_seconds()
+            workout_covered_seconds[covered_workout.id] += min(gap, 60, remaining)
     hr_covered_minutes = observed_seconds / 60
     workout_seconds = {
         workout.id: (workout.end_time - workout.start_time).total_seconds() for workout in workouts
@@ -357,13 +359,16 @@ def _resting_hr_for_strain(
 
 
 def _muscular_load(data: ScoreData, day: date, workouts: list[Workout]) -> dict[str, Any]:
-    contributing: list[dict[str, Any]] = []
+    contributions = {workout.id: _detailed_muscular_load(data, workout) for workout in workouts}
+    counted = [workout for workout in workouts if contributions[workout.id] is not None]
     for workout in workouts:
-        contribution = _detailed_muscular_load(data, workout)
-        if contribution is None and _is_strength_workout(workout):
-            contribution = _generic_muscular_load(data, day, workout)
-        if contribution is not None:
-            contributing.append(contribution)
+        if contributions[workout.id] is not None or not _is_strength_workout(workout):
+            continue
+        uncounted_share = _uncounted_share(workout, counted)
+        if uncounted_share > 0:
+            contributions[workout.id] = _generic_muscular_load(data, day, workout, uncounted_share)
+            counted.append(workout)
+    contributing = [item for item in contributions.values() if item is not None]
     detailed = [item for item in contributing if item["source"] == "detailed_sets"]
     if not detailed:
         confidence = "weak"
@@ -596,10 +601,14 @@ def _session_effort_modifier(rpe: float) -> float:
     return _clamp(0.80 + 0.04 * rpe, 0.80, 1.20)
 
 
-def _generic_muscular_load(data: ScoreData, day: date, workout: Workout) -> dict[str, Any]:
+def _generic_muscular_load(
+    data: ScoreData, day: date, workout: Workout, uncounted_share: float
+) -> dict[str, Any]:
     category = _generic_strength_category(workout)
     rate, source = _personal_category_rate(data, day, category)
-    active_minutes = (workout.duration_seconds or 0) / 60 * GENERIC_ACTIVE_FRACTION[category]
+    active_minutes = (
+        (workout.duration_seconds or 0) / 60 * GENERIC_ACTIVE_FRACTION[category] * uncounted_share
+    )
     modifier = _session_effort_modifier(workout.session_rpe or 5.0)
     return {
         "workout_id": workout.id,
@@ -679,9 +688,10 @@ def _source_zone_load(
     hrr_midpoints = [*ZONE_HRR_MIDPOINTS.values()]
     k = _cardio_k(sex)
     contributing: list[dict[str, Any]] = []
+    counted: list[Workout] = []
     for workout in workouts:
         workout_total = 0.0
-        uncovered_ratio = max(0.0, 1 - workout_coverage.get(workout.id, 0.0))
+        uncovered_ratio = _uncounted_share(workout, counted, workout_coverage)
         if uncovered_ratio <= 0:
             continue
         for index, zone in enumerate(_extract_zone_summaries(workout.raw_summary)):
@@ -694,6 +704,7 @@ def _source_zone_load(
             workout_total += contribution
             zones_seen += 1
         if workout_total > 0:
+            counted.append(workout)
             contributing.append(
                 {
                     "workout_id": workout.id,
@@ -793,6 +804,7 @@ def _cardio_rpe_fallback(
     source_zone: dict[str, Any] | None,
 ) -> dict[str, Any]:
     zone_workout_ids = {item["workout_id"] for item in (source_zone or {}).get("workouts", [])}
+    counted = [workout for workout in workouts if workout.id in zone_workout_ids]
     total = 0.0
     contributing = []
     for workout in workouts:
@@ -800,12 +812,13 @@ def _cardio_rpe_fallback(
             continue
         if not _supports_cardio_rpe_fallback(workout):
             continue
-        uncovered_ratio = max(0.0, 1 - workout_coverage.get(workout.id, 0.0))
+        uncovered_ratio = _uncounted_share(workout, counted, workout_coverage)
         active_minutes = (workout.duration_seconds or 0) / 60 * uncovered_ratio
         contribution = active_minutes * workout.session_rpe / 10
         if contribution <= 0:
             continue
         total += contribution
+        counted.append(workout)
         contributing.append(
             {
                 "workout_id": workout.id,
@@ -868,11 +881,38 @@ def _credible_observed_max_hr(
     return formula_max, formula_source
 
 
+def _workouts_at(timestamp: datetime, workouts: list[Workout]) -> list[Workout]:
+    return [item for item in workouts if item.start_time <= timestamp < item.end_time]
+
+
 def _workout_for_timestamp(timestamp: datetime, workouts: list[Workout]) -> Workout | None:
-    for workout in workouts:
-        if workout.start_time <= timestamp < workout.end_time:
-            return workout
-    return None
+    return next(iter(_workouts_at(timestamp, workouts)), None)
+
+
+def _uncounted_share(
+    workout: Workout, counted: list[Workout], hr_coverage: dict[str, float] | None = None
+) -> float:
+    """The share of a workout that neither heart rate nor a counted workout covers yet.
+
+    A counted workout only added the part that heart rate had missed, so only that part of the
+    time they overlap is taken off here.
+    """
+    coverage = hr_coverage or {}
+    uncovered = max(0.0, 1 - coverage.get(workout.id, 0.0))
+    workout_start, workout_end = aware(workout.start_time), aware(workout.end_time)
+    duration = (workout_end - workout_start).total_seconds()
+    if duration <= 0:
+        return uncovered
+    counted_seconds = 0.0
+    counted_until = workout_start
+    for other in sorted(counted, key=lambda item: (aware(item.start_time), aware(item.end_time))):
+        start = max(counted_until, aware(other.start_time))
+        end = min(workout_end, aware(other.end_time))
+        if end > start:
+            other_uncovered = max(0.0, 1 - coverage.get(other.id, 0.0))
+            counted_seconds += (end - start).total_seconds() * other_uncovered
+            counted_until = end
+    return max(0.0, uncovered - counted_seconds / duration)
 
 
 def _chronic_load(loads: list[float]) -> float | None:

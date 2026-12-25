@@ -314,6 +314,196 @@ final class WorkoutSavingTests: XCTestCase {
         }
     }
 
+    private let routinePath = "/fitness/routines/routine-1/start"
+
+    private func recorded(
+        _ equipment: String?, load: Double, perImplement: Double? = nil, implements: Int? = nil,
+        sides: Int? = nil, isUnilateral: Bool = false, status: String = "completed"
+    ) -> String {
+        func json(_ value: CustomStringConvertible?) -> String { value.map { "\($0)" } ?? "null" }
+        return """
+        {"id": "item", "exercise_id": "press", "name": "Press", "measurement_schema": "reps_load",
+         "is_unilateral": \(isUnilateral), "equipment": \(json(equipment.map { "\"\($0)\"" })), "order_index": 0,
+         "primary_muscles": [], "secondary_muscles": [], "completed_set_count": 1, "planned_set_count": 1,
+         "sets": [{"id": "set", "order_index": 0, "set_type": "working", "status": "\(status)", "reps": 8,
+                   "load_value": \(load), "load_unit": "kg", "load_per_implement": \(json(perImplement)),
+                   "implement_count": \(json(implements)), "side_count": \(json(sides))}]}
+        """
+    }
+
+    private func routine(_ equipment: String, load: Double, isUnilateral: Bool = false) throws -> FitnessRoutine {
+        try JSONDecoder().decode(FitnessRoutine.self, from: Data("""
+        {"id": "routine-1", "name": "Push", "scheduled_weekdays": [], "is_favorite": false, "exercises": [
+         {"id": "item", "exercise_id": "press", "name": "Press", "measurement_schema": "reps_load",
+          "is_unilateral": \(isUnilateral), "equipment": "\(equipment)", "target_sets": 1, "target_reps_min": 8,
+          "target_load_value": \(load), "target_load_unit": "kg"}]}
+        """.utf8))
+    }
+
+    private func workoutToOpen(_ exercises: [String]) throws -> FitnessWorkout {
+        let body = saved(revision: 1, status: "completed", exercises: exercises)
+        AuthStubProtocol.respond(to: "GET \(workout)", status: 200, body: body)
+        return try JSONDecoder().decode(FitnessWorkout.self, from: Data(body.utf8))
+    }
+
+    private func sentLoads(_ method: String, _ path: String) throws -> [NSDictionary] {
+        let body = try XCTUnwrap(AuthStubProtocol.bodies(method, path).last)
+        let keys = ["load_value", "load_per_implement", "implement_count", "side_count"]
+        return try XCTUnwrap(body["exercises"] as? [[String: Any]]).map { exercise in
+            let set = (exercise["sets"] as? [[String: Any]])?.first ?? [:]
+            return set.filter { keys.contains($0.key) } as NSDictionary
+        }
+    }
+
+    func testSavingAnUnchangedWorkoutKeepsEveryWeight() async throws {
+        let opened = try workoutToOpen([
+            recorded("dumbbell", load: 40, perImplement: 20, implements: 2),
+            recorded("dumbbell", load: 20, perImplement: 20, implements: 1, sides: 2, isUnilateral: true),
+            recorded("dumbbell", load: 40),
+            recorded("dumbbell", load: 20, isUnilateral: true),
+            recorded("barbell", load: 60),
+            recorded(nil, load: 32, perImplement: 16, implements: 2),
+            recorded(nil, load: 50),
+        ])
+        AuthStubProtocol.respond(to: "PUT \(workout)", status: 200, body: saved(revision: 2, status: "completed"))
+        let store = makeStore()
+
+        let isOpen = await store.editWorkout(opened)
+        XCTAssertTrue(isOpen)
+        XCTAssertEqual(store.draft?.exercises.map { $0.sets[0].load }, ["20.0", "20.0", "20.0", "20.0", "60.0", "16.0", "50.0"])
+        try await store.finish(saveRoutineName: nil, weekdays: [])
+
+        XCTAssertEqual(try sentLoads("PUT", workout), [
+            ["load_value": 40, "load_per_implement": 20, "implement_count": 2],
+            ["load_value": 20, "load_per_implement": 20, "implement_count": 1, "side_count": 2],
+            ["load_value": 40, "load_per_implement": 20, "implement_count": 2],
+            ["load_value": 20, "load_per_implement": 20, "implement_count": 1],
+            ["load_value": 60],
+            ["load_value": 32, "load_per_implement": 16, "implement_count": 2],
+            ["load_value": 50],
+        ])
+    }
+
+    func testARoutineKeepsItsWeightFromStartToUpdate() async throws {
+        for (load, isUnilateral, sent) in [
+            (40.0, false, ["load_value": 40, "load_per_implement": 20, "implement_count": 2]),
+            (20.0, true, ["load_value": 20, "load_per_implement": 20, "implement_count": 1, "side_count": 2]),
+        ] {
+            let routine = try routine("dumbbell", load: load, isUnilateral: isUnilateral)
+            AuthStubProtocol.respond(to: "POST \(routinePath)", status: 201, body: saved(
+                revision: 1, exercises: [recorded("dumbbell", load: load, isUnilateral: isUnilateral, status: "planned")]))
+            AuthStubProtocol.respond(to: "PUT \(workout)", status: 200, body: saved(revision: 2))
+            AuthStubProtocol.respond(to: "DELETE \(workout)", status: 204, body: "")
+            let store = makeStore()
+
+            let isOpen = await store.startRoutine(routine)
+            XCTAssertTrue(isOpen)
+            XCTAssertEqual(store.draftStatus, .saved)
+            XCTAssertEqual(store.draft?.exercises[0].sets[0].load, "20.0")
+            store.updateDraft { $0.notes = "Go" }
+            await store.syncNow()
+            _ = try? await store.client.updateRoutine(routine, from: try XCTUnwrap(store.draft))
+
+            XCTAssertEqual(try sentLoads("PUT", workout), [sent as NSDictionary])
+            let target = AuthStubProtocol.bodies("PUT", "/fitness/routines/routine-1").last?["exercises"] as? [[String: Any]]
+            XCTAssertEqual(target?.first?["target_load_value"] as? Double, load)
+            let discarded = await store.discardDraft()
+            XCTAssertTrue(discarded)
+        }
+    }
+
+    private func slowStart(_ store: FitnessStore) async throws -> Task<Bool, Never> {
+        AuthStubProtocol.respond(to: "POST \(routinePath)", status: 201, body: saved(
+            revision: 1, exercises: [recorded("barbell", load: 60, status: "planned")]), delay: 0.3)
+        let routine = try routine("barbell", load: 60)
+        let starting = Task { await store.startRoutine(routine) }
+        for _ in 0..<400 where AuthStubProtocol.count(routinePath) == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        return starting
+    }
+
+    func testEditsMadeWhileARoutineStartsAreKept() async throws {
+        AuthStubProtocol.respond(to: "PUT \(workout)", status: 200, body: saved(revision: 2))
+        let store = makeStore()
+        let starting = try await slowStart(store)
+        let exercise = try XCTUnwrap(store.draft?.exercises.first)
+        store[exercise.id, exercise.sets[0].id, \.reps] = "12"
+        let isOpen = await starting.value
+
+        XCTAssertTrue(isOpen)
+        XCTAssertEqual(store.draft?.serverID, "server-1")
+        XCTAssertEqual(store.draft?.exercises.first?.sets.first?.reps, "12")
+        XCTAssertNotEqual(store.draftStatus, .saved)
+        await store.syncNow()
+        XCTAssertEqual(store.draftStatus, .saved)
+        let sent = AuthStubProtocol.bodies("PUT", workout).last?["exercises"] as? [[String: Any]]
+        XCTAssertEqual((sent?.first?["sets"] as? [[String: Any]])?.first?["reps"] as? Int, 12)
+        XCTAssertEqual(AuthStubProtocol.count(workouts), 0)
+    }
+
+    func testAWorkoutDiscardedWhileItsRoutineStartsStaysGone() async throws {
+        AuthStubProtocol.respond(to: "DELETE \(workout)", status: 204, body: "")
+        let store = makeStore()
+        let starting = try await slowStart(store)
+        let discarded = await store.discardDraft()
+        _ = await starting.value
+
+        XCTAssertTrue(discarded)
+        XCTAssertNil(store.draft)
+        XCTAssertNil(makeStore().draft)
+        XCTAssertEqual(AuthStubProtocol.count(workout), 1)
+    }
+
+    func testAWorkoutFinishedWhileItsRoutineStartsIsSavedOnce() async throws {
+        AuthStubProtocol.respond(to: "PUT \(workout)", status: 200, body: saved(revision: 2, status: "completed"))
+        let store = makeStore()
+        let starting = try await slowStart(store)
+        try await store.finish(saveRoutineName: nil, weekdays: [])
+        _ = await starting.value
+
+        XCTAssertNil(store.draft)
+        XCTAssertEqual(AuthStubProtocol.count(workouts), 0)
+        XCTAssertEqual(AuthStubProtocol.bodies("PUT", workout).map { $0["status"] as? String }, ["completed"])
+    }
+
+    func testOpeningAnOldWorkoutNeverReplacesOneStartedMeanwhile() async throws {
+        let opened = try workoutToOpen([recorded("barbell", load: 60)])
+        for repeating in [false, true] {
+            AuthStubProtocol.respond(to: "GET \(workout)", status: 200, body: saved(
+                revision: 1, status: "completed", exercises: [recorded("barbell", load: 60)]), delay: 0.3)
+            let store = makeStore()
+            let requestsBefore = AuthStubProtocol.count(workout)
+            let opening = Task { repeating ? await store.repeatWorkout(opened) : await store.editWorkout(opened) }
+            for _ in 0..<400 where AuthStubProtocol.count(workout) == requestsBefore {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertTrue(store.startWorkout())
+            store.updateDraft { $0.notes = "Live" }
+            let isOpen = await opening.value
+
+            XCTAssertFalse(isOpen)
+            XCTAssertEqual(store.draft?.notes, "Live")
+            XCTAssertEqual(makeStore().draft?.notes, "Live")
+            XCTAssertNotNil(store.syncMessage)
+            AuthStubProtocol.respond(to: "DELETE \(workout)", status: 204, body: "")
+            let discarded = await store.discardDraft()
+            XCTAssertTrue(discarded)
+        }
+    }
+
+    func testEveryScreenUsesTheSameStore() async throws {
+        let shared = SharedFitnessStore(authStore: makeAuthStore(), userID: userID)
+        let opened = try workoutToOpen([recorded("barbell", load: 60)])
+        XCTAssertTrue(shared.store.startWorkout())
+        shared.store.addExercise(try exercise("unsynced"))
+
+        let isOpen = await shared.store.editWorkout(opened)
+
+        XCTAssertFalse(isOpen)
+        XCTAssertNotNil(shared.store.takeMessage())
+        XCTAssertNil(shared.store.syncMessage)
+        XCTAssertEqual(makeStore().draft?.exercises.map(\.catalogID), ["unsynced"])
+    }
+
     private func startedStore() async throws -> FitnessStore {
         let store = makeStore()
         XCTAssertTrue(store.startWorkout())
@@ -338,14 +528,14 @@ final class WorkoutSavingTests: XCTestCase {
         )
     }
 
-    private func saved(revision: Int, status: String = "active") -> String {
+    private func saved(revision: Int, status: String = "active", exercises: [String] = []) -> String {
         """
         {"id": "server-1", "client_id": null, "routine_id": null, "title": "Strength Workout", "workout_type": "strength",
          "status": "\(status)", "origin": "manual", "start_time": "2026-12-23T10:00:00Z", "end_time": null,
          "date": "2026-12-23", "duration_seconds": 0, "timezone": "UTC", "notes": null, "session_rpe": null,
          "revision": \(revision), "awaiting_wearable": true, "completed_at": null,
          "summary": {"exercise_count": 0, "completed_set_count": 0, "volume_kg": 0},
-         "muscles_trained": [], "sources": [], "exercises": []}
+         "muscles_trained": [], "sources": [], "exercises": [\(exercises.joined(separator: ","))]}
         """
     }
 }

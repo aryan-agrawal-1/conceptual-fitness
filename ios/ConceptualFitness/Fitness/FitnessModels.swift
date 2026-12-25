@@ -125,6 +125,7 @@ struct FitnessRoutineExercise: Codable, Identifiable, Hashable {
     let name: String
     let measurementSchema: String
     let isUnilateral: Bool
+    let equipment: String?
     let groupID: String?
     let targetSets: Int?
     let targetRepsMin: Int?
@@ -138,7 +139,7 @@ struct FitnessRoutineExercise: Codable, Identifiable, Hashable {
     let notes: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, notes
+        case id, name, equipment, notes
         case exerciseID = "exercise_id"
         case measurementSchema = "measurement_schema"
         case isUnilateral = "is_unilateral"
@@ -244,6 +245,7 @@ struct FitnessWorkoutExercise: Codable, Identifiable, Hashable {
     let name: String
     let measurementSchema: String
     let isUnilateral: Bool
+    let equipment: String?
     let orderIndex: Int
     let groupID: String?
     let primaryMuscles: [String]
@@ -255,7 +257,7 @@ struct FitnessWorkoutExercise: Codable, Identifiable, Hashable {
     let plannedSetCount: Int
 
     enum CodingKeys: String, CodingKey {
-        case id, name, notes, sets
+        case id, name, equipment, notes, sets
         case exerciseID = "exercise_id"
         case measurementSchema = "measurement_schema"
         case isUnilateral = "is_unilateral"
@@ -375,6 +377,8 @@ struct LocalWorkoutExercise: Codable, Identifiable, Equatable {
     var measurementSchema: String
     var isUnilateral: Bool?
     var equipment: String?
+    /// How many weights the recorded sets used, when that can't be worked out from the equipment.
+    var recordedImplementCount: Int?
     var groupID: String?
     var primaryMuscles: [String] = []
     var secondaryMuscles: [String] = []
@@ -403,11 +407,13 @@ struct LocalWorkoutExercise: Codable, Identifiable, Equatable {
         name = routineExercise.name
         measurementSchema = routineExercise.measurementSchema
         isUnilateral = routineExercise.isUnilateral
+        equipment = routineExercise.equipment
         groupID = routineExercise.groupID
         restSeconds = routineExercise.restSeconds ?? 90
         notes = routineExercise.notes ?? ""
+        sets = []
         sets = (0..<max(1, routineExercise.targetSets ?? 1)).map { _ in
-            LocalWorkoutSet(target: routineExercise)
+            LocalWorkoutSet(target: routineExercise, implements: implementCount)
         }
     }
 
@@ -415,18 +421,33 @@ struct LocalWorkoutExercise: Codable, Identifiable, Equatable {
         catalogID = workoutExercise.exerciseID
         name = workoutExercise.name
         measurementSchema = workoutExercise.measurementSchema
+        // Recorded sets keep how they were counted. Sets a routine only planned follow the catalogue.
         isUnilateral = workoutExercise.sets.contains { $0.sideCount == 2 }
+            || (workoutExercise.isUnilateral && !workoutExercise.sets.contains { $0.status == "completed" })
+        equipment = workoutExercise.equipment
+        recordedImplementCount = workoutExercise.sets.lazy.compactMap(\.implementCount).first
         groupID = workoutExercise.groupID
         primaryMuscles = workoutExercise.primaryMuscles
         secondaryMuscles = workoutExercise.secondaryMuscles
         restSeconds = workoutExercise.restSeconds ?? 90
         notes = workoutExercise.notes ?? ""
-        sets = workoutExercise.sets.map(LocalWorkoutSet.init)
+        sets = []
+        if recordedImplementCount == nil, recordsPerImplement, workoutExercise.isUnilateral {
+            recordedImplementCount = 1
+        }
+        sets = workoutExercise.sets.map {
+            LocalWorkoutSet(remote: $0, implements: recordsPerImplement ? implementCount : nil)
+        }
     }
 
     var recordsPerImplement: Bool {
-        let value = equipment?.lowercased() ?? ""
+        guard let value = equipment?.lowercased() else { return recordedImplementCount != nil }
         return value.contains("dumbbell") || value.contains("kettlebell")
+    }
+
+    var implementCount: Int {
+        guard recordsPerImplement else { return 1 }
+        return recordedImplementCount ?? (recordsPerSide ? 1 : 2)
     }
 
     var recordsPerSide: Bool {
@@ -447,9 +468,9 @@ struct LocalWorkoutSet: Codable, Identifiable, Equatable {
 }
 
 extension LocalWorkoutSet {
-    init(target: FitnessRoutineExercise) {
+    init(target: FitnessRoutineExercise, implements: Int) {
         let load = target.targetLoadValue.map {
-            FitnessNumber.kilograms($0, unit: target.targetLoadUnit)
+            FitnessNumber.kilograms($0, unit: target.targetLoadUnit) / Double(implements)
         }
         self.init(
             reps: target.targetRepsMin.map(String.init) ?? "",
@@ -460,10 +481,13 @@ extension LocalWorkoutSet {
         )
     }
 
-    init(remote: FitnessWorkoutSet) {
-        let storedLoad = (remote.loadPerImplement ?? remote.loadValue).map {
-            FitnessNumber.kilograms($0, unit: remote.loadUnit)
+    /// `implements` is how many weights make up the total, or nil when the total itself is entered.
+    init(remote: FitnessWorkoutSet, implements: Int?) {
+        var entered = remote.loadValue
+        if let implements {
+            entered = remote.loadPerImplement ?? entered.map { $0 / Double(implements) }
         }
+        let storedLoad = entered.map { FitnessNumber.kilograms($0, unit: remote.loadUnit) }
         let load = remote.assistanceKG ?? remote.addedLoadKG ?? storedLoad
         self.init(
             setType: remote.setType,

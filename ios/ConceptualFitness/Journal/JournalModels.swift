@@ -201,6 +201,10 @@ struct JournalPush: Encodable {
         self.preferences = preferences.map(JournalSettingWrite.init)
         self.completions = completions.map(JournalCompletionWrite.init)
     }
+
+    var mutationIDs: Set<String> {
+        Set(entries.map(\.mutationId) + preferences.map(\.mutationId) + completions.map(\.mutationId))
+    }
 }
 
 struct JournalChange: Decodable {
@@ -270,6 +274,33 @@ extension JournalSnapshot {
     mutating func replaceEntry(with entry: JournalEntryData) {
         entries.removeAll { $0.behaviourId == entry.behaviourId && $0.journalDate == entry.journalDate }
         entries.append(entry)
+    }
+
+    /// Moves the dates of unsent changes that are later than `now` back to it, and says if there were any.
+    mutating func redate(_ mutationIDs: Set<String>, laterThan now: Date) -> Bool {
+        let stamp = JournalCoding.timestamp(now)
+        var hasChanged = false
+        func pullBack(_ value: inout String) {
+            guard JournalCoding.instant(value) > now else { return }
+            value = stamp
+            hasChanged = true
+        }
+        for index in entries.indices where entries[index].pending && mutationIDs.contains(entries[index].mutationId) {
+            pullBack(&entries[index].editedAt)
+            guard var response = entries[index].response else { continue }
+            pullBack(&response.recordedAt)
+            entries[index].response = response
+        }
+        for index in preferences.indices
+            where preferences[index].pending && mutationIDs.contains(preferences[index].mutationId) {
+            pullBack(&preferences[index].editedAt)
+        }
+        for index in completions.indices
+            where completions[index].pending && mutationIDs.contains(completions[index].mutationId) {
+            pullBack(&completions[index].editedAt)
+            pullBack(&completions[index].firstCompletedAt)
+        }
+        return hasChanged
     }
 
     mutating func merge(_ changes: [JournalChange]) {

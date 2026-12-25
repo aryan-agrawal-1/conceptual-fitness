@@ -7,15 +7,19 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 
+from app.api.routes import fitness as fitness_routes
 from app.db.session import engine
 from app.models import (
     DailyScore,
     DailySummary,
     ExerciseCatalogItem,
+    HealthConnection,
+    RawHealthRecord,
     User,
     Workout,
     WorkoutSource,
 )
+from app.services.workout_records import normalize_provider_workout
 
 
 START = datetime(2026, 7, 22, 17, 0, tzinfo=UTC)
@@ -331,6 +335,90 @@ def test_combining_workouts_is_not_mistaken_for_a_lost_reply(client, payload) ->
     assert stale.status_code == 409
 
 
+def test_a_save_that_waited_for_another_save_is_refused(session, client, payload, monkeypatch) -> None:
+    created = client.post("/fitness/workouts", json=payload).json()
+    path = f"/fitness/workouts/{created['id']}"
+    wait_for_other_saves = fitness_routes._wait_for_other_saves
+
+    def other_save_finishes_first(*args) -> None:
+        monkeypatch.setattr(fitness_routes, "_wait_for_other_saves", wait_for_other_saves)
+        other = {**payload, "editor_id": "tablet-editor", "notes": "From the tablet"}
+        assert client.put(path, json={**other, "revision": created["revision"]}).status_code == 200
+
+    monkeypatch.setattr(fitness_routes, "_wait_for_other_saves", other_save_finishes_first)
+    late = client.put(path, json={**payload, "revision": created["revision"], "notes": "From the phone"})
+
+    assert late.status_code == 409
+    assert client.get(path).json()["notes"] == "From the tablet"
+
+
+@pytest.mark.parametrize(("second_id", "expected"), [("start-0001", 201), ("start-0002", 409)])
+def test_a_routine_start_that_waited_for_another_adds_no_second_workout(
+    client, monkeypatch, second_id, expected
+) -> None:
+    routine = client.post("/fitness/routines", json={"name": "Push", "exercises": []}).json()
+    path = f"/fitness/routines/{routine['id']}/start?client_id="
+    wait_for_other_saves = fitness_routes._wait_for_other_saves
+    first = {}
+
+    def other_start_finishes_first(*args) -> None:
+        monkeypatch.setattr(fitness_routes, "_wait_for_other_saves", wait_for_other_saves)
+        first.update(client.post(path + "start-0001").json())
+
+    monkeypatch.setattr(fitness_routes, "_wait_for_other_saves", other_start_finishes_first)
+    late = client.post(path + second_id)
+
+    assert late.status_code == expected
+    assert client.get("/fitness/overview").json()["active_workout"]["id"] == first["id"]
+    if expected == 201:
+        assert late.json()["id"] == first["id"]
+
+
+def test_merging_a_watch_workout_into_a_logged_one_keeps_its_source_record(
+    session, user, client, payload
+) -> None:
+    connection = HealthConnection(user_id=user.id, provider="google_health")
+    session.add(connection)
+    session.flush()
+    record = RawHealthRecord(
+        user_id=user.id,
+        connection_id=connection.id,
+        data_type="exercise",
+        source_record_id="watch-workout",
+        raw_json={},
+        content_hash="watch-workout",
+    )
+    session.add(record)
+    session.flush()
+    watch = _provider_workout(session, user, "watch-workout", workout_type="running", minutes=60)
+    watch.raw_record_id = record.id
+    session.scalar(select(WorkoutSource)).raw_record_id = record.id
+    session.commit()
+    later = {"start_time": START + timedelta(hours=5), "end_time": START + timedelta(hours=6)}
+    logged = client.post(
+        "/fitness/workouts", json=payload | {key: value.isoformat() for key, value in later.items()}
+    ).json()
+
+    merged = client.post(f"/fitness/workouts/{logged['id']}/merge/{watch.id}")
+
+    assert merged.status_code == 200
+    session.expire_all()
+    assert session.get(Workout, logged["id"]).raw_record_id == record.id
+    assert session.get(Workout, watch.id).raw_record_id is None
+    assert session.scalar(select(WorkoutSource)).workout_id == logged["id"]
+    normalize_provider_workout(
+        session,
+        account=connection,
+        raw_record=record,
+        payload={"exerciseType": "running"},
+        start_time=START,
+        end_time=START + timedelta(hours=1),
+    )
+    session.commit()
+    active = session.scalars(select(Workout.id).where(Workout.deleted_at.is_(None))).all()
+    assert active == [logged["id"]]
+
+
 def test_creating_again_after_a_lost_reply_keeps_the_latest_sets(client, payload) -> None:
     created = client.post("/fitness/workouts", json={**payload, "exercises": []}).json()
 
@@ -420,6 +508,26 @@ def test_routine_start_snapshots_planned_sets_and_marks_due(item, client) -> Non
     assert started.json()["status"] == "active"
     assert len(started.json()["exercises"][0]["sets"]) == 3
     assert all(item["status"] == "planned" for item in started.json()["exercises"][0]["sets"])
+
+
+def test_exercises_say_what_equipment_they_use(session, item, client) -> None:
+    item.equipment = "dumbbell"
+    session.commit()
+    exercise = {"exercise_id": item.id, "name": item.name, "measurement_schema": "reps_load"}
+    routine = client.post("/fitness/routines", json={"name": "Press", "exercises": [exercise]}).json()
+    started = client.post(f"/fitness/routines/{routine['id']}/start?client_id=equipment-0001").json()
+    without_catalogue = client.post(
+        "/fitness/routines", json={"name": "Own", "exercises": [exercise | {"exercise_id": None}]}
+    ).json()
+
+    assert routine["exercises"][0]["equipment"] == "dumbbell"
+    assert started["exercises"][0]["equipment"] == "dumbbell"
+    saved = client.get(f"/fitness/workouts/{started['id']}").json()
+    assert saved["exercises"] == started["exercises"]
+    overview = client.get("/fitness/overview").json()
+    assert overview["active_workout"]["exercises"][0]["equipment"] == "dumbbell"
+    assert without_catalogue["exercises"][0]["equipment"] is None
+    assert without_catalogue["exercises"][0]["is_unilateral"] is False
 
 
 def test_manual_workout_enriches_high_confidence_wearable_match(

@@ -138,7 +138,7 @@ def sync_window_from_cursors(
     if not data_types:
         raise ValueError("At least one data type is required to choose a sync window")
 
-    end = today or date.today()
+    end = today or _local_today(session, account)
     initial_start = end - timedelta(days=INITIAL_BACKFILL_DAYS - 1)
     cursors = session.scalars(
         select(SyncCursor).where(
@@ -146,19 +146,30 @@ def sync_window_from_cursors(
             SyncCursor.data_type.in_(data_types),
         )
     ).all()
-    synced_through = [
-        cursor.last_successful_end
-        for cursor in cursors
-        if cursor.last_successful_end is not None
+    resume_dates = [
+        resume_date for cursor in cursors if (resume_date := _resume_date(cursor)) is not None
     ]
-    if not synced_through:
+    if not resume_dates:
         return SyncWindow(start=initial_start, end=end, is_initial_backfill=True)
 
-    start = min(synced_through) - SYNC_OVERLAP
+    start = min(resume_dates)
     has_new_type = not {cursor.data_type for cursor in cursors}.issuperset(data_types)
     if has_new_type:
         start = min(start, initial_start)
     return SyncWindow(start=start, end=end, is_initial_backfill=has_new_type)
+
+
+def _local_today(session: Session, account: HealthConnection) -> date:
+    return utcnow().astimezone(account_timezone(session, account)).date()
+
+
+def _resume_date(cursor: SyncCursor) -> date | None:
+    # A saved page token means the range was only partly read, so it has to start again.
+    if cursor.last_page_token and cursor.last_successful_start is not None:
+        return cursor.last_successful_start
+    if cursor.last_successful_end is None:
+        return None
+    return cursor.last_successful_end - SYNC_OVERLAP
 
 
 async def sync_google_health_range(
@@ -325,7 +336,7 @@ def prepare_historical_backfill(
             .order_by(HistoricalBackfill.range_end.desc())
             .limit(1)
         )
-    end = existing.range_end if existing else today or date.today()
+    end = existing.range_end if existing else today or _local_today(session, account)
     start = (
         existing.range_start
         if existing

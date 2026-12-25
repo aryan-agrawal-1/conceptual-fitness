@@ -66,6 +66,22 @@ final class AppleHealthTests: XCTestCase {
         XCTAssertNil(upload.value)
     }
 
+    func testSleepUploadsTheTimezoneItWasRecordedIn() throws {
+        let type = try XCTUnwrap(AppleHealthCatalog.types.first { $0.name == "sleep" })
+        let night = HKCategorySample(
+            type: HKCategoryType(.sleepAnalysis),
+            value: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
+            start: day("2026-11-10"),
+            end: day("2026-11-10").addingTimeInterval(1800),
+            metadata: [HKMetadataKeyTimeZone: "Asia/Tokyo", "Other": "private"]
+        )
+
+        let upload = try XCTUnwrap(AppleHealthEncoder.upload(for: night, type: type))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(upload)) as? [String: Any])
+
+        XCTAssertEqual(json["metadata"] as? [String: String], ["HKTimeZone": "Asia/Tokyo"])
+    }
+
     func testBatchesEncodeTheServerFieldNames() throws {
         let batch = DeviceBatchUpload(
             dataType: "HKQuantityTypeIdentifierHeartRate", phase: "current",

@@ -3,6 +3,9 @@
 Completion is deliberately separate from response persistence, and streaks are not stored
 here. Every accepted change to a statistical input invalidates future journal analyses in the
 same transaction; notes and completion do not, because neither is an observation the analysis uses.
+
+A change stamped ahead of the server's clock is held back, not saved, so it can't win over later
+edits. The rest of its batch is still saved, and the client sends the held back changes again.
 """
 from __future__ import annotations
 
@@ -10,7 +13,6 @@ from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field, StrictBool, field_validator, model_validator
-from pydantic_core import PydanticCustomError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -25,6 +27,7 @@ from app.services.journal_catalogue import (
 
 
 CLOCK_AHEAD = "clock_ahead"
+CLOCK_TOLERANCE = timedelta(minutes=5)
 PRIVATE_STATISTICAL_INPUTS = tuple(
     item for item in CATALOGUE_V1.behaviours
     if item.category_id in SENSITIVE_CATEGORIES and item.id in STATISTICAL_BEHAVIOURS
@@ -46,10 +49,14 @@ class JournalMutation(JournalModel):
 
     @field_validator("edited_at")
     @classmethod
-    def bounded_clock(cls, value: datetime) -> datetime:
-        if value > utcnow() + timedelta(minutes=5):
-            raise PydanticCustomError(CLOCK_AHEAD, "Edit timestamp is too far in the future")
-        return value.astimezone(timezone.utc)
+    def in_utc(cls, value: datetime) -> datetime:
+        try:
+            return value.astimezone(timezone.utc)
+        except OverflowError as exc:
+            raise ValueError("Timestamp is out of range") from exc
+
+    def is_ahead_of(self, latest: datetime) -> bool:
+        return self.edited_at > latest
 
 
 class EntryMutation(JournalMutation):
@@ -91,8 +98,11 @@ class CompletionMutation(JournalMutation):
 
     @field_validator("first_completed_at")
     @classmethod
-    def bounded_first_completion(cls, value: datetime) -> datetime:
-        return cls.bounded_clock(value)
+    def first_completion_in_utc(cls, value: datetime) -> datetime:
+        return cls.in_utc(value)
+
+    def is_ahead_of(self, latest: datetime) -> bool:
+        return max(self.edited_at, self.first_completed_at) > latest
 
     @field_validator("timezone")
     @classmethod
@@ -104,6 +114,10 @@ class JournalSync(JournalModel):
     entries: list[EntryMutation] = Field(default_factory=list, max_length=100)
     preferences: list[PreferenceMutation] = Field(default_factory=list, max_length=100)
     completions: list[CompletionMutation] = Field(default_factory=list, max_length=100)
+
+    @property
+    def size(self) -> int:
+        return len(self.entries) + len(self.preferences) + len(self.completions)
 
 
 JournalRow = JournalEntry | JournalPreference | JournalCompletion
@@ -136,6 +150,23 @@ def saved_row(session: Session, model: type[JournalRow], user_id: str, **key) ->
 
 def oldest_first(mutations: list[JournalMutation]) -> list[JournalMutation]:
     return sorted(mutations, key=lambda item: (item.edited_at, item.mutation_id))
+
+
+def without_ahead_changes(payload: JournalSync) -> JournalSync:
+    latest = utcnow() + CLOCK_TOLERANCE
+    preferences = [item for item in payload.preferences if not item.is_ahead_of(latest)]
+    held_back_keys = {item.key for item in payload.preferences if item.is_ahead_of(latest)}
+    categories = {item.id: item.category_id for item in CATALOGUE_V1.behaviours}
+    return JournalSync(
+        preferences=preferences,
+        # An answer that arrives with its category's opt-in can't be saved before it.
+        entries=[
+            item for item in payload.entries
+            if not item.is_ahead_of(latest)
+            and (item.deleted or f"opt_in:{categories.get(item.behaviour_id)}" not in held_back_keys)
+        ],
+        completions=[item for item in payload.completions if not item.is_ahead_of(latest)],
+    )
 
 
 def apply_completion(session: Session, state: JournalState, user_id: str, mutation: CompletionMutation) -> dict:
@@ -186,6 +217,9 @@ def lock_account(session: Session, user_id: str) -> None:
 
 
 def apply_sync(session: Session, user_id: str, payload: JournalSync) -> dict:
+    """Saves the changes it can. `held_back` counts those that were stamped ahead of the clock."""
+    received = payload.size
+    payload = without_ahead_changes(payload)
     lock_account(session, user_id)
     state = session.get(JournalState, user_id)
     if state is None:
@@ -247,7 +281,8 @@ def apply_sync(session: Session, user_id: str, payload: JournalSync) -> dict:
             {state.analysis_dirty_from} if state.analysis_dirty_from else set()
         ))
     session.flush()
-    result = dict(acknowledgements=acknowledgements, **metadata(session, user_id))
+    result = dict(acknowledgements=acknowledgements, held_back=received - payload.size,
+                  **metadata(session, user_id))
     session.commit()
     return result
 

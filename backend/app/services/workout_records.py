@@ -269,7 +269,10 @@ def attach_source_to_workout(
         source.workout_id = target_workout.id
         session.add(source)
     if target_workout.raw_record_id is None and source_workout.raw_record_id is not None:
-        target_workout.raw_record_id = source_workout.raw_record_id
+        raw_record_id = source_workout.raw_record_id
+        source_workout.raw_record_id = None
+        session.flush()
+        target_workout.raw_record_id = raw_record_id
     target_workout.origin = "mixed" if target_workout.is_user_edited else source_workout.origin
     target_workout.awaiting_wearable = False
     session.add(target_workout)
