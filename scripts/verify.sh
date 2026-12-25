@@ -108,9 +108,10 @@ stop_process() {
   [ -f "$pid_file" ] || return 0
   local pid
   pid=$(cat "$pid_file")
-  if ps -p "$pid" -o command= | grep -qE 'uvicorn|celery|redis-server'; then
+  if ps -ww -p "$pid" -o command= | grep -qE 'uvicorn|celery|redis-server'; then
+    kill -STOP "$pid" 2>/dev/null || true
     pkill -KILL -P "$pid" || true
-    kill -KILL "$pid"
+    kill -KILL "$pid" 2>/dev/null || true
     while ps -p "$pid" -o stat= | grep -q '^[^Z]'; do sleep 0.1; done
   fi
   rm -f "$pid_file"
@@ -177,10 +178,14 @@ start_backend() {
 }
 
 restart() {
-  [ -f "$database_file" ] || fail "Run scripts/verify.sh start first"
+  [ -f "$database_file" ] && [ "$(cat "$owner_file")" = "$checkout" ] ||
+    fail "Run scripts/verify.sh start first"
   stop_process api
   stop_process worker
+  stop_process redis
   install_backend
+  start_postgres
+  start_redis
   use_test_settings "$(cat "$database_file")"
   migrate
   start_backend
