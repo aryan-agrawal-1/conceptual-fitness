@@ -149,25 +149,6 @@ def _normalized_exists(session: Session, raw_record_id: str, storage: str) -> bo
     return session.scalar(select(model.id).where(model.raw_record_id == raw_record_id).limit(1)) is not None
 
 
-def _find_raw_record(
-    session: Session,
-    account: HealthConnection,
-    data_type: str,
-    source_record_ids: tuple[str, ...],
-) -> RawHealthRecord | None:
-    for source_record_id in dict.fromkeys(source_record_ids):
-        raw_record = session.scalar(
-            select(RawHealthRecord).where(
-                RawHealthRecord.connection_id == account.id,
-                RawHealthRecord.data_type == data_type,
-                RawHealthRecord.source_record_id == source_record_id,
-            )
-        )
-        if raw_record is not None:
-            return raw_record
-    return None
-
-
 def high_volume_records_for_points(
     *,
     data_type: str,

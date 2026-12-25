@@ -384,17 +384,6 @@ def find_health_connection(
     return None
 
 
-def active_health_connection(session: Session, user_id: str) -> HealthConnection | None:
-    return session.scalar(
-        select(HealthConnection)
-        .where(
-            HealthConnection.user_id == user_id,
-            HealthConnection.status != ConnectionStatus.disconnected,
-        )
-        .order_by(HealthConnection.connected_at.desc())
-    )
-
-
 def latest_health_connection(session: Session, user_id: str) -> HealthConnection | None:
     return session.scalar(
         select(HealthConnection)
