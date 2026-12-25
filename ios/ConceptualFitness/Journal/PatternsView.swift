@@ -208,7 +208,7 @@ struct PatternsView: View {
             if shownCards < board.cards.count {
                 ShowsMoreEachFrame { shownCards += 2 }
             } else if !board.neutral.isEmpty {
-                JournalSectionTitle(title: "No clear link")
+                SectionTitle(title: "No clear link")
                 VStack(spacing: 0) {
                     ForEach(Array(board.neutral.enumerated()), id: \.element.id) { index, card in
                         if index > 0 { Divider().padding(.leading, 16) }
@@ -508,7 +508,7 @@ struct PatternsLibraryView: View {
 
     @ViewBuilder private func stories(_ title: String, _ stories: [PatternStory]) -> some View {
         if !stories.isEmpty {
-            JournalSectionTitle(title: title)
+            SectionTitle(title: title)
             ForEach(stories) { link($0) }
         }
     }

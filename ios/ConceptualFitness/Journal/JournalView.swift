@@ -206,7 +206,7 @@ struct JournalView: View {
         let sections = store.sections(day: day)
         panel(sections.pinned)
         ForEach(sections.privatePinned) { section in
-            JournalSectionTitle(title: section.title)
+            SectionTitle(title: section.title)
             panel(section.behaviours)
         }
         if !sections.others.isEmpty {
@@ -229,7 +229,7 @@ struct JournalView: View {
             if expanded { panel(sections.others) }
         }
         if !sections.turnedOff.isEmpty {
-            JournalSectionTitle(title: "Saved but turned off")
+            SectionTitle(title: "Saved but turned off")
             panel(sections.turnedOff)
         }
     }

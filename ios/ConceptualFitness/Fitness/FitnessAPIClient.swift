@@ -79,9 +79,8 @@ struct FitnessAPIClient {
     }
 
     func startRoutine(id: String, clientID: String) async throws -> FitnessWorkout {
-        let encoded = clientID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? clientID
-        return try await request(
-            path: "/fitness/routines/\(id)/start?client_id=\(encoded)",
+        try await request(
+            path: "/fitness/routines/\(id)/start?client_id=\(clientID)",
             method: "POST"
         )
     }
@@ -164,31 +163,23 @@ struct FitnessAPIClient {
     }
 
     private func fetch<Response: Decodable>(_ path: String) async throws -> Response {
-        let (value, data): (Response, Data) = try await response(
-            path: path,
-            method: "GET",
-            body: Optional<EmptyBody>.none
-        )
+        let (value, data): (Response, Data) = try await response(path: path, method: "GET")
         await remember(data, decoded: value, for: path)
         return value
     }
 
-    private func request<Response: Decodable>(path: String, method: String) async throws -> Response {
-        try await request(path: path, method: method, body: Optional<EmptyBody>.none)
-    }
-
-    private func request<Response: Decodable, Body: Encodable>(
+    private func request<Response: Decodable>(
         path: String,
         method: String,
-        body: Body?
+        body: (any Encodable)? = nil
     ) async throws -> Response {
         try await response(path: path, method: method, body: body).0
     }
 
-    private func response<Response: Decodable, Body: Encodable>(
+    private func response<Response: Decodable>(
         path: String,
         method: String,
-        body: Body?
+        body: (any Encodable)? = nil
     ) async throws -> (Response, Data) {
         var request = try urlRequest(path, method: method)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -211,8 +202,6 @@ struct FitnessAPIClient {
         return request
     }
 }
-
-private struct EmptyBody: Encodable {}
 
 private struct CustomExerciseBody: Encodable {
     let name: String
@@ -307,8 +296,8 @@ private struct FitnessWorkoutBody: Encodable {
         revision = draft.serverID == nil ? nil : draft.revision
         editorID = draft.editorID
         title = draft.title?.nilIfBlank
-        startTime = FitnessDate.string(draft.startTime)
-        endTime = completed ? FitnessDate.string(draft.endTime ?? Date()) : nil
+        startTime = DashboardFormatters.internetDateTime.string(from: draft.startTime)
+        endTime = completed ? DashboardFormatters.internetDateTime.string(from: draft.endTime ?? Date()) : nil
         timezone = TimeZone.current.identifier
         status = completed ? "completed" : "active"
         notes = draft.notes.nilIfBlank
@@ -345,15 +334,15 @@ private struct FitnessWorkoutSetBody: Encodable {
     let setType: String
     let status: String
     let reps: Int?
-    let loadValue: Double?
+    var loadValue: Double?
     let loadUnit: String?
-    let loadPerImplement: Double?
-    let implementCount: Int?
+    var loadPerImplement: Double?
+    var implementCount: Int?
     let sideCount: Int?
     let durationSeconds: Int?
     let distanceMeters: Double?
-    let assistanceKG: Double?
-    let addedLoadKG: Double?
+    var assistanceKG: Double?
+    var addedLoadKG: Double?
     let rir: Double?
     let completedAt: String?
 
@@ -366,34 +355,20 @@ private struct FitnessWorkoutSetBody: Encodable {
         durationSeconds = Int(set.durationSeconds)
         distanceMeters = Double(set.distanceMeters)
         rir = Double(set.rir)
-        completedAt = set.completedAt.map(FitnessDate.string)
+        completedAt = set.completedAt.map { DashboardFormatters.internetDateTime.string(from: $0) }
 
         if exercise.measurementSchema == "assisted_reps" {
             assistanceKG = enteredLoad
-            addedLoadKG = nil
-            loadValue = nil
-            loadPerImplement = nil
-            implementCount = nil
         } else if exercise.measurementSchema == "bodyweight_reps" {
-            assistanceKG = nil
             addedLoadKG = enteredLoad
-            loadPerImplement = nil
-            implementCount = nil
-            loadValue = nil
         } else if exercise.recordsPerImplement, let enteredLoad {
-            assistanceKG = nil
-            addedLoadKG = nil
             loadPerImplement = enteredLoad
             implementCount = exercise.implementCount
             loadValue = enteredLoad * Double(exercise.implementCount)
         } else {
-            assistanceKG = nil
-            addedLoadKG = nil
-            loadPerImplement = nil
-            implementCount = nil
             loadValue = enteredLoad
         }
-        sideCount = exercise.recordsPerSide ? 2 : nil
+        sideCount = exercise.isUnilateral ? 2 : nil
     }
 }
 

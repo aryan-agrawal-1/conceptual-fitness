@@ -268,7 +268,7 @@ private extension AuthSession {
                 lastSyncAt: nil
             ),
             profile: AuthProfileStatus(
-                onboardingCompletedAt: FitnessDate.string(Date().addingTimeInterval(-30 * 86400)),
+                onboardingCompletedAt: DashboardFormatters.internetDateTime.string(from: Date().addingTimeInterval(-30 * 86400)),
                 weatherEnabled: false
             )
         )

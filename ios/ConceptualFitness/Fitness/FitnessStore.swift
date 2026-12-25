@@ -39,7 +39,7 @@ final class FitnessStore: ObservableObject {
     @Published private(set) var previousSets: [String: [FitnessWorkoutSet]] = [:]
 
     let client: FitnessAPIClient
-    private let persistenceURL: URL?
+    private let persistenceURL: URL
     private var syncTask: Task<Void, Never>?
     private var uploadTask: Task<Void, Never>?
     private var completionTask: Task<Void, Error>?
@@ -109,7 +109,6 @@ final class FitnessStore: ObservableObject {
         await load()
     }
 
-    @discardableResult
     func startWorkout(at date: Date = Date(), retrospective: Bool = false) -> Bool {
         guard draft == nil else { return false }
         draft = LocalWorkoutDraft(startTime: date, retrospective: retrospective)
@@ -488,7 +487,6 @@ final class FitnessStore: ObservableObject {
     }
 
     private func persist() {
-        guard let persistenceURL else { return }
         if let draft {
             guard let data = try? JSONEncoder().encode(draft) else { return }
             try? data.write(to: persistenceURL, options: .atomic)
@@ -497,18 +495,14 @@ final class FitnessStore: ObservableObject {
         }
     }
 
-    private static func persistenceURL(userID: String) -> URL? {
-        guard let directory = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first else { return nil }
-        let fitnessDirectory = directory.appending(path: "FitnessDrafts", directoryHint: .isDirectory)
+    private static func persistenceURL(userID: String) -> URL {
+        let fitnessDirectory = URL.applicationSupportDirectory.appending(path: "FitnessDrafts", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: fitnessDirectory, withIntermediateDirectories: true)
         return fitnessDirectory.appending(path: "\(userID).json")
     }
 
-    private static func loadDraft(from url: URL?) -> LocalWorkoutDraft? {
-        guard let url, let data = try? Data(contentsOf: url) else { return nil }
+    private static func loadDraft(from url: URL) -> LocalWorkoutDraft? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
         guard var draft = try? JSONDecoder().decode(LocalWorkoutDraft.self, from: data) else { return nil }
         draft.editorID = draft.editorID ?? UUID().uuidString.lowercased()
         return draft

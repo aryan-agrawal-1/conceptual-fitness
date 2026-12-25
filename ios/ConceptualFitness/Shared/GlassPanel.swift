@@ -83,3 +83,16 @@ struct PrimaryActionLabel: View {
             .background(HealthTheme.ink, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
+
+struct SectionTitle: View {
+    let title: String
+    var top: CGFloat = 4
+
+    var body: some View {
+        Text(title)
+            .secondaryInk(.footnote.weight(.semibold))
+            .padding(.horizontal, 4)
+            .padding(.top, top)
+            .accessibilityAddTraits(.isHeader)
+    }
+}

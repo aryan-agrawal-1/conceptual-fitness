@@ -260,7 +260,7 @@ private struct WorkoutStrengthSetRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(set.badge(number: number))
+            Text(FitnessWorkoutSet.badge(set.setType, number: number))
                 .font(.caption.weight(.bold))
                 .frame(width: 32, height: 32)
                 .background(.secondary.opacity(0.10), in: Circle())
@@ -666,14 +666,6 @@ private extension FitnessWorkout {
 }
 
 private extension FitnessWorkoutSet {
-    func badge(number: Int) -> String {
-        switch setType {
-        case "warmup": return "W"
-        case "drop": return "D"
-        default: return "\(number)"
-        }
-    }
-
     func recordedValues(isUnilateral: Bool, units: ProfileUnits) -> String {
         let load = (loadPerImplement ?? loadValue)
             .map { units.massText(loadUnit == "lb" || loadUnit == "lbs" ? $0 * 0.45359237 : $0) }

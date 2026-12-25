@@ -22,19 +22,6 @@ struct FitnessPlaceholder: View {
     }
 }
 
-struct FitnessSectionTitle: View {
-    let title: String
-    let top: CGFloat
-
-    var body: some View {
-        Text(title)
-            .secondaryInk(.footnote.weight(.semibold))
-            .padding(.horizontal, 4)
-            .padding(.top, top)
-            .accessibilityAddTraits(.isHeader)
-    }
-}
-
 struct FitnessMenuIcon: View {
     let width: CGFloat
 

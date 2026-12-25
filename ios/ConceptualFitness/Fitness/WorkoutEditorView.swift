@@ -233,7 +233,7 @@ private struct ExerciseLogCard: View, Equatable {
     let store: FitnessStore
     let showsRestControls: Bool
     let onCompletedSet: () -> Void
-    @State private var showDetails = ProcessInfo.processInfo.arguments.contains("-OpenExerciseDetails")
+    @State private var showDetails = false
 
     nonisolated static func == (left: ExerciseLogCard, right: ExerciseLogCard) -> Bool {
         left.exercise == right.exercise
@@ -345,7 +345,7 @@ private struct ExerciseLogCard: View, Equatable {
         case "duration": ["Seconds"]
         case "duration_load": ["Seconds", units.massSymbol]
         case "carry", "cardio": [units.shortDistanceSymbol, "Seconds"]
-        default: [loadHeader, exercise.recordsPerSide ? "Reps/side" : "Reps"]
+        default: [loadHeader, exercise.isUnilateral ? "Reps/side" : "Reps"]
         }
     }
 
@@ -357,7 +357,7 @@ private struct ExerciseLogCard: View, Equatable {
     }
 
     private var schemaDescription: String {
-        let reps = exercise.recordsPerSide ? "Reps per side" : "Reps"
+        let reps = exercise.isUnilateral ? "Reps per side" : "Reps"
         switch exercise.measurementSchema {
         case "assisted_reps": return "\(reps) · assistance in \(units.massSymbol)"
         case "bodyweight_reps": return "\(reps) · optional added load"
@@ -429,7 +429,7 @@ private struct SetInputRow: View, Equatable {
                 Button("Warm-up") { store[exerciseID, set.id, \.setType] = "warmup" }
                 Button("Drop") { store[exerciseID, set.id, \.setType] = "drop" }
             } label: {
-                Text(setBadge)
+                Text(FitnessWorkoutSet.badge(set.setType, number: number))
                     .font(.system(.subheadline, design: .rounded, weight: .bold))
                     .foregroundStyle(set.setType == "working" ? HealthTheme.ink : HealthTheme.secondaryInk)
                     .frame(width: SetRowLayout.badge, height: 44)
@@ -524,14 +524,6 @@ private struct SetInputRow: View, Equatable {
 
     private func binding(_ field: WritableKeyPath<LocalWorkoutSet, String>) -> Binding<String> {
         ObservedObject(wrappedValue: store).projectedValue[exerciseID, set.id, field]
-    }
-
-    private var setBadge: String {
-        switch set.setType {
-        case "warmup": return "W"
-        case "drop": return "D"
-        default: return "\(number)"
-        }
     }
 }
 
@@ -767,9 +759,6 @@ private struct MuscleMapView: View {
                 legend(color: HealthTheme.color(for: .strain), label: "Primary")
                 legend(color: HealthTheme.color(for: .activity).opacity(0.65), label: "Secondary")
             }
-            Text("Muscle naming follows Anatome’s canonical map; path data is kept in-app for private, offline rendering.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
         }
         .padding(16)
         .panelSurface(cornerRadius: 20)
@@ -807,7 +796,7 @@ private struct FinishWorkoutSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         summaryCard
-                        FitnessSectionTitle(title: "Optional", top: 8)
+                        SectionTitle(title: "Optional", top: 8)
                         VStack(spacing: 0) {
                             effortRow
                             FitnessDivider()
@@ -818,7 +807,7 @@ private struct FinishWorkoutSheet: View {
                         .padding(.horizontal, 16)
                         .panelSurface(cornerRadius: 22)
 
-                        FitnessSectionTitle(title: "Routine", top: 8)
+                        SectionTitle(title: "Routine", top: 8)
                         VStack(spacing: 0) {
                             if let routine = store.sourceRoutine {
                                 Toggle("Update \(routine.name)", isOn: $updateSavedRoutine)
@@ -1003,20 +992,10 @@ private struct FinishWorkoutSheet: View {
     private var duration: String {
         guard let draft = store.draft else { return "—" }
         let end = draft.endTime ?? Date()
-        let minutes = max(1, Int(end.timeIntervalSince(draft.startTime)) / 60)
-        return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
+        return DashboardFormatters.hoursAndMinutes(seconds: Int(end.timeIntervalSince(draft.startTime)), minimumMinutes: 1)
     }
 
     private func finish() async {
-        let rpe = store.draft?.sessionRPE.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !rpe.isEmpty, Double(rpe) == nil {
-            errorMessage = "Session RPE must be a number between 0 and 10."
-            return
-        }
-        if let value = Double(rpe), !(0...10).contains(value) {
-            errorMessage = "Session RPE must be between 0 and 10."
-            return
-        }
         do {
             try await store.finish(
                 saveRoutineName: saveAsRoutine ? routineName : nil,
@@ -1032,7 +1011,6 @@ private struct FinishWorkoutSheet: View {
     }
 
     private func dayName(_ day: Int) -> String {
-        let iso = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-        return iso[max(0, min(6, day - 1))]
+        Calendar.current.weekdaySymbols[day % 7]
     }
 }

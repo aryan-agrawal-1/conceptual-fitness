@@ -195,7 +195,7 @@ final class WorkoutSavingTests: XCTestCase {
             "editor_id": try XCTUnwrap(draft.editorID),
             "workout_type": "strength",
             "title": "Push",
-            "start_time": FitnessDate.string(draft.startTime),
+            "start_time": DashboardFormatters.internetDateTime.string(from: draft.startTime),
             "timezone": TimeZone.current.identifier,
             "status": "active",
             "session_rpe": 7,
@@ -216,7 +216,7 @@ final class WorkoutSavingTests: XCTestCase {
             "duration_seconds": 45, "distance_meters": 30,
         ]
         let loads: [[String: Any]] = [
-            ["load_value": 20, "status": "completed", "completed_at": FitnessDate.string(draft.startTime)],
+            ["load_value": 20, "status": "completed", "completed_at": DashboardFormatters.internetDateTime.string(from: draft.startTime)],
             ["load_value": 40, "load_per_implement": 20, "implement_count": 2],
             ["load_value": 20, "load_per_implement": 20, "implement_count": 1, "side_count": 2],
             ["assistance_kg": 20],

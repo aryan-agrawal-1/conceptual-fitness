@@ -271,7 +271,7 @@ struct ExperimentCheckInPin: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            JournalSectionTitle(title: "Your experiment")
+            SectionTitle(title: "Your experiment")
             ExperimentPlanBanner(plan: plan)
                 .insightCard(padding: 14)
         }

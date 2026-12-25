@@ -95,7 +95,7 @@ struct ExercisePickerView: View {
     @ViewBuilder
     private func section(_ title: String, exercises: [FitnessExercise], isFirst: Bool) -> some View {
         if !exercises.isEmpty {
-            FitnessSectionTitle(title: title, top: isFirst ? 8 : 16)
+            SectionTitle(title: title, top: isFirst ? 8 : 16)
                 .padding(.bottom, 8)
             ForEach(Array(exercises.enumerated()), id: \.element.id) { index, exercise in
                 VStack(spacing: 0) {
@@ -104,7 +104,7 @@ struct ExercisePickerView: View {
                     }
                     exerciseRow(exercise)
                 }
-                .panelSegment(cornerRadius: 22, isFirst: index == 0, isLast: index == exercises.count - 1)
+                .modifier(PanelSegment(cornerRadius: 22, isFirst: index == 0, isLast: index == exercises.count - 1))
             }
         }
     }
@@ -264,12 +264,6 @@ private enum ExerciseThumbnailLoader {
         let image = UIImage(cgImage: thumbnail)
         images.setObject(image, forKey: url as NSURL)
         return image
-    }
-}
-
-extension View {
-    func panelSegment(cornerRadius: CGFloat, isFirst: Bool, isLast: Bool) -> some View {
-        modifier(PanelSegment(cornerRadius: cornerRadius, isFirst: isFirst, isLast: isLast))
     }
 }
 
@@ -433,11 +427,8 @@ private struct CustomExerciseSheet: View {
     }
 
     private var muscleSummary: String {
-        guard !selectedMuscles.isEmpty else { return "None" }
-        if selectedMuscles.count == 1 {
-            return selectedMuscles.first?.displayTitle ?? "1 selected"
-        }
-        return "\(selectedMuscles.count) selected"
+        guard let first = selectedMuscles.first else { return "None" }
+        return selectedMuscles.count == 1 ? first.displayTitle : "\(selectedMuscles.count) selected"
     }
 
     private func loadOptions() async {
