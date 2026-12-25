@@ -31,7 +31,7 @@ struct DailyInsightProvider {
 
     func cachedDailyBriefForCurrentSlot(userID: String, now: Date = Date()) -> String? {
         let slot = BriefSlot(date: now)
-        guard let entry = storedInsight(forKey: lastCacheKey(userID: userID, slot: slot), userID: userID, slot: slot)?.entry,
+        guard let entry = storedInsight(forKey: lastCacheKey(userID: userID, slot: slot), userID: userID)?.entry,
               allowedSnapshotDates(for: slot, now: now).contains(entry.date)
         else { return nil }
         return entry.text
@@ -124,7 +124,6 @@ struct DailyInsightProvider {
 
         do {
             return try await summary(
-                for: bundle.snapshot,
                 slot: slot,
                 stage: "generation",
                 model: model,
@@ -156,7 +155,6 @@ struct DailyInsightProvider {
         Do not use bullet points or quote the numbers. Write directly to the user. Write exactly one sentence.
         """
         return try? await summary(
-            for: bundle.snapshot,
             slot: slot,
             stage: "fallback",
             model: model,
@@ -167,7 +165,6 @@ struct DailyInsightProvider {
 
     @available(iOS 26.0, *)
     private func summary(
-        for snapshot: DashboardSnapshot,
         slot: BriefSlot,
         stage: String,
         model: SystemLanguageModel,
@@ -183,9 +180,9 @@ struct DailyInsightProvider {
             )
             let text = cleaned(response.content)
             debugLog("\(slot.logName) \(stage) completed rawCharacters=\(response.content.count) cleanedCharacters=\(text?.count ?? 0)")
-            return missingScoreBrief(for: snapshot) ?? text
+            return text
         } catch {
-            debugLog("\(slot.logName) \(stage) failed: \(describe(error))")
+            debugLog("\(slot.logName) \(stage) failed: \(String(describing: error))")
             throw error
         }
     }
@@ -238,33 +235,27 @@ struct DailyInsightProvider {
 
     private func cachedInsight(for snapshot: DashboardSnapshot, slot: BriefSlot) -> (entry: CachedInsight, data: Data)? {
         guard snapshot.isCacheableForDailyInsight,
-              let stored = storedInsight(forKey: cacheKey(for: snapshot, slot: slot), userID: snapshot.userID, slot: slot),
-              stored.entry.date == snapshot.date
+              let stored = storedInsight(forKey: cacheKey(for: snapshot, slot: slot), userID: snapshot.userID)
         else { return nil }
         return stored
     }
 
-    private func storedInsight(forKey key: String, userID: String, slot: BriefSlot) -> (entry: CachedInsight, data: Data)? {
+    private func storedInsight(forKey key: String, userID: String) -> (entry: CachedInsight, data: Data)? {
         guard let data = UserDefaults.standard.data(forKey: key),
               let entry = try? JSONDecoder().decode(CachedInsight.self, from: data),
-              entry.userID == userID,
-              entry.slot == slot.rawValue,
-              entry.kind == Self.cacheKind,
-              !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              entry.userID == userID
         else { return nil }
         return (entry, data)
     }
 
     private func cache(_ text: String, for snapshot: DashboardSnapshot, slot: BriefSlot, fingerprint: String) {
         guard snapshot.isCacheableForDailyInsight else { return }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
         let entry = CachedInsight(
             userID: snapshot.userID,
             date: snapshot.date,
             slot: slot.rawValue,
             kind: Self.cacheKind,
-            text: trimmed,
+            text: text,
             fingerprint: fingerprint,
             generatedAt: Date()
         )
@@ -294,20 +285,6 @@ struct DailyInsightProvider {
         #if DEBUG
         print("[DailyInsightProvider] \(message)")
         #endif
-    }
-
-    private func describe(_ error: Error) -> String {
-        if #available(iOS 26.0, *),
-           let generationError = error as? LanguageModelSession.GenerationError {
-            let details = [
-                "description=\(generationError.errorDescription ?? "nil")",
-                "failureReason=\(generationError.failureReason ?? "nil")",
-                "recoverySuggestion=\(generationError.recoverySuggestion ?? "nil")",
-                "raw=\(String(describing: generationError))",
-            ]
-            return details.joined(separator: "; ")
-        }
-        return String(describing: error)
     }
 }
 
@@ -367,8 +344,6 @@ private struct DailyInsightContext {
             "- sleep_minutes: \(promptText(metrics?.sleepMinutes))",
             "- workout_count: \(promptText(metrics?.workoutCount))",
             "- metrics_data_quality: \(metrics?.dataQuality ?? "unknown")",
-            "- vo2_max_current: \(promptText(bundle.vo2Max?.current?.value))",
-            "- vo2_max_data_quality: \(bundle.vo2Max?.dataQuality ?? "unknown")",
         ]
 
         for key in bundle.metricSummaries.keys.sorted() {
@@ -391,11 +366,9 @@ private struct DailyInsightContext {
         let readinessDrivers = driverSummary(
             components: scores.readiness?.components,
             preferredOrder: [
-                ("illness_anomaly_context", "recovery anomaly context"),
                 ("autonomic_recovery", "overnight recovery signals"),
                 ("sleep_adequacy_debt", "sleep adequacy and sleep debt"),
                 ("recent_load_fit", "recent training load"),
-                ("confidence", "personal baseline confidence"),
             ]
         )
         let sleepDrivers = driverSummary(
@@ -466,7 +439,6 @@ private struct DailyInsightContext {
         let keys: [(key: String, label: String)] = [
             ("cardio_load", "cardio load"),
             ("source_zone_load", "provider zone load"),
-            ("daily_activity_load", "ordinary activity"),
             ("muscular_load", "strength or muscular load"),
             ("rpe_load", "reported effort load"),
             ("total_load", "total strain"),
@@ -505,8 +477,6 @@ private struct DailyInsightContext {
         switch formatJSON(anomaly) {
         case "oxygen_saturation_low": return "oxygen saturation is low"
         case "respiratory_rate_elevated": return "respiratory rate is elevated"
-        case "hrv_suppressed": return "HRV is suppressed"
-        case "resting_hr_elevated": return "resting heart rate is elevated"
         case "illness_tag": return "illness tag is present"
         case let other: return other.displayTitle.lowercased()
         }

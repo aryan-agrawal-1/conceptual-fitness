@@ -75,8 +75,8 @@ struct WorkoutDetailView: View {
                         detail: detail,
                         isPreparingAction: isPreparingAction,
                         onRetry: { Task { await load() } },
-                        onEdit: { prepareEditor(for: detail, repeating: false) },
-                        onRepeat: { prepareEditor(for: detail, repeating: true) }
+                        onEdit: { prepareEditor(for: $0, repeating: false) },
+                        onRepeat: { prepareEditor(for: $0, repeating: true) }
                     )
                 }
             }
@@ -116,11 +116,7 @@ struct WorkoutDetailView: View {
         }
     }
 
-    private func prepareEditor(for detail: WorkoutDetail, repeating: Bool) {
-        guard let workout = detail.strengthSession else {
-            actionMessage = "Structured workout details are unavailable. Try refreshing this workout."
-            return
-        }
+    private func prepareEditor(for workout: FitnessWorkout, repeating: Bool) {
         guard fitnessStore.draft == nil else {
             actionMessage = "Finish or discard your current workout before \(repeating ? "repeating" : "editing") this one."
             return
@@ -147,29 +143,20 @@ private struct WorkoutStrengthDetailSection: View {
     let detail: WorkoutDetail
     let isPreparingAction: Bool
     let onRetry: () -> Void
-    let onEdit: () -> Void
-    let onRepeat: () -> Void
+    let onEdit: (FitnessWorkout) -> Void
+    let onRepeat: (FitnessWorkout) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            switch detail.sessionStructureStatus {
-            case "available":
-                if let session = detail.strengthSession {
-                    availableContent(session)
-                } else {
-                    unavailableContent(
-                        title: "Strength details unavailable",
-                        message: "The recorded exercises could not be loaded.",
-                        symbol: "exclamationmark.triangle"
-                    )
-                }
-            case "pending":
+            if let session = detail.strengthSession {
+                availableContent(session)
+            } else if detail.sessionStructureStatus == "pending" {
                 unavailableContent(
                     title: "Strength details are still syncing",
                     message: "The workout is here. Its exercises and sets will appear after syncing finishes.",
                     symbol: "arrow.triangle.2.circlepath"
                 )
-            default:
+            } else {
                 unavailableContent(
                     title: "No strength details recorded",
                     message: "This workout does not include structured exercises or sets.",
@@ -199,13 +186,13 @@ private struct WorkoutStrengthDetailSection: View {
             }
 
             HStack(spacing: 12) {
-                Button(action: onEdit) {
+                Button { onEdit(session) } label: {
                     Label("Edit", systemImage: "pencil")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
 
-                Button(action: onRepeat) {
+                Button { onRepeat(session) } label: {
                     Label("Repeat", systemImage: "arrow.counterclockwise")
                         .frame(maxWidth: .infinity)
                 }
@@ -336,11 +323,11 @@ private struct WorkoutDetailHeader: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
-            Image(systemName: detail.presentation.symbolName)
+            Image(systemName: detail.presentation.family.symbolName)
                 .font(.system(size: 28, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 58, height: 58)
-                .background(detail.presentation.activityAccent.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(detail.presentation.family.accent.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(detail.summaryDisplayName)
@@ -432,9 +419,7 @@ private struct WorkoutHeartRatePanel: View {
 
             if detail.plottableHeartRateSamples.isEmpty {
                 Text("No heart-rate samples were found for this workout.")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 150, alignment: .center)
+                    .chartEmptyMessage(minHeight: 150)
             } else {
                 HeartRatePlotInspector(
                     plot: detail.heartRatePlot, lineWidth: 3, topPadding: 14, bandOpacity: 0.1, separatesBands: true
@@ -508,7 +493,7 @@ private struct WorkoutMetricTileData: Identifiable {
 
 private extension WorkoutDetail {
     var presentation: WorkoutPresentation {
-        WorkoutPresentationFactory.make(type: workoutType, intensity: intensity, strainLoadPoints: strainLoadPoints)
+        WorkoutPresentation(type: workoutType, intensity: intensity, strainLoadPoints: strainLoadPoints)
     }
 
     var summaryDisplayName: String {
@@ -587,25 +572,13 @@ private extension WorkoutDetail {
     }
 
     private var heartRatePlotPoints: [HeartRatePlotPoint] {
-        let samples = plottableHeartRateSamples
-        guard !samples.isEmpty else { return [] }
-        let parsedDates = samples.map { DashboardFormatters.parseBackendDateTime($0.observedAt) }
-        let start = startDate ?? parsedDates.compactMap(\.self).first
-        let end = endDate ?? parsedDates.compactMap(\.self).last
-        let duration = max(1, (end?.timeIntervalSince(start ?? end ?? Date()) ?? Double(samples.count - 1)))
-
-        return samples.enumerated().compactMap { index, sample in
-            guard let value = sample.value else { return nil }
-            let sampleDate = parsedDates[index]
-            let progress: Double
-            if let sampleDate, let start {
-                progress = min(1, max(0, sampleDate.timeIntervalSince(start) / duration))
-            } else if samples.count > 1 {
-                progress = Double(index) / Double(samples.count - 1)
-            } else {
-                progress = 0.5
-            }
-            return HeartRatePlotPoint(index: index, date: sampleDate, value: value, progress: progress)
+        guard let startDate, let endDate else { return [] }
+        let duration = max(1, endDate.timeIntervalSince(startDate))
+        return plottableHeartRateSamples.enumerated().compactMap { index, sample in
+            guard let value = sample.value,
+                  let date = DashboardFormatters.parseBackendDateTime(sample.observedAt) else { return nil }
+            let progress = min(1, max(0, date.timeIntervalSince(startDate) / duration))
+            return HeartRatePlotPoint(index: index, date: date, value: value, progress: progress)
         }
     }
 
@@ -634,8 +607,7 @@ private extension WorkoutDetail {
     }
 
     var heartRateSampleText: String {
-        let count = heartRate?.sampleCount ?? heartRateSamples.count
-        return "\(count) \(count == 1 ? "sample" : "samples")"
+        FitnessNumber.counted(heartRate?.sampleCount ?? heartRateSamples.count, "sample")
     }
 
     var zoneSourceText: String {

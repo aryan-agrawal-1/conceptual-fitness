@@ -37,7 +37,7 @@ private struct StrainSummaryPanel: View {
             value: primaryLoadText,
             unit: "load",
             caption: heroCaption,
-            accent: HealthTheme.strain,
+            accent: HealthTheme.color(for: .strain),
             stats: heroStats,
             ring: MetricHeroRing(
                 value: ringValueText,
@@ -81,10 +81,6 @@ private struct StrainSummaryPanel: View {
         return statusHeadline ?? detail.summary.title ?? detail.timeframe.displayTitle
     }
 
-    private var loadBand: String? {
-        detail.summary.loadBand ?? detail.trainingContext.latestLoadBand
-    }
-
     private var showsTargetProgress: Bool {
         detail.timeframe == "week" && detail.summary.targetLoadPoints != nil
     }
@@ -108,35 +104,25 @@ private struct StrainSummaryPanel: View {
     }
 
     private var ringProgress: Double {
-        progressRatio.map { min(max($0, 0), 2) } ?? scoreProgress(primaryLoad)
+        detail.summary.progressRatio.map { min(max($0, 0), 2) } ?? scoreProgress(primaryLoad)
     }
 
     private var ringTint: Color {
-        switch loadBand {
+        switch detail.summary.loadBand {
         case "above", "well_above": HealthTheme.color(for: .risk)
-        default: HealthTheme.strain
+        default: HealthTheme.color(for: .strain)
         }
     }
 
     private var paceHeadline: String? {
         guard detail.timeframe == "week" || detail.timeframe == "month" || detail.timeframe == "year",
-              let progress = progressRatio,
+              let progress = detail.summary.progressRatio,
               let expected = expectedProgressForCurrentPeriod
         else { return nil }
         if progress >= 1 { return "Goal met" }
         if progress >= expected * 0.85 && progress <= expected * 1.25 { return "On track" }
         if progress > expected * 1.25 { return "Ahead of pace" }
         return "Behind pace"
-    }
-
-    private var progressRatio: Double? {
-        if let ratio = detail.summary.progressRatio {
-            return ratio
-        }
-        guard let current = primaryLoad, let target = detail.summary.targetLoadPoints, target > 0 else {
-            return nil
-        }
-        return current / target
     }
 
     private var expectedProgressForCurrentPeriod: Double? {
@@ -150,16 +136,14 @@ private struct StrainSummaryPanel: View {
         let today = calendar.startOfDay(for: Date())
         guard start <= today, today <= end else { return nil }
 
-        let elapsedEnd = min(today, end)
-        let elapsedDays = (calendar.dateComponents([.day], from: start, to: elapsedEnd).day ?? 0) + 1
+        let elapsedDays = (calendar.dateComponents([.day], from: start, to: today).day ?? 0) + 1
         let totalDays = (calendar.dateComponents([.day], from: start, to: end).day ?? 0) + 1
-        guard totalDays > 0 else { return nil }
-        return min(max(Double(elapsedDays) / Double(totalDays), 0), 1)
+        return Double(elapsedDays) / Double(totalDays)
     }
 
     private var heroStats: [MetricHeroStat] {
         let summary = detail.summary
-        let band = MetricHeroStat(title: "Band", value: loadBand?.displayTitle ?? "--")
+        let band = MetricHeroStat(title: "Band", value: summary.loadBand?.displayTitle ?? "--")
         switch detail.timeframe {
         case "week":
             return [
@@ -183,13 +167,12 @@ private struct StrainSummaryPanel: View {
     }
 
     private var progressPercentText: String {
-        progressRatio.map { "\(Int(($0 * 100).rounded()))%" } ?? "--"
+        detail.summary.progressRatio.map { "\(Int(($0 * 100).rounded()))%" } ?? "--"
     }
 
     private var statusHeadline: String? {
-        guard detail.timeframe == "day" else { return loadBand?.displayTitle }
+        guard detail.timeframe == "day" else { return detail.summary.loadBand?.displayTitle }
         return detail.summary.dataQuality.map { "\($0.displayTitle) quality" }
-            ?? detail.summary.status?.displayTitle
     }
 }
 
@@ -216,8 +199,6 @@ private struct StrainChartPanel: View {
     private var loadBarStyle: ScoreBarStyle {
         ScoreBarStyle(
             spacing: detail.timeframe == "year" && detail.chart.points.count > 8 ? 5 : 9,
-            axisLabelScale: 0.55,
-            selectsFromAxisLabels: true,
             outlinesSelection: true,
             fullBarHeight: { $0 * 0.68 },
             readoutValueScale: 0.78,
@@ -295,7 +276,7 @@ private struct WeeklyStrainLineChart: View {
                 id: point.id,
                 index: index,
                 label: point.label(for: "week"),
-                dateLabel: point.weeklyDateLabel,
+                dateLabel: point.readoutLabel(for: "week"),
                 dailyLoad: dailyLoad,
                 cumulativeLoad: runningTotal
             )
@@ -391,7 +372,7 @@ private struct WeeklyStrainLineChart: View {
         let isSelected = point.id == selectedID
         let diameter: CGFloat = isSelected ? 14 : 10
         let isOverTarget = targetLoadPoints.map { point.cumulativeLoad > $0 } ?? false
-        let tint = isOverTarget ? HealthTheme.color(for: .risk) : HealthTheme.strain
+        let tint = isOverTarget ? HealthTheme.color(for: .risk) : HealthTheme.color(for: .strain)
 
         return Button {
             selectedID = point.id
@@ -461,7 +442,7 @@ private struct WeeklyStrainLine: View {
                 guideLine(value: guide)
             }
 
-            line.stroke(HealthTheme.strain, style: lineStyle)
+            line.stroke(HealthTheme.color(for: .strain), style: lineStyle)
             if let targetLoadPoints {
                 line.stroke(HealthTheme.color(for: .risk), style: lineStyle)
                     .mask(alignment: .top) {
@@ -642,8 +623,8 @@ private struct StrainContributorsPanel: View {
                 id: label,
                 label: label,
                 strainLoadPoints: total,
-                iconName: first.summaryIconName,
-                tint: first.summaryTint,
+                iconName: first.presentation.family.symbolName,
+                tint: first.presentation.family.accent,
                 workouts: items.sorted {
                     ($0.startTime ?? "") > ($1.startTime ?? "")
                 }
@@ -678,7 +659,7 @@ private struct StrainContributorsPanel: View {
                 VStack(spacing: 10) {
                     ForEach(workouts) { workout in
                         NavigationLink(value: AppRoute.workout(workout.id)) {
-                            WorkoutSummaryRow(workout: workout, presentation: .compact)
+                            WorkoutSummaryRow(workout: workout)
                         }
                         .buttonStyle(.plain)
                     }
@@ -704,8 +685,6 @@ private struct WorkoutContributorGroupRow: View {
     let group: WorkoutContributorGroup
 
     var body: some View {
-        let workoutCount = group.workouts.count
-
         HStack(spacing: 12) {
             Image(systemName: group.iconName)
                 .font(.headline)
@@ -717,7 +696,7 @@ private struct WorkoutContributorGroupRow: View {
                 Text(group.label)
                     .font(.subheadline.weight(.bold))
                     .lineLimit(1)
-                Text("\(workoutCount) \(workoutCount == 1 ? "workout" : "workouts")")
+                Text(FitnessNumber.counted(group.workouts.count, "workout"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -751,7 +730,7 @@ private struct WorkoutContributorGroupSheet: View {
                 LazyVStack(spacing: 10) {
                     ForEach(group.workouts) { workout in
                         NavigationLink(value: AppRoute.workout(workout.id)) {
-                            WorkoutSummaryRow(workout: workout, presentation: .compact)
+                            WorkoutSummaryRow(workout: workout)
                                 .padding(14)
                                 .frame(maxWidth: .infinity)
                                 .background(HealthTheme.track, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -781,13 +760,7 @@ private struct WorkoutContributorGroupSheet: View {
                     }
                 }
             }
-            .navigationDestination(for: AppRoute.self) { route in
-                switch route {
-                case .workout(let workoutID):
-                    WorkoutDetailView(workoutID: workoutID, client: client)
-                case .metric: EmptyView()
-                }
-            }
+            .withAppDestinations(client: client)
         }
         .presentationDetents([.medium, .large])
     }
@@ -797,10 +770,6 @@ private func strainComponentStyle(for key: String) -> ScoreComponentStyle {
     switch key {
     case "workouts": return (.orange, "figure.run")
     case "general_activity": return (.teal, "figure.walk")
-    case "cardio_load": return (.orange, "heart.fill")
-    case "daily_activity_load": return (.teal, "shoeprints.fill")
-    case "muscular_load": return (.purple, "dumbbell.fill")
-    case "source_zone_load": return (.blue, "waveform.path.ecg")
     default: return (.gray, "circle.fill")
     }
 }
@@ -832,10 +801,6 @@ private extension StrainChartPoint {
             return ScoreDateFormatters.shortDateLabel(from: weekStartDate)
         }
         return date.map(ScoreDateFormatters.weekdayLabel) ?? "--"
-    }
-
-    var weeklyDateLabel: String {
-        date.map(ScoreDateFormatters.weeklySelectedDateLabel) ?? ""
     }
 }
 

@@ -30,10 +30,8 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
             manager.requestWhenInUseAuthorization()
         case .authorizedAlways, .authorizedWhenInUse:
             manager.requestLocation()
-        case .denied, .restricted:
-            locationName = "Location unavailable"
-        @unknown default:
-            locationName = "Location unavailable"
+        default:
+            break
         }
     }
 

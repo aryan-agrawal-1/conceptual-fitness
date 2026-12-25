@@ -1,22 +1,14 @@
 import SwiftUI
 
 enum SharedChartGeometry {
-    static func xPosition(index: Int, count: Int, width: CGFloat) -> CGFloat {
-        guard count > 1 else { return width / 2 }
-        return CGFloat(index) / CGFloat(count - 1) * width
-    }
-
     static func xPosition(index: Int, count: Int, in plot: CGRect) -> CGFloat {
-        xPosition(index: index, count: count, width: plot.width) + plot.minX
-    }
-
-    static func yPosition(value: Double, bounds: ClosedRange<Double>, height: CGFloat) -> CGFloat {
-        let span = max(bounds.upperBound - bounds.lowerBound, 0.0001)
-        return height - CGFloat((value - bounds.lowerBound) / span) * height
+        guard count > 1 else { return plot.midX }
+        return plot.minX + CGFloat(index) / CGFloat(count - 1) * plot.width
     }
 
     static func yPosition(value: Double, bounds: ClosedRange<Double>, in plot: CGRect) -> CGFloat {
-        yPosition(value: value, bounds: bounds, height: plot.height) + plot.minY
+        let span = max(bounds.upperBound - bounds.lowerBound, 0.0001)
+        return plot.maxY - CGFloat((value - bounds.lowerBound) / span) * plot.height
     }
 
     static func location(
@@ -37,15 +29,9 @@ enum SharedChartGeometry {
         return plot.minX + CGFloat(index) * step + step / 2
     }
 
-    static func evenlySpacedIndexes(count: Int, maxCount: Int) -> [Int] {
-        guard count > 0 else { return [] }
-        guard count > maxCount else { return Array(0..<count) }
-        let step = Double(count - 1) / Double(maxCount - 1)
-        return (0..<maxCount).map { Int((Double($0) * step).rounded()) }
-    }
-
     static func axisIndexes(count: Int, timeframe: ScoreTimeframe) -> [Int] {
-        evenlySpacedIndexes(count: count, maxCount: timeframe == .month ? 5 : count)
+        guard timeframe == .month, count > 5 else { return Array(0..<count) }
+        return (0..<5).map { Int((Double($0 * (count - 1)) / 4).rounded()) }
     }
 
     static func nearestIndex(to x: CGFloat, width: CGFloat, count: Int) -> Int? {

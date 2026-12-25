@@ -12,16 +12,6 @@ func heartRateZoneColor(_ zone: String) -> Color {
     }
 }
 
-func heartRateZoneShortLabel(_ zone: String) -> String {
-    switch zone {
-    case "zone_1": return "Z1"
-    case "zone_2": return "Z2"
-    case "zone_3": return "Z3"
-    case "zone_4": return "Z4"
-    default: return zone.displayTitle
-    }
-}
-
 struct HeartRatePlotPoint {
     let index: Int
     let date: Date?
@@ -199,9 +189,7 @@ struct HeartRateZoneBreakdown: View {
     var body: some View {
         if activeZones.isEmpty {
             Text(emptyMessage)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 90, alignment: .center)
+                .chartEmptyMessage(minHeight: 90)
         } else {
             stackedBar
                 .frame(height: 16)
@@ -354,7 +342,7 @@ private struct HeartRatePlotBands: View {
             .stroke(HealthTheme.card, lineWidth: 1)
         }
 
-        Text(heartRateZoneShortLabel(band.zone))
+        Text("Z\(band.zone.suffix(1))")
             .font(.caption2.weight(.bold))
             .foregroundStyle(heartRateZoneColor(band.zone))
             .lineLimit(1)

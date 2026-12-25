@@ -93,7 +93,6 @@ struct ScoreComponentRows: View {
 
 struct ScoreReasonsPanel: View {
     let reasons: [ScoreReason]
-    let text: (ScoreReason) -> String
 
     var body: some View {
         ScoreSection(title: "Reasons", systemImage: "exclamationmark.circle.fill") {
@@ -104,7 +103,7 @@ struct ScoreReasonsPanel: View {
                             .fill(reason.direction == "negative" ? Color.orange : Color.green)
                             .frame(width: 8, height: 8)
                             .padding(.top, 6)
-                        Text(text(reason))
+                        Text((reason.message ?? "").replacingOccurrences(of: "_", with: " "))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -121,20 +120,18 @@ protocol ScoreChartPoint {
 }
 
 extension ScoreChartPoint {
-    func dateLabel(for timeframe: ScoreTimeframe) -> String? {
+    func label(for timeframe: ScoreTimeframe) -> String {
         if timeframe == .year, let monthStartDate {
             return ScoreDateFormatters.monthLabel(from: monthStartDate)
         }
-        return timeframe == .month
-            ? date.map(ScoreDateFormatters.shortDateLabel)
-            : date.map(ScoreDateFormatters.weekdayLabel)
+        return date.map(timeframe == .month ? ScoreDateFormatters.shortDateLabel : ScoreDateFormatters.weekdayLabel) ?? "--"
     }
 
-    func dateReadoutLabel(for timeframe: ScoreTimeframe) -> String? {
+    func readoutLabel(for timeframe: ScoreTimeframe) -> String {
         if timeframe == .year, let monthStartDate {
             return ScoreDateFormatters.monthReadoutLabel(from: monthStartDate)
         }
-        return date.map(ScoreDateFormatters.weeklySelectedDateLabel)
+        return date.map(ScoreDateFormatters.weeklySelectedDateLabel) ?? "--"
     }
 }
 

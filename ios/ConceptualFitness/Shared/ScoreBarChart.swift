@@ -16,8 +16,6 @@ struct ScoreBarStyle {
     var spacing: CGFloat = 6
     var axisSpacing: CGFloat = 7
     var axisLabelHeight: CGFloat?
-    var axisLabelScale: CGFloat = 0.6
-    var selectsFromAxisLabels = false
     var outlinesSelection = false
     let fullBarHeight: (_ availableHeight: CGFloat) -> CGFloat
     var targetFraction: Double?
@@ -126,25 +124,13 @@ struct ScoreBarChart: View {
         }
     }
 
-    @ViewBuilder
     private func axisLabel(for bar: ScoreBar, isSelected: Bool) -> some View {
-        let label = Text(bar.axisLabel)
+        Text(bar.axisLabel)
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(isSelected ? .primary : .secondary)
             .lineLimit(1)
-            .minimumScaleFactor(style.axisLabelScale)
+            .minimumScaleFactor(0.55)
             .frame(height: style.axisLabelHeight)
-
-        if style.selectsFromAxisLabels {
-            label
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    selectedID = bar.id
-                }
-        } else {
-            label
-        }
     }
 
     private func selectBar(atX x: CGFloat, width: CGFloat) {

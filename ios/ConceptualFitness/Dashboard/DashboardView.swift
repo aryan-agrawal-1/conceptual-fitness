@@ -15,7 +15,6 @@ struct DashboardView: View {
 
     @StateObject private var loadStore: DashboardLoadStore
     @State private var weather = WeatherData.labOverride ?? .fallback
-    @State private var weatherStatus = "Weather preview"
     @State private var showsLocation = false
     @State private var dashboardFailureMessage: String?
     @State private var isPullRefreshing = false
@@ -35,8 +34,7 @@ struct DashboardView: View {
         weatherEnabled: Bool,
         profileStore: ProfileStore? = nil,
         journalReminders: JournalReminders? = nil,
-        previewLoadState: DashboardLoadState? = nil,
-        previewWeather: WeatherData = .fallback
+        previewLoadState: AsyncLoadState<DashboardData>? = nil
     ) {
         self.client = client
         self.syncCoordinator = syncCoordinator
@@ -51,7 +49,6 @@ struct DashboardView: View {
         _loadStore = StateObject(wrappedValue: DashboardLoadStore(
             state: previewLoadState ?? Self.cachedLoadState(client: client, insightProvider: insightProvider)
         ))
-        _weather = State(initialValue: previewWeather)
     }
 
     var body: some View {
@@ -98,9 +95,6 @@ struct DashboardView: View {
                     if let profileStore, let authStore = client.authStore, let userID = client.userID {
                         ProfileView(store: profileStore, coordinator: syncCoordinator, authStore: authStore, userID: userID,
                                     journalReminders: journalReminders)
-                    } else {
-                        HistoricalBackfillView(coordinator: syncCoordinator)
-                            .padding().navigationTitle("Profile")
                     }
                 } label: { Image(systemName: "person.crop.circle") }
                 .accessibilityLabel("Profile")
@@ -173,7 +167,7 @@ struct DashboardView: View {
         }
     }
 
-    private var loadState: DashboardLoadState {
+    private var loadState: AsyncLoadState<DashboardData> {
         get { loadStore.state }
         nonmutating set { loadStore.state = newValue }
     }
@@ -185,7 +179,7 @@ struct DashboardView: View {
 
     private static func cachedLoadState(
         client: DashboardAPIClient, insightProvider: DailyInsightProvider
-    ) -> DashboardLoadState {
+    ) -> AsyncLoadState<DashboardData> {
         let now = Date()
         guard let cached = client.cachedDashboard(now: now) else { return .loading }
         return .loaded(DashboardData(
@@ -293,19 +287,9 @@ struct DashboardView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 12)
         case .failed(let message):
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Dashboard unavailable")
-                    .font(.headline)
-                Text(message)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Button("Try again") {
-                    Task { await reload() }
-                }
-                .buttonStyle(.borderedProminent)
-                .accessibilityHint("Loads the latest dashboard data again")
+            DetailErrorPanel(title: "Dashboard unavailable", message: message) {
+                Task { await reload() }
             }
-            .paddedPanel()
             .padding(.horizontal, 20)
 
         case .loaded(let data):
@@ -320,9 +304,9 @@ struct DashboardView: View {
     private var heroBriefText: String? {
         switch loadState {
         case .loaded(let data):
-            return data.dailyBrief?.nonEmptyDashboardText
+            return data.dailyBrief
         case .loading:
-            return client.userID.flatMap { insightProvider.cachedDailyBriefForCurrentSlot(userID: $0) }?.nonEmptyDashboardText
+            return client.userID.flatMap { insightProvider.cachedDailyBriefForCurrentSlot(userID: $0) }
         case .failed:
             return nil
         }
@@ -404,7 +388,6 @@ struct DashboardView: View {
     private func reloadWeather() async {
         let next = await weatherProvider.weather(for: locationProvider.location, locationName: locationProvider.locationName)
         weather = WeatherData.labOverride ?? next
-        weatherStatus = next.locationName ?? "Weather preview"
     }
 
     private var lastSyncedTitle: String {
@@ -414,17 +397,11 @@ struct DashboardView: View {
     }
 }
 
-enum DashboardLoadState {
-    case loading
-    case loaded(DashboardData)
-    case failed(String)
-}
-
 @MainActor
 private final class DashboardLoadStore: ObservableObject {
-    @Published var state: DashboardLoadState
+    @Published var state: AsyncLoadState<DashboardData>
 
-    init(state: DashboardLoadState) {
+    init(state: AsyncLoadState<DashboardData>) {
         self.state = state
     }
 }
@@ -435,7 +412,6 @@ private extension DashboardData {
             snapshot: display.bundle.snapshot,
             metricSummaries: display.bundle.metricSummaries,
             workouts: display.bundle.recentWorkouts,
-            vo2Max: display.bundle.vo2Max,
             connections: display.bundle.connections,
             dateContext: display.dateContext,
             dailyBrief: dailyBrief
@@ -461,7 +437,7 @@ private extension DashboardData {
 
 extension DashboardView {
     static func preview(
-        loadState: DashboardLoadState?,
+        loadState: AsyncLoadState<DashboardData>?,
         weatherEnabled: Bool = true
     ) -> some View {
         NavigationStack {

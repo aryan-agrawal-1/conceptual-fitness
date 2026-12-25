@@ -368,14 +368,14 @@ private struct FitnessHomeView: View {
     }
 
     private func recentRow(_ workout: FitnessWorkout) -> some View {
-        let presentation = WorkoutPresentationFactory.make(
+        let presentation = WorkoutPresentation(
             type: workout.workoutType,
             intensity: nil,
             strainLoadPoints: nil
         )
         let extra = weekStore.week.workouts[workout.id]
         return HStack(spacing: 12) {
-            rowIcon(presentation.symbolName, tint: presentation.activityAccent)
+            rowIcon(presentation.family.symbolName, tint: presentation.family.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text(rowTitle(workout))
                     .font(.body.weight(.semibold))

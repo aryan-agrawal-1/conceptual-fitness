@@ -172,7 +172,7 @@ extension AuthSession {
     )
 }
 
-private extension View {
+extension View {
     func withAppDestinations(client: DashboardAPIClient) -> some View {
         navigationDestination(for: AppRoute.self) { route in
             switch route {

@@ -27,7 +27,7 @@ struct OxygenSaturationDetailView: View {
             unit: "%",
             spokenUnit: "percent",
             eyebrow: "Blood oxygen",
-            accent: HealthTheme.oxygenSaturation,
+            accent: HealthTheme.color(for: .respiratory),
             headline: {
                 metricRelationText(
                     $0,
@@ -44,13 +44,7 @@ struct OxygenSaturationDetailView: View {
                     value: "\(points.filter(isLow).count)"
                 )
             },
-            chartTitle: { timeframe in
-                switch timeframe {
-                case .day: return "SpO2"
-                case .week, .month: return "Daily SpO2"
-                case .year: return "Monthly SpO2"
-                }
-            },
+            chartTitle: { $0 == .year ? "Monthly SpO2" : "Daily SpO2" },
             line: lineStyle,
             status: status,
             legend: [
@@ -78,13 +72,9 @@ struct OxygenSaturationDetailView: View {
     private var lineStyle: MetricLineStyle {
         MetricLineStyle(
             color: .cyan,
-            band: MetricLineBand(color: .cyan),
+            band: .cyan,
             bounds: { points in
-                let values = points.paddedBounds(
-                    including: [normalThreshold, lowThreshold, veryLowThreshold],
-                    minimumSpan: 0,
-                    padding: 0
-                )
+                let values = points.paddedBounds(minimumSpan: 0, padding: 0)
                 return min(88, floor(values.lowerBound) - 1)...max(100, ceil(values.upperBound) + 1)
             },
             ticks: { [$0.upperBound, normalThreshold, lowThreshold, $0.lowerBound] },
