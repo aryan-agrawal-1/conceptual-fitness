@@ -858,7 +858,7 @@ def test_current_sync_skips_fresh_and_running_accounts(
 def test_current_sync_never_synced_account_runs_cursor_window(
     session, account, api, recorded_sync
 ) -> None:
-    today = date.today()
+    today = datetime.now(UTC).date()
     add_all_cursors(session, account, today - timedelta(days=1))
 
     response = api.post("/sync/current")
@@ -877,7 +877,7 @@ def test_current_sync_retries_only_failed_sources_even_when_fresh(
     session, account, api, recorded_sync
 ) -> None:
     account.last_sync_at = datetime.now(UTC)
-    add_cursor(session, account, "steps", last_successful_end=date.today())
+    add_cursor(session, account, "steps", last_successful_end=datetime.now(UTC).date())
     add_cursor(session, account, "sleep", status=SyncStatus.failed, last_error="provider unavailable")
 
     response = api.post("/sync/current")
@@ -956,7 +956,7 @@ def test_sync_routes_only_reach_the_users_own_connection(
 
 
 def test_manual_sync_without_dates_uses_cursor_window(session, account, api, recorded_sync) -> None:
-    today = date.today()
+    today = datetime.now(UTC).date()
     for data_type, days_ago in (("steps", 3), ("sleep", 1), ("weight", 20)):
         add_cursor(session, account, data_type, day=today - timedelta(days=days_ago))
 
@@ -1197,7 +1197,8 @@ async def test_targeted_worker_leaves_other_failed_sources_untouched(
 
 def test_full_range_sync_receipt_completes_history_without_a_worker(session, account, only_sleep):
     account.last_sync_at = datetime.now(UTC)
-    start, end = date.today() - timedelta(days=89), date.today()
+    end = datetime.now(UTC).date()
+    start = end - timedelta(days=89)
     add_cursor(session, account, "sleep", last_successful_start=start, last_successful_end=end)
     rows = sync_service.prepare_historical_backfill(session, account=account)
     assert rows[0].status == SyncStatus.succeeded

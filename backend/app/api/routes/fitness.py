@@ -581,6 +581,7 @@ def start_routine(
     session: DbSession,
     user: CurrentUser,
 ) -> dict[str, Any]:
+    _wait_for_other_saves(session, user.id)
     routine = _user_routine(session, user.id, routine_id)
     existing = _workout_by_client_id(session, user.id, client_id)
     if existing is not None:
