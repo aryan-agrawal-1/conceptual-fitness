@@ -124,7 +124,7 @@ def test_medication_results_are_shown_with_wording_that_never_suggests_changing_
     assert "Only whether you took it is recorded, not what it was or how much." in result["limitations"]
     flat = finding(row(input_id="supplements", stage="suppressed", suppression_reason="insufficient_variation",
                        estimates=[]))
-    assert flat["needs"] == "Your answers barely changed, so there is nothing to compare yet."
+    assert flat["needs"] == "Your sleep barely changed, so there is nothing to compare yet."
     short = finding(row(input_id="usual_medication", stage="counts",
                         suppression_reason="exposure_days_below_minimum", exposed_days=3, estimates=[]))
     assert "without" not in short["needs"] and "more days with your usual medication" not in short["needs"]
@@ -188,6 +188,17 @@ def test_overlap_and_variation_states_never_name_turned_off_inputs():
     assert "another input" in overlapping["summary"]
     flat = finding(row(stage="suppressed", suppression_reason="insufficient_variation", estimates=[]))
     assert flat["state"] == "insufficient_variation" and flat["effects"] == []
+    assert flat["summary"] == "Not enough variation in sleep to compare with nicotine."
+
+
+def test_a_habit_that_matches_an_adjustment_says_so_without_blaming_the_answers():
+    for input_id in ("alcohol", "worked_late"):
+        result = finding(row(input_id=input_id, stage="suppressed",
+                             suppression_reason="overlaps_with_adjustments", estimates=[]))
+        assert result["state"] == "overlapping"
+        assert result["summary"].endswith("can't be compared with sleep on its own yet.")
+        assert result["needs"] == ("These days match something already accounted for, such as weekends, "
+                                   "so a link can't be told apart from it yet.")
 
 
 def test_one_story_per_input_led_by_its_strongest_state_with_readiness_explained():

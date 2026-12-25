@@ -166,12 +166,21 @@ def varying(columns: list[str], matrix: list[list[float]],
             terms: tuple[str, ...]) -> tuple[list[str], list[list[float]], tuple[int, ...]]:
     spread = {index for index in range(1, len(columns)) if len({line[index] for line in matrix}) > 1}
     kept_terms = [name for name in terms if columns.index(name) in spread] or [terms[0]]
-    keep = [0] + [index for index in range(1, len(columns))
-                  if index in spread and columns[index] not in terms
-                  or columns[index] in kept_terms]
+    adjustments = [0] + [index for index in sorted(spread) if columns[index] not in terms]
+    keep = sorted(without_repeats(matrix, adjustments) + [columns.index(name) for name in kept_terms])
     columns = [columns[index] for index in keep]
     matrix = [[line[index] for index in keep] for line in matrix]
     return columns, matrix, tuple(columns.index(name) for name in kept_terms)
+
+
+def without_repeats(matrix: list[list[float]], adjustments: list[int]) -> list[int]:
+    """Leaves out adjustments the earlier ones already explain, because the fit needs independent columns."""
+    values = np.array(matrix)
+    kept: list[int] = []
+    for index in adjustments:
+        if np.linalg.matrix_rank(values[:, kept + [index]]) > len(kept):
+            kept.append(index)
+    return kept
 
 
 def fit_design(design: Design):

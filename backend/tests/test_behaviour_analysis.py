@@ -213,6 +213,46 @@ def test_confounded_fixture_adjusts_for_same_day_training() -> None:
     assert "training" in result.checks["model"]["columns"]
 
 
+@pytest.mark.parametrize(("unanswered", "without_training"), [
+    pytest.param(range(0), [0], id="first answered day"),
+    pytest.param(range(20), [20], id="first day back after a gap"),
+    pytest.param(range(40, 50), [0, 50], id="both the first day and the first day back"),
+])
+def test_missing_training_data_after_unanswered_days_does_not_hide_a_link(unanswered, without_training) -> None:
+    fixture = Fixture(seed=1)
+    for offset, day in enumerate(fixture.data.days()):
+        fixture.data.training_load[day] = float(fixture.rng.uniform(10, 100))
+        drank = fixture.rng.random() < 0.5
+        fixture.rhr[day + timedelta(days=1)] += 3.0 if drank else 0.0
+        if offset not in unanswered:
+            fixture.answer(day, "alcohol", drank)
+    data = fixture.finish()
+    complete = results_for(data)[("alcohol:rhr:d1", "all")]
+    for offset in without_training:
+        del data.training_load[data.days()[offset]]
+    result = results_for(data)[("alcohol:rhr:d1", "all")]
+    assert result.stage == complete.stage == "consistent"
+    assert term(result, "yes")["estimate"] == pytest.approx(term(complete, "yes")["estimate"], abs=0.2)
+
+
+def test_a_habit_that_only_happens_at_weekends_is_not_credited_with_a_link() -> None:
+    fixture = Fixture(seed=3)
+    for day in fixture.data.days():
+        weekend = day.weekday() in (4, 5)
+        fixture.answer(day, "alcohol", weekend)
+        fixture.rhr[day + timedelta(days=1)] += 3.0 if weekend else 0.0
+    result = results_for(fixture.finish())[("alcohol:rhr:d1", "all")]
+    assert (result.stage, result.suppression_reason) == ("suppressed", "overlaps_with_adjustments")
+
+
+def test_a_habit_that_never_changes_still_asks_for_more_days() -> None:
+    fixture = Fixture(seed=3)
+    for day in fixture.data.days():
+        fixture.answer(day, "alcohol", False)
+    result = results_for(fixture.finish())[("alcohol:rhr:d1", "all")]
+    assert (result.stage, result.suppression_reason) == ("counts", "exposure_days_below_minimum")
+
+
 def test_lagged_fixture_is_found_by_the_reviewed_second_day_test() -> None:
     fixture = Fixture(seed=5)
     for day in fixture.data.days():

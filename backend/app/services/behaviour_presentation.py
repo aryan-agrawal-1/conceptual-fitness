@@ -287,8 +287,6 @@ def never_answered(row):
 def sensitive_needs(row, state):
     if state == "collecting":
         return "Needs more days with both an answer and a reading before a comparison can be made."
-    if state == "insufficient_variation":
-        return "Your answers barely changed, so there is nothing to compare yet."
     if state == "overlapping":
         return "These are usually logged on the same days, so they can't be told apart yet."
     if state == "inconclusive":
@@ -310,6 +308,11 @@ def needs_for(row, state, words, run, next_checkpoint):
         return f"Log {words.label.lower()} in your journal to start comparing it with {noun}."
     if state == "collecting" and row.stage == "awaiting_checkpoint":
         return f"Your first result for this appears at the day {next_checkpoint} check."
+    if state == "insufficient_variation":
+        return f"Your {noun} barely changed, so there is nothing to compare yet."
+    if row.suppression_reason == "overlaps_with_adjustments":
+        return "These days match something already accounted for, such as weekends, " \
+               "so a link can't be told apart from it yet."
     if row.input_id in SENSITIVE_INPUTS:
         return sensitive_needs(row, state)
     if state == "collecting" and row.suppression_reason == "exposure_days_below_minimum":
@@ -325,9 +328,6 @@ def needs_for(row, state, words, run, next_checkpoint):
         if total < MIN_OUTCOME_DAYS:
             return f"Needs {more(MIN_OUTCOME_DAYS - total, 'days with both an answer and a reading')}."
         return f"Needs {more(MIN_RECENT_OUTCOME_DAYS - recent, 'days with a reading')} in the last 30 days."
-    if state == "insufficient_variation":
-        return f"Your answers barely changed, so there is nothing to compare. " \
-               f"A mix of {words.with_days} and {words.without_days} would help."
     if state == "overlapping":
         return "Logging days with one but not the other would let them be told apart."
     if state == "inconclusive":
@@ -346,7 +346,9 @@ def summary_for(row, state, words, effects, hidden):
     if state == "collecting":
         return f"Still collecting days to compare {words.label.lower()} with {noun}."
     if state == "insufficient_variation":
-        return f"Not enough variation in {words.label.lower()} to compare with {noun}."
+        return f"Not enough variation in {noun} to compare with {words.label.lower()}."
+    if row.suppression_reason == "overlaps_with_adjustments":
+        return f"{words.label} can't be compared with {noun} on its own yet."
     if state == "overlapping":
         others = joined(overlapping_names(row.suppression_reason or "", hidden))
         return f"{words.label} is usually logged on the same days as {others}, so their links to {noun} " \
