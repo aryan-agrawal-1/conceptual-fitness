@@ -37,21 +37,23 @@ def at(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
 
-def reading(record_id, start, value, unit, *, minutes=1, source=WATCH, **extra) -> dict:
+def record(record_id: str, start: str, minutes: int, source=WATCH, **fields) -> dict:
     begin = at(start)
     return {
         "id": record_id,
         "start": begin.isoformat(),
         "end": (begin + timedelta(minutes=minutes)).isoformat(),
-        "value": value,
-        "unit": unit,
         "source": source,
-    } | extra
+        **fields,
+    }
+
+
+def reading(record_id, start, value, unit, *, minutes=1, source=WATCH, **extra) -> dict:
+    return record(record_id, start, minutes, source, value=value, unit=unit, **extra)
 
 
 def stage(record_id, start, minutes, category_value) -> dict:
-    segment = reading(record_id, start, None, None, minutes=minutes, category_value=category_value)
-    return {key: value for key, value in segment.items() if value is not None}
+    return record(record_id, start, minutes, category_value=category_value)
 
 
 def upload(client, data_type, samples, *, start="2026-11-01", end="2026-11-10", deleted_ids=()) -> None:

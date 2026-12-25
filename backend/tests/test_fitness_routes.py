@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from app.api.routes import fitness as fitness_routes
-from app.db.session import engine
 from app.models import (
     DailyScore,
     DailySummary,
@@ -143,20 +141,6 @@ def _workout_payload(item: ExerciseCatalogItem, *, client_id: str = "client-work
             }
         ],
     }
-
-
-@contextmanager
-def _counted_queries():
-    statements = []
-
-    def record(connection, cursor, statement, parameters, context, executemany):
-        statements.append(statement)
-
-    event.listen(engine, "after_cursor_execute", record)
-    try:
-        yield statements
-    finally:
-        event.remove(engine, "after_cursor_execute", record)
 
 
 def _logged_workout(client, item, client_id, *, start, sets, minutes=60, workout_type="strength"):
@@ -636,7 +620,7 @@ def test_previous_sets_come_from_the_latest_workout_with_each_exercise(
     assert other_client.get(path).json() == {}
 
 
-def test_fitness_reads_use_a_fixed_number_of_queries(item, client) -> None:
+def test_fitness_reads_use_a_fixed_number_of_queries(item, client, executed_statements) -> None:
     sets = [{"status": "completed", "reps": 8}] * 3
     for index in range(6):
         _logged_workout(
@@ -664,8 +648,8 @@ def test_fitness_reads_use_a_fixed_number_of_queries(item, client) -> None:
         "/fitness/match-suggestions",
         f"/fitness/previous-sets?exercise_id={item.id}",
     ):
-        with _counted_queries() as statements:
-            response = client.get(path)
+        executed_statements.clear()
+        response = client.get(path)
         assert response.status_code == 200
         assert response.json()
-        assert len(statements) < 10, path
+        assert len(executed_statements) < 10, path

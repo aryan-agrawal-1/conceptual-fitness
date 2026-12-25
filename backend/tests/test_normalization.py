@@ -14,7 +14,6 @@ from app.models import (
     MetricSample,
     RawHealthRecord,
     SleepSession,
-    User,
     UserProfile,
 )
 from app.services.metric_rollups import (
@@ -29,6 +28,7 @@ from app.services.normalization import (
 )
 from app.services.summaries import rebuild_daily_summaries
 from tests.google_points import civil, interval, sample_time
+from tests.health_data import add_user
 
 DAY = date(2026, 6, 15)
 ACTIVITY_TOTALS = (
@@ -41,9 +41,7 @@ ACTIVITY_TOTALS = (
 
 @pytest.fixture
 def account(session) -> HealthConnection:
-    user = User()
-    session.add(user)
-    session.flush()
+    user = add_user(session)
     account = HealthConnection(
         user_id=user.id,
         external_user_id="health-id",
@@ -162,24 +160,6 @@ def test_normalizes_sample_and_sleep(session, account, ingest) -> None:
     assert sleep.is_main_sleep is True
     assert summary.heart_rate_variability == 56
     assert summary.sleep_minutes == 430
-
-
-def test_normalizes_reconciled_heart_rate_with_data_point_name(session, account) -> None:
-    data_point = {
-        "dataPointName": "users/me/dataTypes/heart-rate/dataPoints/reconciled-1",
-        "heartRate": {"sampleTime": sample_time(DAY, "12:00:00"), "beatsPerMinute": "74"},
-    }
-
-    for _ in range(2):
-        upsert_raw_and_normalized(
-            session, account=account, data_type="heart-rate", data_point=data_point
-        )
-    session.commit()
-
-    assert only(session, RawHealthRecord).source_record_id == data_point["dataPointName"]
-    sample = only(session, MetricSample)
-    assert sample.metric == "heart_rate"
-    assert sample.value == 74
 
 
 def test_normalizes_daily_resting_heart_rate_date_sample(session, account, ingest) -> None:

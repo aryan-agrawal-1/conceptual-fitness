@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from datetime import date, datetime, UTC
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.main import app
-from app.models import DailyContext, MetricSample, User, UserProfile
+from app.models import DailyContext, User, UserProfile
+from tests.health_data import add_sample, moment
 
 
 EMAIL = "profile@example.com"
@@ -21,18 +22,6 @@ def user(make_user) -> User:
 @pytest.fixture
 def client(user, signed_in) -> TestClient:
     return signed_in(user)
-
-
-def _sample(user, metric: str, day: date, value: float, unit: str, source: str) -> MetricSample:
-    return MetricSample(
-        user_id=user.id,
-        metric=metric,
-        observed_at=datetime(day.year, day.month, day.day, 9, tzinfo=UTC),
-        civil_date=day,
-        value=value,
-        unit=unit,
-        source_platform=source,
-    )
 
 
 def test_profile_get_creates_default_profile(session, user, client) -> None:
@@ -156,12 +145,9 @@ def test_profile_rejects_invalid_updates(client, update) -> None:
 
 
 def test_profile_reports_preferred_body_metric_provenance(session, user, client) -> None:
-    session.add_all(
-        [
-            _sample(user, "weight", date(2026, 6, 20), 80, "kg", "FITBIT"),
-            _sample(user, "weight", date(2026, 6, 21), 79, "kg", "manual"),
-        ]
-    )
+    for day, weight, source in ((20, 80, "FITBIT"), (21, 79, "manual")):
+        observed_at = moment(date(2026, 6, day), 9)
+        add_sample(session, user, observed_at, weight, "weight", "kg", source_platform=source)
     session.commit()
     provider = client.get("/profile")
     manual = client.patch("/profile", json={"weight_source_preference": "manual"})

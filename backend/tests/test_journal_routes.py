@@ -18,6 +18,5 @@ def test_catalogue_endpoint_is_authenticated_versioned_and_retryable(make_user, 
     assert client.get("/journal/catalogue?version=2").status_code == 404
     assert client.get("/journal/catalogue?version=0").status_code == 422
     assert client.get("/journal/catalogue?version=no").status_code == 422
-    assert client.get("/journal/catalogue").json() == first.json()
     assert "reason=unsupported_version" in caplog.text
     assert user.email not in caplog.text

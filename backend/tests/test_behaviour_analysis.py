@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -13,14 +13,11 @@ from app.services.behaviour_series import (
 )
 from app.services.behaviour_stats import FitUnavailable, gls_ar1, ols, shrink
 from app.services.journal_catalogue import STATISTICAL_BEHAVIOURS
+from tests.health_data import moment
 
 
 END = date(2026, 10, 31)
 DAYS = 90
-
-
-def moment(day: date, hour: int, minute: int = 0) -> datetime:
-    return datetime.combine(day, time(hour, minute), tzinfo=UTC)
 
 
 def ar_noise(rng, count: int, phi: float, sd: float) -> np.ndarray:
@@ -254,7 +251,7 @@ def test_autocorrelated_null_is_not_reported() -> None:
         fixture.alcohol(day, 3 if drinking else 0)
     result = results_for(fixture.finish())[("alcohol:rhr:d1", "all")]
     assert result.checks["model"]["phi"] > 0.4
-    assert result.stage in ("no_link", "preliminary")
+    assert result.stage == "no_link"
 
 
 def test_rating_answered_after_the_night_is_not_credited_for_it() -> None:
@@ -267,7 +264,7 @@ def test_rating_answered_after_the_night_is_not_credited_for_it() -> None:
     morning = results[("last_night_sleep_minutes:mood_morning:d0", "all")]
     assert morning.stage in ("possible", "consistent")
     following = results[("mood:sleep_minutes:d1", "all")]
-    assert following.stage in ("no_link", "preliminary")
+    assert following.stage == "no_link"
 
 
 def test_strongly_overlapping_inputs_are_suppressed_and_partial_overlap_is_labelled() -> None:
@@ -280,6 +277,8 @@ def test_strongly_overlapping_inputs_are_suppressed_and_partial_overlap_is_label
     results = results_for(fixture.finish())
     assert results[("worked_late:sleep_minutes:d1", "all")].suppression_reason.startswith("overlaps_with:")
     assert results[("screen_in_bed:sleep_minutes:d1", "all")].stage == "suppressed"
+    travel = results[("travel:sleep_minutes:d1", "all")]
+    assert "could_be_explained_by:screen_in_bed,worked_late" in travel.labels
 
 
 def test_carry_over_is_modelled_rather_than_biasing_the_next_day_effect() -> None:

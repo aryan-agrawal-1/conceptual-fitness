@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.models import DailyScore, DailySummary, MetricMinuteRollup, Workout, WorkoutSource
 from app.services.health_dates import get_or_create_profile
 from app.tasks import sync as sync_tasks
-from tests.test_apple_health_mapping import PHONE, WATCH, at, upload
+from tests.test_apple_health_mapping import PHONE, WATCH, at, record, upload
 from tests.test_device_uploads import connected, rebuilds  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("rebuilds")
@@ -35,17 +35,6 @@ def heart_rates(prefix: str, start: str, minutes: int, every_seconds: int, bpm: 
         }
         for index in range(count)
     ]
-
-
-def record(record_id: str, start: str, minutes: int, source=WATCH, **fields) -> dict:
-    begin = at(start)
-    return {
-        "id": record_id,
-        "start": begin.isoformat(),
-        "end": (begin + timedelta(minutes=minutes)).isoformat(),
-        "source": source,
-        **fields,
-    }
 
 
 def workout(record_id: str, start: str, minutes: int, activity: str, source=WATCH) -> dict:

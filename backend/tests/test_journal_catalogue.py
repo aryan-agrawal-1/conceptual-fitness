@@ -155,11 +155,7 @@ def test_normalization_preserves_entered_units_and_provenance(
     assert normalized.canonical_details[field].value == pytest.approx(expected)
     assert normalized.canonical_details[field].unit == canonical_unit
     assert normalized.entered == entered
-    assert normalized.entered.details[field].unit == unit
     assert normalized.entered.observed_at.isoformat() == "2026-10-27T15:00:00+00:00"
-    assert normalized.entered.recorded_at.isoformat() == "2026-10-28T08:00:00+00:00"
-    assert normalized.entered.journal_date.isoformat() == "2026-10-27"
-    assert normalized.entered.timezone == "Europe/London"
 
 
 @pytest.mark.parametrize("behaviour,answer,updates,code", [

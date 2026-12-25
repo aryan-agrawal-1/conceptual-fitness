@@ -1,17 +1,16 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from uuid import uuid4
 
-import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from app.main import app
 from app.models import (
     BehaviourAnalysisResult,
     BehaviourAnalysisRun,
+    BehaviourExperiment,
     BehaviourPatternView,
     JournalState,
     User,
@@ -19,7 +18,8 @@ from app.models import (
 from app.services import behaviour_analysis
 from app.services.account_export import category_specs
 from app.services.behaviour_analysis import needs_run, run_analysis
-from tests.behaviour_helpers import TODAY, drinks, entry, night, preference
+from tests.behaviour_helpers import TODAY, preference, seed
+from tests.test_journal_sync import edit, pref
 
 
 @pytest.fixture
@@ -50,31 +50,6 @@ def alcohol_result(session, run: BehaviourAnalysisRun) -> BehaviourAnalysisResul
             BehaviourAnalysisResult.pair_id == "alcohol:rhr:d1",
         )
     ).one()
-
-
-def seed(session, user: User, days: int = 45) -> None:
-    rng = np.random.default_rng(0)
-    first = TODAY - timedelta(days=days)
-    for offset in range(days + 2):
-        day = first + timedelta(days=offset)
-        drank = bool(rng.random() < 0.5)
-        if day < TODAY:
-            session.add(entry(user, day, "alcohol", drank, drinks(4) if drank else {}))
-            session.add(entry(user, day, "usual_medication", bool(rng.random() < 0.6)))
-        minutes_asleep = int(420 + rng.normal(0, 30))
-        resting_heart_rate = 55 + rng.normal(0, 1.5) + (3 if drank else 0)
-        session.add_all(
-            night(
-                user,
-                day,
-                resting_heart_rate=resting_heart_rate,
-                hrv=60 + rng.normal(0, 5),
-                minutes_asleep=minutes_asleep,
-            )
-        )
-    session.add(preference(user, "opt_in:substances"))
-    session.add(preference(user, "opt_in:medication_supplements"))
-    session.commit()
 
 
 def test_first_run_is_a_checkpoint_and_later_runs_carry_its_stages(session, user, analyse) -> None:
@@ -183,43 +158,24 @@ def test_failed_runs_are_recorded_without_losing_the_last_good_result(
     assert failed.error_code == "analysis_error"
 
 
-def journal_edit(behaviour: str, value: dict | None, *, category_day: str = "2026-10-24") -> dict:
-    stamp = "2026-10-25T12:00:00Z"
-    return dict(journal_date=category_day, behaviour_id=behaviour, edited_at=stamp,
-                mutation_id=str(uuid4()), deleted=False,
-                response=dict(journal_date=category_day, timezone="UTC", recorded_at=stamp,
-                              behaviour_id=behaviour, answer=value))
-
-
-def preference_edit(key: str, value: bool) -> dict:
-    return dict(key=key, value=value, edited_at="2026-10-25T12:00:00Z", mutation_id=str(uuid4()))
-
-
 def test_sync_queues_analysis_for_inputs_and_private_switches_only(
     user, client, queued_analyses
 ) -> None:
-    client.post("/journal/sync", json={"preferences": [preference_edit("opt_in:reflection", True)]})
+    client.post("/journal/sync", json={"preferences": [pref("opt_in:reflection", True)]})
     client.post("/journal/sync", json={"entries": [
-        journal_edit("daily_note", {"type": "text", "value": "private"})]})
+        edit("daily_note", value={"type": "text", "value": "private"})]})
     assert queued_analyses == []
     client.post("/journal/sync", json={"entries": [
-        journal_edit("mood", {"type": "rating", "value": 4})]})
+        edit("mood", value={"type": "rating", "value": 4})]})
     assert queued_analyses == [(user.id, "edit")]
-    client.post("/journal/sync", json={"preferences": [preference_edit("opt_in:substances", True)]})
+    client.post("/journal/sync", json={"preferences": [pref("opt_in:substances", True)]})
     client.post("/journal/sync", json={"preferences": [
-        dict(preference_edit("pin:alcohol", False), edited_at="2026-10-25T13:00:00Z")]})
+        dict(pref("pin:alcohol", False), edited_at="2026-10-25T13:00:00Z")]})
     assert queued_analyses[1:] == [(user.id, "edit"), (user.id, "edit")]
 
 
-def test_results_are_exported_and_erased_with_the_account(session, user, analyse) -> None:
-    seed(session, user)
-    analyse()
+def test_results_and_experiments_are_exported() -> None:
     models = {spec.model for spec in category_specs("derived_insights")}
-    assert {BehaviourAnalysisRun, BehaviourAnalysisResult, BehaviourPatternView} <= models
-    session.add(BehaviourPatternView(user_id=user.id, pair_id="alcohol:rhr:d1", stage_when_seen="possible"))
-    session.commit()
-    session.delete(session.get(User, user.id))
-    session.commit()
-    assert session.scalar(select(func.count()).select_from(BehaviourAnalysisResult)) == 0
-    assert session.scalar(select(func.count()).select_from(BehaviourAnalysisRun)) == 0
-    assert session.scalar(select(func.count()).select_from(BehaviourPatternView)) == 0
+    assert {
+        BehaviourAnalysisRun, BehaviourAnalysisResult, BehaviourPatternView, BehaviourExperiment
+    } <= models

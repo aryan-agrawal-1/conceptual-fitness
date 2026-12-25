@@ -4,9 +4,7 @@ from datetime import date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event
 
-from app.db.session import engine
 from app.main import app
 from app.models import (
     DailyBaseline,
@@ -230,18 +228,6 @@ def test_metric_detail_handles_missing_data_and_unknown_metric(session, auth_hea
         "/metrics/sleep/detail", params={"date": day}, headers=headers
     )
     assert unknown.status_code == 404
-
-
-@pytest.fixture
-def executed_statements():
-    statements = []
-
-    def record(connection, cursor, statement, parameters, context, executemany):
-        statements.append(statement)
-
-    event.listen(engine, "after_cursor_execute", record)
-    yield statements
-    event.remove(engine, "after_cursor_execute", record)
 
 
 def _add_active_day(session, user: User, day: date) -> None:

@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.security import encrypt_secret, token_digest, utcnow
@@ -42,6 +42,7 @@ from app.services.sensitive_actions import (
     create_sensitive_action_challenge,
 )
 from app.services.sync import sync_google_health_range
+from tests.oauth_fakes import FakeGoogleClient
 
 
 DEVICE_ID = f"deletion-test-device-{uuid4()}"
@@ -100,6 +101,12 @@ def app_code(session, user: User) -> str:
 
 
 def test_every_user_foreign_key_cascades_on_permanent_erasure() -> None:
+    unlinked = [
+        table.name
+        for table in Base.metadata.tables.values()
+        if "user_id" in table.columns and not table.columns["user_id"].foreign_keys
+    ]
+    assert not unlinked
     user_foreign_keys = [
         foreign_key
         for table in Base.metadata.tables.values()
@@ -154,14 +161,9 @@ def test_schedule_revokes_access_and_can_recover_during_grace_period(session, ma
     assert account.status == ConnectionStatus.connected
 
 
-def test_recovery_fails_at_deadline(session, make_user) -> None:
-    now = utcnow()
-    user = make_user(
-        deletion_requested_at=now - DELETION_GRACE_PERIOD, deletion_scheduled_for=now
-    )
-
+def test_recovery_fails_at_deadline(session, due_user) -> None:
     with pytest.raises(AccountRecoveryError, match="period has ended"):
-        recover_account(session, user, now=now)
+        recover_account(session, due_user, now=due_user.deletion_scheduled_for)
 
 
 @pytest.mark.parametrize("session_source", ["sign_in", "recovery"])
@@ -274,7 +276,7 @@ async def test_purge_waits_until_the_exact_deadline(session, make_user) -> None:
     now = utcnow()
     user = make_user(deletion_requested_at=now, deletion_scheduled_for=now + timedelta(microseconds=1))
 
-    result = await purge_due_accounts(session, now=now, google_client=StubGoogleClient())
+    result = await purge_due_accounts(session, now=now, google_client=FakeGoogleClient())
 
     assert result == {"purged": 0, "failed": 0, "revocation_failed": 0}
     assert session.get(User, user.id) is not None
@@ -304,20 +306,8 @@ async def test_in_flight_sync_cannot_reconnect_a_pending_account(session, make_u
 
 
 @pytest.mark.asyncio
-async def test_due_purge_revokes_provider_and_cascades_current_user_data() -> None:
-    engine = create_engine("sqlite://")
-
-    @event.listens_for(engine, "connect")
-    def enable_foreign_keys(connection, connection_record) -> None:
-        del connection_record
-        connection.execute("PRAGMA foreign_keys=ON")
-
-    Base.metadata.create_all(engine)
-    session = Session(engine)
-    now = utcnow()
-    user = User(deletion_requested_at=now - DELETION_GRACE_PERIOD, deletion_scheduled_for=now)
-    session.add(user)
-    session.flush()
+async def test_due_purge_revokes_provider_and_cascades_current_user_data(session, due_user) -> None:
+    user, now = due_user, due_user.deletion_scheduled_for
     account = health_connection(user, status=ConnectionStatus.disconnected)
     session.add_all([account, UserProfile(user_id=user.id)])
     session.flush()
@@ -350,7 +340,7 @@ async def test_due_purge_revokes_provider_and_cascades_current_user_data() -> No
         DailySummary(user_id=user.id, summary_date=now.date()),
     ])
     session.commit()
-    client = StubGoogleClient()
+    client = FakeGoogleClient()
 
     result = await purge_due_accounts(session, now=now, google_client=client)
 
@@ -359,7 +349,6 @@ async def test_due_purge_revokes_provider_and_cascades_current_user_data() -> No
     assert session.get(User, user.id) is None
     for model in (UserProfile, HealthConnection, RawHealthRecord, MetricSample, Workout, DailySummary):
         assert session.scalar(select(model).limit(1)) is None
-    session.close()
 
 
 @pytest.mark.asyncio
@@ -430,8 +419,8 @@ async def test_purge_revokes_every_sign_in_provider_token(session, due_user) -> 
         ),
     ])
     session.commit()
-    google = StubGoogleClient()
-    apple = StubGoogleClient()
+    google = FakeGoogleClient()
+    apple = FakeGoogleClient()
 
     result = await purge_due_accounts(
         session, now=due_user.deletion_scheduled_for, google_client=google, apple_client=apple
@@ -442,17 +431,8 @@ async def test_purge_revokes_every_sign_in_provider_token(session, due_user) -> 
     assert apple.revoked == ["apple-sign-in-token"]
 
 
-class StubGoogleClient:
-    def __init__(self) -> None:
-        self.revoked: list[str] = []
-
-    async def revoke_token(self, token: str) -> None:
-        self.revoked.append(token)
-
-
 class FailingGoogleClient:
     async def revoke_token(self, token: str) -> None:
-        del token
         raise RuntimeError("provider unavailable")
 
 
@@ -462,6 +442,5 @@ class DeletingDuringRefreshClient:
         self.user = user
 
     async def refresh_access_token(self, token: str) -> dict[str, str]:
-        del token
         schedule_account_deletion(self.session, self.user)
         return {"access_token": "unused"}

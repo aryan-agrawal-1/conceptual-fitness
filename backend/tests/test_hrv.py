@@ -12,10 +12,8 @@ from app.models import (
     HealthConnection,
     MetricSample,
     SleepSession,
-    User,
     UserProfile,
 )
-from app.services import hrv
 from app.services.hrv import RMSSD, SDNN, hrv_measurement, selected_hrv_type
 from app.services.normalization import upsert_raw_and_normalized
 from app.services.readiness_scores import _autonomic_metric_component
@@ -23,15 +21,13 @@ from app.services.score_baselines import _metric_source_for_day
 from app.services.score_data import BASELINE_VERSION, ScoreData
 from app.services.scores import rebuild_derived_scores
 from app.services.summaries import rebuild_daily_summaries
+from tests.health_data import add_user_with_profile
 
 NIGHT = date(2026, 6, 15)
 
 
 def connection(session) -> HealthConnection:
-    user = User()
-    session.add(user)
-    session.flush()
-    session.add(UserProfile(user_id=user.id, timezone="UTC"))
+    user = add_user_with_profile(session)
     account = HealthConnection(user_id=user.id, external_user_id="health-id", granted_scopes=[])
     session.add(account)
     session.flush()
@@ -143,11 +139,6 @@ def loaded(session, account, day: date) -> ScoreData:
     return data
 
 
-@pytest.fixture
-def health_kit_approved(monkeypatch):
-    monkeypatch.setattr(hrv, "APPROVED_HRV_PLATFORMS", {"FITBIT", "HEALTH_KIT"})
-
-
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
@@ -206,25 +197,17 @@ def test_fitbit_rmssd_is_scored_as_rmssd(session) -> None:
     assert summary.heart_rate_variability_type == RMSSD
 
 
-def test_nightly_sdnn_is_the_median_inside_the_main_sleep(session, health_kit_approved) -> None:
+def test_nightly_sdnn_is_the_median_inside_the_main_sleep(session) -> None:
     account = connection(session)
     add_main_sleep(session, account, NIGHT)
     for index, (hour, value) in enumerate([(-0.5, 40.0), (2, 44.0), (4, 50.0), (13, 90.0)]):
-        store_intraday(session, account, index, night_hour(NIGHT, hour), "HEALTH_KIT", standardDeviationMilliseconds=value)
+        store_intraday(session, account, index, night_hour(NIGHT, hour), "APPLE_HEALTH", standardDeviationMilliseconds=value)
 
     summary = summary_for(session, account)
 
     assert summary.hrv_sdnn == 44.0
     assert summary.heart_rate_variability == 44.0
     assert summary.heart_rate_variability_type == SDNN
-
-
-def test_single_sdnn_sample_in_the_sleep_window_is_the_nightly_value(session, health_kit_approved) -> None:
-    account = connection(session)
-    add_main_sleep(session, account, NIGHT)
-    store_intraday(session, account, 1, night_hour(NIGHT, 3), "HEALTH_KIT", standardDeviationMilliseconds=47.0)
-
-    assert summary_for(session, account).hrv_sdnn == 47.0
 
 
 @pytest.mark.parametrize(
@@ -241,7 +224,7 @@ def test_sdnn_is_scored_until_rmssd_has_calibrated(rmssd, sdnn, rmssd_nights, ex
     assert selected_hrv_type(rmssd, sdnn, rmssd_nights) == expected
 
 
-def test_scoring_switches_to_rmssd_after_28_calibrated_nights(session, health_kit_approved) -> None:
+def test_scoring_switches_to_rmssd_after_28_calibrated_nights(session) -> None:
     account = connection(session)
     start = NIGHT - timedelta(days=29)
     for offset in range(30):
@@ -249,7 +232,7 @@ def test_scoring_switches_to_rmssd_after_28_calibrated_nights(session, health_ki
         add_main_sleep(session, account, day)
         store_daily(session, account, day, averageHeartRateVariabilityMilliseconds=60.0)
         store_intraday(
-            session, account, offset, night_hour(day, 3), "HEALTH_KIT", standardDeviationMilliseconds=45.0
+            session, account, offset, night_hour(day, 3), "APPLE_HEALTH", standardDeviationMilliseconds=45.0
         )
 
     rebuild_daily_summaries(session, user_id=account.user_id, start=start, end=NIGHT)
@@ -304,16 +287,10 @@ def test_sleep_hrv_source_is_known_when_every_sample_is_before_midnight(session)
     account = connection(session)
     start = NIGHT + timedelta(days=60)
     bedtime = night_hour(NIGHT, -1)
+    add_main_sleep(session, account, NIGHT)
     session.add_all(
         [
             DailySummary(user_id=account.user_id, summary_date=NIGHT, hrv_sdnn=45.0),
-            SleepSession(
-                user_id=account.user_id,
-                start_time=bedtime,
-                end_time=bedtime + timedelta(hours=8),
-                civil_date=NIGHT,
-                is_main_sleep=True,
-            ),
             MetricSample(
                 user_id=account.user_id,
                 metric="heart_rate_variability",

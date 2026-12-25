@@ -72,6 +72,7 @@ def add_sample(
     value: float,
     metric: str = "heart_rate",
     unit: str = "bpm",
+    **fields,
 ) -> None:
     session.add(
         MetricSample(
@@ -81,8 +82,10 @@ def add_sample(
             civil_date=observed_at.date(),
             value=value,
             unit=unit,
+            **fields,
         )
     )
+    session.flush()
 
 
 def add_minute(

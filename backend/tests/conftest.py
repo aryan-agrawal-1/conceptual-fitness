@@ -11,6 +11,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 
 APPLE_TEST_KEY = ec.generate_private_key(ec.SECP256R1())
@@ -94,6 +95,18 @@ def queued_analyses(monkeypatch) -> list:
 def session() -> Generator:
     with SessionLocal() as db:
         yield db
+
+
+@pytest.fixture
+def executed_statements() -> Generator[list[str], None, None]:
+    statements = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, "after_cursor_execute", record)
+    yield statements
+    event.remove(engine, "after_cursor_execute", record)
 
 
 @pytest.fixture
