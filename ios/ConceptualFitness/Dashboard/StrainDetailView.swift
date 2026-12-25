@@ -188,10 +188,10 @@ private struct StrainChartPanel: View {
                     points: detail.chart.points,
                     targetLoadPoints: detail.chart.targetLoadPoints
                 )
-                .frame(height: 270)
+                .chartPanelHeight(270)
             } else {
                 ScoreBarChart(bars: loadBars, style: loadBarStyle)
-                    .frame(height: 190)
+                    .chartPanelHeight(190)
             }
         }
     }
@@ -582,6 +582,8 @@ private struct StrainComponentPanel: View {
                             Label(item.label, systemImage: style.systemImage)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(style.color.forText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                             Spacer(minLength: typeSize.isAccessibilitySize ? 0 : nil)
                             Text("\(item.loadPoints.clean) load")
                                 .font(.subheadline.weight(.bold))
@@ -691,6 +693,7 @@ private struct WorkoutContributorGroupRow: View {
         HStack(spacing: 12) {
             Image(systemName: group.iconName)
                 .font(.headline)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .foregroundStyle(group.tint)
                 .frame(width: 30, height: 30)
                 .background(group.tint.opacity(0.13), in: Circle())

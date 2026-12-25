@@ -93,11 +93,25 @@ struct AdaptiveStack<Content: View>: View {
     }
 
     private var row: some View {
-        HStack(alignment: alignment, spacing: spacing) { content }
+        HStack(alignment: alignment, spacing: typeSize < stacksFrom ? spacing : spacing ?? 8) { content }
+    }
+}
+
+private struct ChartPanelHeight: ViewModifier {
+    let height: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    func body(content: Content) -> some View {
+        content.frame(height: typeSize.isAccessibilitySize ? height + 110 : height)
     }
 }
 
 extension View {
+    /// Leaves room above the chart for the readout, which wraps onto more lines at the accessibility text sizes.
+    func chartPanelHeight(_ height: CGFloat) -> some View {
+        modifier(ChartPanelHeight(height: height))
+    }
+
     func chartTextSize() -> some View {
         dynamicTypeSize(...DynamicTypeSize.xLarge)
     }

@@ -150,7 +150,7 @@ private struct HeartRateChartPanel: View {
                         .font(.subheadline.weight(.bold))
                         .monospacedDigit()
                 }
-                .frame(height: 236)
+                .chartPanelHeight(236)
             } else if dailyPoints.contains(where: \.hasData) {
                 HeartRateRangeChart(
                     points: dailyPoints,

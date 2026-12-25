@@ -260,7 +260,7 @@ struct WorkoutSummaryRow: View {
 
     var body: some View {
         let isLarge = typeSize.isAccessibilitySize
-        AdaptiveStack(spacing: isCard ? 14 : 12, stacksFrom: .accessibility4) {
+        AdaptiveStack(spacing: isCard ? 14 : 12, stacksFrom: .accessibility3) {
             icon
 
             VStack(alignment: .leading, spacing: isCard ? 5 : 4) {
@@ -274,7 +274,7 @@ struct WorkoutSummaryRow: View {
                     .minimumScaleFactor(0.75)
             }
 
-            Spacer(minLength: typeSize >= .accessibility4 ? 0 : 10)
+            Spacer(minLength: typeSize >= .accessibility3 ? 0 : 10)
 
             if let strain = workout.strainLoadPoints?.clean {
                 metric(strain, caption: "strain")
@@ -307,13 +307,14 @@ struct WorkoutSummaryRow: View {
         } else {
             symbol
                 .font(.headline)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .frame(width: 30, height: 30)
                 .background(style.family.accent.opacity(0.13), in: Circle())
         }
     }
 
     private func metric(_ value: String, caption: String) -> some View {
-        VStack(alignment: typeSize >= .accessibility4 ? .leading : .trailing, spacing: 0) {
+        VStack(alignment: typeSize >= .accessibility3 ? .leading : .trailing, spacing: 0) {
             Text(value)
                 .font(.title3.weight(.bold))
                 .monospacedDigit()

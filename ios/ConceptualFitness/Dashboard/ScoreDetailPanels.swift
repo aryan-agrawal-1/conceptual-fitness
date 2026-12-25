@@ -60,11 +60,11 @@ struct ScoreComponentRows: View {
 
     private func row(for item: ScoreComponentItem, style: ScoreComponentStyle) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
+            AdaptiveStack(largeSpacing: 2) {
                 Label(item.label, systemImage: style.systemImage)
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(style.color.forText)
-                Spacer()
+                Spacer(minLength: typeSize.isAccessibilitySize ? 0 : nil)
                 Text(item.score.clean)
                     .font(.subheadline.weight(.bold))
             }

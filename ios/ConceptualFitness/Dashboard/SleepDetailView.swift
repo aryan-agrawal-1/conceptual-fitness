@@ -112,17 +112,17 @@ private struct SleepChartPanel: View {
                         .frame(minHeight: 128)
                 } else {
                     StageLaneTimelineChart(points: detail.chart.points)
-                        .frame(height: 360)
+                        .chartPanelHeight(360)
                 }
             case "weekly_sleep_pattern":
                 WeeklySleepPatternChart(points: detail.chart.points)
-                    .frame(height: 232)
+                    .chartPanelHeight(232)
             case "monthly_sleep_bars":
                 ScoreBarChart(bars: monthlyBars, style: monthlyStyle)
-                    .frame(height: 224)
+                    .chartPanelHeight(224)
             default:
                 ScoreBarChart(bars: dailyBars, style: dailyStyle)
-                    .frame(height: timeframe == .month ? 246 : 220)
+                    .chartPanelHeight(timeframe == .month ? 246 : 220)
             }
         }
     }

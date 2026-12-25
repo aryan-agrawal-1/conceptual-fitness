@@ -440,7 +440,7 @@ private struct WorkoutHeartRatePanel: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .frame(height: 210)
+                .chartPanelHeight(210)
             }
         }
         .paddedPanel()

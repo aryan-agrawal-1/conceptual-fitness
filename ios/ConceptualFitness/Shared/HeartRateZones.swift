@@ -177,6 +177,7 @@ struct HeartRateZoneBreakdown: View {
     let title: (WorkoutHeartRateZone) -> String
     let threshold: (WorkoutHeartRateZone) -> String?
     let duration: (Int) -> String
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var activeZones: [WorkoutHeartRateZone] {
         zones.filter { $0.seconds > 0 }
@@ -232,7 +233,7 @@ struct HeartRateZoneBreakdown: View {
                     Text(thresholdText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                         .minimumScaleFactor(0.7)
                 }
             }
@@ -309,6 +310,7 @@ struct HeartRatePlotInspector<Value: View>: View {
             Text("Drag across the chart to inspect heart rate.")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
