@@ -278,11 +278,11 @@ struct NutritionDay {
     private static func counted<Value>(
         _ logs: [String: NutritionLog<Value>]
     ) -> [(NutritionLog<Value>, Value)] {
-        logs.values
-            .compactMap { log in
-                guard !log.deleted, log.copyOf == nil, let value = log.value else { return nil }
-                return (log, value, JournalCoding.instant(value.loggedAt))
-            }
+        let timed: [(NutritionLog<Value>, Value, Date)] = logs.values.compactMap { log in
+            guard !log.deleted, log.copyOf == nil, let value = log.value else { return nil }
+            return (log, value, JournalCoding.instant(value.loggedAt))
+        }
+        return timed
             .sorted { $0.2 == $1.2 ? $0.0.id < $1.0.id : $0.2 < $1.2 }
             .map { ($0.0, $0.1) }
     }
