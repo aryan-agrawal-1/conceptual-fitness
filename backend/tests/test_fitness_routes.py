@@ -352,6 +352,28 @@ def test_a_save_that_waited_for_another_save_is_refused(session, client, payload
     assert client.get(path).json()["notes"] == "From the tablet"
 
 
+@pytest.mark.parametrize(("second_id", "expected"), [("start-0001", 201), ("start-0002", 409)])
+def test_a_routine_start_that_waited_for_another_adds_no_second_workout(
+    item, client, monkeypatch, second_id, expected
+) -> None:
+    routine = _saved_routine(client, item)
+    path = f"/fitness/routines/{routine['id']}/start?client_id="
+    wait_for_other_saves = fitness_routes._wait_for_other_saves
+    first = {}
+
+    def other_start_finishes_first(*args) -> None:
+        monkeypatch.setattr(fitness_routes, "_wait_for_other_saves", wait_for_other_saves)
+        first.update(client.post(path + "start-0001").json())
+
+    monkeypatch.setattr(fitness_routes, "_wait_for_other_saves", other_start_finishes_first)
+    late = client.post(path + second_id)
+
+    assert late.status_code == expected
+    assert client.get("/fitness/overview").json()["active_workout"]["id"] == first["id"]
+    if expected == 201:
+        assert late.json()["id"] == first["id"]
+
+
 def test_merging_a_watch_workout_into_a_logged_one_keeps_its_source_record(
     session, user, client, payload
 ) -> None:
