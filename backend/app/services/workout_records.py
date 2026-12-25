@@ -65,7 +65,6 @@ def find_workout_matches(
     start_time: datetime,
     end_time: datetime,
     workout_type: str | None,
-    exclude_id: str | None = None,
 ) -> list[tuple[Workout, float]]:
     statement = select(Workout).where(
         Workout.user_id == user_id,
@@ -73,8 +72,6 @@ def find_workout_matches(
         Workout.start_time < end_time,
         Workout.end_time > start_time,
     )
-    if exclude_id is not None:
-        statement = statement.where(Workout.id != exclude_id)
     return _scored_matches(
         session.scalars(statement).all(),
         start_time=start_time,
@@ -155,7 +152,14 @@ def normalize_provider_workout(
         )
         session.flush()
     else:
-        workout = _confident_manual_match(session, account.user_id, start_time, end_time, workout_type)
+        workout = confident_match(
+            session,
+            user_id=account.user_id,
+            start_time=start_time,
+            end_time=end_time,
+            workout_type=workout_type,
+            origins={"manual", "mixed"},
+        )
         if workout is None:
             workout = Workout(
                 user_id=account.user_id,
@@ -183,12 +187,14 @@ def normalize_provider_workout(
     return workout
 
 
-def _confident_manual_match(
+def confident_match(
     session: Session,
+    *,
     user_id: str,
     start_time: datetime,
     end_time: datetime,
     workout_type: str | None,
+    origins: set[str],
 ) -> Workout | None:
     matches = find_workout_matches(
         session,
@@ -198,7 +204,7 @@ def _confident_manual_match(
         workout_type=workout_type,
     )
     for candidate, score in matches:
-        if score >= HIGH_MATCH_SCORE and candidate.origin in {"manual", "mixed"}:
+        if score >= HIGH_MATCH_SCORE and candidate.origin in origins:
             return candidate
     return None
 

@@ -191,7 +191,6 @@ def test_workout_detail_includes_canonical_strength_session_and_states(
     exercise = WorkoutExercise(
         workout_id=workout.id,
         order_index=0,
-        group_id="superset-a",
         name_snapshot="Bench Press",
         measurement_schema="reps_load",
         primary_muscles=["chest"],
@@ -239,7 +238,6 @@ def test_workout_detail_includes_canonical_strength_session_and_states(
         "completed_set_count": 1,
         "volume_kg": 480.0,
     }
-    assert structured["strength_session"]["exercises"][0]["group_id"] == "superset-a"
     assert structured["strength_session"]["exercises"][0]["is_unilateral"] is False
     assert structured["strength_session"]["exercises"][0]["sets"][0]["rir"] == 2.0
     assert structured["strength_session"]["muscles_trained"][0] == {
