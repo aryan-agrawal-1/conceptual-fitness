@@ -18,6 +18,8 @@ redis_port=63799
 api_url=http://127.0.0.1:$api_port
 bundle_id=com.aryan.conceptualfitness.verify
 simulator_name=${VERIFY_SIMULATOR:-iPhone 17}
+started_simulator_file=$state/simulator
+. "$checkout/scripts/simulators.sh"
 
 usage() {
   cat <<'USAGE'
@@ -127,6 +129,12 @@ stop_services() {
   rm -f "$session_file" "$owner_file"
 }
 
+stop_simulator() {
+  [ -f "$started_simulator_file" ] || return 0
+  xcrun simctl shutdown "$(cat "$started_simulator_file")" 2>/dev/null || true
+  rm -f "$started_simulator_file"
+}
+
 stop_postgres() {
   if [ -f "$state/postgres/postmaster.pid" ]; then
     find_postgres
@@ -229,31 +237,18 @@ call_api() {
     --header "Authorization: Bearer $token" "$@" "$api_url$path"
 }
 
-find_simulator() {
-  xcrun simctl list devices available --json | "$python" -c '
-import json, re, sys
-
-def version(runtime):
-    return [int(part) for part in re.findall(r"\d+", runtime.rsplit(".", 1)[-1])]
-
-matches = [
-    (version(runtime), device["udid"])
-    for runtime, devices in json.load(sys.stdin)["devices"].items()
-    for device in devices
-    if sys.argv[1] in (device["name"], device["udid"])
-]
-print(max(matches)[1] if matches else "")
-' "$simulator_name"
-}
-
 open_app() {
-  local token user_id simulator
+  local token user_id simulator already_booted=
   local built_app=$derived_data/Build/Products/Debug-iphonesimulator/ConceptualFitness.app
   local verify_app=$derived_data/Verify.app
   token=$(session_value access_token)
   user_id=$(session_value app_user_id)
-  simulator=$(find_simulator)
+  simulator=$(find_simulator "$simulator_name")
   [ -n "$simulator" ] || fail "No installed simulator is called $simulator_name"
+  if [ -z "${HEAVY_WORK_QUEUED:-}" ]; then
+    exec "$checkout/scripts/one-at-a-time.py" "$checkout/scripts/verify.sh" open "$@"
+  fi
+  require_free_simulator "$simulator"
 
   xcodebuild build -quiet \
     -project "$checkout/ios/ConceptualFitness.xcodeproj" \
@@ -267,7 +262,11 @@ open_app() {
   plutil -replace CFBundleIdentifier -string "$bundle_id" "$verify_app/Info.plist"
   plutil -replace CFBundleDisplayName -string Verify "$verify_app/Info.plist"
 
+  if is_booted "$simulator"; then
+    already_booted=yes
+  fi
   xcrun simctl bootstatus "$simulator" -b >/dev/null
+  [ -n "$already_booted" ] || echo "$simulator" >"$started_simulator_file"
   xcrun simctl install "$simulator" "$verify_app"
   SIMCTL_CHILD_FITNESS_TEST_API_URL=$api_url \
     SIMCTL_CHILD_FITNESS_TEST_USER_ID=$user_id \
@@ -289,6 +288,7 @@ case $command in
   stop)
     stop_services
     stop_postgres
+    stop_simulator
     ;;
   *)
     usage
