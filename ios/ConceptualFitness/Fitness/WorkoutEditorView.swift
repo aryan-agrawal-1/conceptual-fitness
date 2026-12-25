@@ -158,7 +158,7 @@ struct WorkoutEditorView: View {
         return HStack {
             Text("\(exercises) · \(draft.completedSetCount) of \(total) sets")
             Spacer()
-            if draft.isEditingExistingWorkout {
+            if draft.isRetrospective {
                 Text("Changes stay local")
             } else {
                 switch store.draftStatus {

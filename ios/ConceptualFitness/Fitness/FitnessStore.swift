@@ -114,7 +114,7 @@ final class FitnessStore: ObservableObject {
         guard draft == nil else { return false }
         draft = LocalWorkoutDraft(startTime: date, retrospective: retrospective)
         persist()
-        scheduleSync()
+        if !retrospective { scheduleSync() }
         return true
     }
 
@@ -304,7 +304,7 @@ final class FitnessStore: ObservableObject {
         value.isSynced = false
         draft = value
         persist()
-        if !value.isEditingExistingWorkout {
+        if !value.isRetrospective {
             scheduleSync()
         }
     }
@@ -340,7 +340,7 @@ final class FitnessStore: ObservableObject {
         guard !Task.isCancelled,
               let current = draft,
               !current.pendingCompletion,
-              !current.isEditingExistingWorkout else { return }
+              !current.isRetrospective else { return }
         let task = Task { await upload(current) }
         uploadTask = task
         await task.value
@@ -353,7 +353,7 @@ final class FitnessStore: ObservableObject {
             isSyncing = completionTask != nil
         }
         do {
-            let remote = try await client.saveWorkout(submitted, completed: submitted.isRetrospective)
+            let remote = try await client.saveWorkout(submitted, completed: false)
             guard var current = draft, current.clientID == submitted.clientID else { return }
             current.isSynced = current == submitted
             current.serverID = remote.id
@@ -436,7 +436,8 @@ final class FitnessStore: ObservableObject {
     func discardDraft() async -> Bool {
         syncTask?.cancel()
         await uploadTask?.value
-        if let draft, !draft.isEditingExistingWorkout, let serverID = draft.serverID {
+        // The server may have joined a past workout to one from a watch, so deleting it could delete that too.
+        if let draft, !draft.isRetrospective, let serverID = draft.serverID {
             do {
                 try await client.deleteWorkout(id: serverID)
             } catch {

@@ -132,6 +132,20 @@ final class WorkoutSavingTests: XCTestCase {
         XCTAssertEqual(makeStore().draftStatus, .saved)
     }
 
+    func testDiscardingAPastWorkoutNeverReachesTheServer() async throws {
+        let store = makeStore()
+        XCTAssertTrue(store.startWorkout(at: Date(timeIntervalSinceNow: -86_400), retrospective: true))
+        store.updateDraft { $0.notes = "Heavy" }
+        await store.syncNow()
+
+        let isDiscarded = await store.discardDraft()
+
+        XCTAssertTrue(isDiscarded)
+        XCTAssertNil(store.draft)
+        XCTAssertEqual(AuthStubProtocol.count(workouts), 0)
+        XCTAssertEqual(AuthStubProtocol.count(workout), 0)
+    }
+
     func testAnEditDuringASaveIsNotReportedAsSaved() async throws {
         let store = try await startedStore()
         AuthStubProtocol.respond(to: "PUT \(workout)", status: 200, body: saved(revision: 2), delay: 0.2)
