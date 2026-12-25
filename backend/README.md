@@ -79,8 +79,8 @@ manual body measurements and tags. Current body measurements are never replaced
 by an older historical summary's measurements.
 
 The status contract also exposes `current_scores_available`, independent of
-`historical_backfill.calibration_state`. History includes `checkpoint_at` and
-per-source `coverage_start`, `coverage_end`, `page_in_progress`, and `completed_at`.
+historical progress. History includes `checkpoint_at` and per-source
+`coverage_start`, `coverage_end`, and `page_in_progress`.
 Coverage describes checked/processing dates, not a promise that the provider had
 records on every date. Empty imports can succeed while scores remain unavailable.
 
@@ -89,12 +89,6 @@ endpoint to retry only that source, including when a sibling is still running.
 A successfully queued retry becomes pending immediately. The Dashboard’s Profile destination shows live progress; each new checkpoint
 refreshes Dashboard scores without blocking useful current data. Import details
 are kept off the Home screen.
-
-Profile offers an opt-in local completion notification. iOS background refresh
-checks for completion; delivery can be delayed until the next allowed background
-check or app opening. Permission and completion deduplication are stored per
-account on the device. Notifications contain no health measurements. This uses
-native BackgroundTasks/UserNotifications and requires no additional service.
 
 Existing accounts may have saved history from before historical progress tracking
 was introduced. A successful current-sync cursor covering the entire target range

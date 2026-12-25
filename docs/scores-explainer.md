@@ -1,14 +1,14 @@
 # Scores, Baselines, and Reasons
 
-Here we explain how the app turns the given API data into our own daily Sleep, Strain, and Readiness scores. The aim is to make the scoring logic readable in plain English, while also pointing back to the functions in `backend/app/services/scores.py` and the research notes I wrote in `research/`. If you want to understand the individual scores better, please read the short papers.
+Here we explain how the app turns the given API data into our own daily Sleep, Strain, and Readiness scores. The aim is to make the scoring logic readable in plain English, while also pointing back to the functions in `sleep_scores.py`, `strain_scores.py` and `readiness_scores.py` under `backend/app/services` and the research notes I wrote in `research/`. If you want to understand the individual scores better, please read the short papers. Exact weights, anchors and caps live in the code, next to the function that uses them.
 
 ## Research Basis
 
-The three local research files map directly to the three scores:
+Three of the papers in `research/` map directly to the three scores:
 
-- `research/Sleep Scores.pdf` gives duration 35%, regularity 25%, continuity 20%, timing and onset 10%, overnight physiology 5%, and stages 5%. It defines the interpolation anchors, data-validity rules, caps, and confidence requirements implemented below.
+- `research/Sleep Scores.pdf` defines the sleep components, their weights and anchors, data-validity rules, caps, and confidence requirements.
 - `research/Strain Scores.pdf` defines two additive load channels: movement-gated heart-rate-reserve cardio load and exercise-specific muscular load. External work, provider zones, and RPE can fill missing coverage within a channel, while a separate weekly target provides interpretation.
-- `research/Readiness Scores.pdf` defines a 35/35/30 readiness core built from sleep recovery, autonomic recovery, and recent load recovery. Illness-like signals become post-score modifiers, and confidence remains separate from the arithmetic.
+- `research/Readiness Scores.pdf` defines readiness as sleep and autonomic recovery, reduced by a penalty for recent load. Illness-like signals become post-score modifiers, and confidence remains separate from the arithmetic.
 
 Those recommendations are implemented by the score service modules through `_upsert_sleep_score`, `_upsert_strain_score`, `_upsert_readiness_score`, and the helper functions described below.
 
@@ -33,83 +33,31 @@ Function: `_upsert_sleep_score`
 
 Sleep is scored from 0 to 100 and answers how restorative the observed sleep was. A valid main sleep and total sleep duration are mandatory. At least two of regularity, continuity, and timing/alignment must also be available; otherwise the score is withheld. This prevents a precise-looking result from being built from too little information.
 
-The algorithm has four core components and two supporting components:
-
-| Component | Weight | Function |
-| --- | ---: | --- |
-| Duration | 35% | `_duration_score` |
-| Regularity | 25% | `_regularity_score` |
-| Continuity | 20% | `_continuity_score` |
-| Timing and onset | 10% | `_timing_score` |
-| Overnight physiology | 5% | `_sleep_physiology_score` |
-| Sleep stages | 5% | `_stage_score` |
-
-The available core components are rescaled within the core's fixed 90-point share. Missing physiology or stages use a neutral value of 100: absence cannot lower the score, and their 5% shares are never transferred to another measurement. Confidence records what was missing.
+Duration, regularity, continuity, and timing form the behavioural core. Sleep stages and overnight physiology adjust it. The weights are in `SLEEP_V3_CONFIG`. If a core component is missing, the others are rescaled to fill its share.
 
 ### Duration
 
 Core sleep need starts from the age midpoint: 9 hours at ages 13–17, 8 hours at ages 18–64, and 7 hours 30 minutes at age 65+. A profile target is kept within the corresponding recommended range. High recent strain can change recovery advice elsewhere, but it does not manufacture a larger core need for this score.
 
-Sleep achieved includes the main sleep plus valid, non-overlapping sleep sessions assigned to the same 24-hour sleep day. The scored shortfall is:
-
-`max(0, core sleep need - valid sleep achieved - 30 minutes)`
-
-The 30-minute allowance absorbs small differences and wearable error. Straight-line interpolation is used between these anchors:
-
-| Shortfall | Duration score |
-| ---: | ---: |
-| 0 min | 100 |
-| 30 min | 95 |
-| 60 min | 90 |
-| 90 min | 80 |
-| 120 min | 65 |
-| 180 min | 35 |
-| 240 min | 10 |
-| 300+ min | 0 |
+Sleep achieved includes the main sleep plus valid, non-overlapping sleep sessions assigned to the same 24-hour sleep day. The scored shortfall is `max(0, core sleep need - valid sleep achieved)`, interpolated between `DURATION_SCORE_ANCHORS`.
 
 Sleep above core need is not penalised. More than two extra hours is marked as unusually long for explanation, not treated as automatically poor sleep.
 
 ### Regularity
 
-Regularity compares bedtime and wake time with the person's circular timing reference for the matching day type (`workday` or `free_day`). Circular calculations correctly treat times around midnight as close together. The schedule drift is the mean of absolute bedtime and wake-time drift.
-
-| Mean schedule drift | Regularity score |
-| ---: | ---: |
-| 0–30 min | 100 |
-| 60 min | 90 |
-| 90 min | 75 |
-| 120 min | 55 |
-| 180 min | 20 |
-| 240+ min | 0 |
+Regularity compares bedtime and wake time with the person's circular timing reference for the matching day type (`workday` or `free_day`). Circular calculations correctly treat times around midnight as close together. The schedule drift is the mean of absolute bedtime and wake-time drift, interpolated between `REGULARITY_SCORE_ANCHORS`.
 
 The reference uses up to 28 comparable prior nights. Seven nights establish the personal component; earlier results are explicitly provisional. There is no universal penalty for sleeping at a particular clock time.
 
 ### Continuity
 
-Wake after sleep onset (WASO) drives continuity. Maintenance efficiency and awakenings lasting more than five minutes are supporting caps so the same lost sleep is not counted repeatedly.
-
-| WASO | Continuity score |
-| ---: | ---: |
-| 0–20 min | 100 |
-| 30 min | 90 |
-| 40 min | 75 |
-| 50 min | 55 |
-| 60 min | 35 |
-| 90+ min | 0 |
-
-Maintenance efficiency below 85%, 75%, and 65% caps continuity at 80, 40, and 20 respectively. Two or three long awakenings cap it at 85, except two do not cap somebody aged 65+. Four or more cap it at 60.
+Wake after sleep onset (WASO) drives continuity, interpolated between `CONTINUITY_SCORE_ANCHORS`. Low maintenance efficiency and awakenings lasting more than five minutes only cap the result, so the same lost sleep is not counted repeatedly. Two long awakenings do not cap somebody aged 65+.
 
 ### Timing
 
 Timing scores circadian alignment. Sleep latency is not scored, because Google Health supplies detected sleep start and no separate "trying to sleep" timestamp. Alignment compares actual midsleep with the circular midpoint of the learned sleep window for the matching day type.
 
-| Midsleep drift | Alignment score |
-| ---: | ---: |
-| 0–30 min | 100 |
-| 60 min | 90 |
-| 90 min | 75 |
-| 120 min | 50 |
-| 180+ min | 0 |
+The drift is interpolated between `TIMING_SCORE_ANCHORS`. When it matches the regularity drift, timing is left out so the same shift is not counted twice.
 
 ### Overnight Physiology
 
@@ -119,7 +67,7 @@ Physiology begins at 100 and can only reduce the score. Signals are grouped to a
 - Respiratory: respiratory rate and oxygen saturation.
 - Temperature: overnight temperature variation.
 
-A group is abnormal when one signal crosses its personal two-spread boundary on two consecutive nights, or two related signals cross together tonight. Oxygen saturation below 90% creates an immediate respiratory flag. Zero, one, two, or three abnormal groups score 100, 80, 60, or 40. Missing physiology is neutral and only lowers confidence.
+A group is abnormal when one signal crosses its personal two-spread boundary on two consecutive nights, or two related signals cross together tonight. Oxygen saturation below 90% creates an immediate respiratory flag. Zero, one, two, or three abnormal groups score 100, 80, 60, or 40. Those scores subtract 0, 3, 6, or 9 points from the sleep score.
 
 ### Sleep Stages
 
@@ -130,15 +78,13 @@ Stages are used only when the timeline covers at least 90% of the sleep period, 
 - One beyond three spreads, or both beyond two spreads, scores 60.
 - The same stage beyond two spreads for three consecutive valid nights scores 40.
 
-Broad age plausibility rules can cap stages at 60, but do not award points for hitting a population quota. Missing or invalid stages remain neutral in the final formula.
+Broad age plausibility rules can cap stages at 60, but do not award points for hitting a population quota. Missing or invalid stages are left out of the formula.
 
 ### Combination, Caps, and Confidence
 
-The available duration, regularity, continuity, and timing scores form the weighted core. The final calculation is:
+The core supplies 95% of the score and stages the remaining 5%. Without stages, the core supplies all of it. The physiology penalty is then subtracted.
 
-`sleep score = 0.90 × core score + 0.05 × physiology + 0.05 × stages`
-
-A duration shortfall of 3, 4, or 5 hours caps the final score at 60, 40, or 25. WASO of at least 90 minutes, maintenance efficiency below 65%, or at least four long awakenings caps it at 60. Supporting signals therefore cannot rescue a severely short or fragmented night.
+`_sleep_caps` applies the last limits. A duration shortfall of three hours or more, or a severely fragmented night, caps the score, so supporting signals cannot rescue it. A night without physiology or stages cannot reach 100.
 
 Confidence never changes the arithmetic. It is provisional with sparse history, calibrating when all core components are present with at least seven comparable nights, and personalised only with all core components, a 28-night timing reference, valid stage coverage, and both supporting components. Data quality mirrors this evidence level.
 
@@ -180,7 +126,7 @@ RHR uses the stable personal baseline first, then the daily summary, then the ob
 
 `HRmax = 208.9 - 0.74 × age`
 
-A minute needs at least 30 seconds of valid coverage. Gaps up to 90 seconds inside a workout can be interpolated; longer gaps stay missing. A recorded workout supplies movement evidence. Outside workouts, the matching hour needs positive step or distance evidence so caffeine, illness, or stress is not scored as exercise.
+A minute needs at least 30 seconds of valid coverage. Gaps up to 90 seconds inside a workout can be interpolated; longer gaps stay missing. A recorded workout supplies movement evidence. Outside workouts, the same minute needs positive step or distance evidence so caffeine, illness, or stress is not scored as exercise.
 
 Cardio confidence sits beside the result and does not change it:
 
@@ -310,11 +256,9 @@ Function: `_upsert_readiness_score`
 
 Readiness is a whole-number score from 0 to 100 estimating preparedness for physical strain during the coming day. It requires the main sleep ending on that day, at least one valid autonomic input, reliable activity coverage for each of the previous three days, and at least seven comparable reference days for the autonomic and residual-load inputs.
 
-The core calculation is:
+Sleep recovery and autonomic recovery form the base, weighted by `READINESS_V3_CONFIG`. Recent load can only reduce it: a load score below 90 subtracts 0.4 points for each point it falls short.
 
-`core readiness = 0.35 × sleep recovery + 0.35 × autonomic recovery + 0.30 × recent load recovery`
-
-All three blocks are required and each runs from 0 to 100. A missing block is not redistributed across the others. The record instead remains `missing_data` with a calibration reason and the available components.
+All three blocks are required and each runs from 0 to 100. A missing block is not replaced by the others. The record instead remains `missing_data` with a calibration reason and the available components.
 
 Respiratory, oxygen, temperature, and explicit illness signals do not receive positive weights. They can apply a post-score penalty or cap. Confidence is also excluded from the arithmetic.
 
@@ -340,24 +284,9 @@ The latest shortfall is already represented by duration. It is removed from the 
 
 `burden nights = pre-existing burden / core sleep need`
 
-Burden is interpolated between:
+Burden is interpolated between `BURDEN_SCORE_ANCHORS`, then combined with duration and continuity using `sleep_weights`. Duration and burden are required. If continuity is unavailable, the other two are rescaled within this block and confidence falls.
 
-| Burden nights | Burden score |
-| ---: | ---: |
-| 0 | 100 |
-| 0.5 | 90 |
-| 1 | 75 |
-| 2 | 50 |
-| 3 | 25 |
-| 4+ | 0 |
-
-Sleep recovery is:
-
-`sleep recovery = 0.55 × duration + 0.25 × continuity + 0.20 × burden score`
-
-Duration and burden are required. If continuity is unavailable, the duration and burden weights are rescaled within this block and confidence falls.
-
-Readiness is capped at 70 after a three-hour duration shortfall, 50 after four hours, and 30 after five hours or more. Severe fragmentation caps it at 70.
+Readiness cannot exceed the duration score by more than 15 points. Severe fragmentation caps it at 65.
 
 ### Autonomic Recovery
 
@@ -371,26 +300,7 @@ HRV is transformed with the natural logarithm before comparison. Resting heart r
 
 `zRHR = (RHR - RHR centre) / RHR spread`
 
-For each metric, recent `z` is the median of the latest three valid comparable nights, normally inside the latest four calendar nights. The current night remains visible:
-
-`HRV adverse deviation = max(0, -(0.40 × current zHRV + 0.60 × recent zHRV))`
-
-`RHR adverse deviation = max(0, 0.40 × current zRHR + 0.60 × recent zRHR)`
-
-Favourable deviations stop at zero adverse deviation and do not award more than 100. Adverse deviation is interpolated between:
-
-| Adverse spreads | Metric score |
-| ---: | ---: |
-| 0–0.5 | 100 |
-| 1 | 85 |
-| 1.5 | 65 |
-| 2 | 40 |
-| 3 | 10 |
-| 4+ | 0 |
-
-With both metrics:
-
-`autonomic recovery = 0.60 × HRV score + 0.40 × RHR score`
+For each metric, recent `z` is the median of up to three valid comparable nights from the previous four calendar nights. Tonight counts for 70% and recent nights for 30%. The result is interpolated between `AUTONOMIC_SCORE_ANCHORS`, so a better-than-usual reading scores higher than a usual one. HRV counts for 60% of the block and resting heart rate for 40%.
 
 If only one is valid, that metric supplies the block and confidence falls. HRV and RHR are not charged again by the anomaly modifier.
 
@@ -406,21 +316,11 @@ Readiness consumes the separate cardiovascular and muscular channels stored by S
 
 Every prior day must have reliable coverage. Missing activity remains unknown rather than becoming a zero-load rest day. A reliably observed rest day remains zero.
 
-Each channel has its own median and robust-spread reference. The normal reference window is 28 days and extends to 60 calendar days when fewer than 28 valid observations are available:
+Each channel has its own median and robust-spread reference over up to 60 calendar days:
 
 `adverse exposure = max(0, (residual exposure - centre) / spread)`
 
-The channel score is interpolated between:
-
-| Adverse spreads | Channel score |
-| ---: | ---: |
-| 0–0.5 | 100 |
-| 1 | 90 |
-| 2 | 65 |
-| 3 | 35 |
-| 4+ | 10 |
-
-If both channels are valid:
+The channel score is interpolated between `LOAD_SCORE_ANCHORS`. If both channels are valid:
 
 `recent load recovery = 0.70 × lower channel score + 0.30 × higher channel score`
 
@@ -452,9 +352,7 @@ The modifier is:
 
 An explicit illness tag or oxygen saturation below 90% caps Readiness at 40 and produces cautious health language rather than a diagnosis.
 
-After the penalty, the lowest sleep or anomaly cap is applied:
-
-`final readiness = round(clamp(core readiness - anomaly penalty, 0, 100))`
+After the load and anomaly penalties are subtracted, the lowest sleep or anomaly cap is applied and the result is rounded.
 
 ### Confidence
 
@@ -536,7 +434,7 @@ Each metric gets its value from the most appropriate source:
 - Respiratory rate uses a provider-specific sleep-window reference.
 - Oxygen saturation uses the personal median and tenth percentile as a one-sided lower boundary, with 100% as the upper ceiling. It is not treated as a symmetric bell-shaped metric.
 - Strain uses a 28-day-half-life exponentially weighted reference across up to 60 days. Recorded zero-load rest days remain zero, while missing days remain absent.
-- Cardio and muscular residual exposure use separate median and robust-spread references. They start with the latest 28 calendar days and extend to 60 when fewer than 28 valid residual observations are available.
+- Cardio and muscular residual exposure use separate median and robust-spread references over up to 60 calendar days.
 
 If a daily summary is marked as missing, the app excludes most summary-based metrics. Sleep timing, sleep efficiency, and strain load are exceptions because they come from their own sleep or score records.
 
