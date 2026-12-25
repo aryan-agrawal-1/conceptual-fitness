@@ -10,10 +10,23 @@ struct MetricHeroPanel: View {
     let stats: [MetricHeroStat]
     var ring: MetricHeroRing? = nil
     var accessibilityLabel: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .title) private var scaledRingSize: CGFloat = 104
+
+    private var ringSize: CGFloat {
+        typeSize.isAccessibilitySize ? min(scaledRingSize, 200) : 104
+    }
 
     var body: some View {
+        let isLarge = typeSize.isAccessibilitySize
+        let valueLayout = isLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
+        let statLayout = isLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 14) {
+            valueLayout {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(eyebrow)
                         .font(.subheadline.weight(.semibold))
@@ -21,7 +34,7 @@ struct MetricHeroPanel: View {
                         .lineLimit(1)
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(value ?? "--")
-                            .font(.system(size: 44, weight: .bold, design: .rounded))
+                            .scaledNumberFont(44, relativeTo: .largeTitle)
                             .monospacedDigit()
                             .foregroundStyle(HealthTheme.ink)
                         if !unit.isEmpty {
@@ -34,7 +47,7 @@ struct MetricHeroPanel: View {
                     .minimumScaleFactor(0.58)
                     Text(headline)
                         .font(.footnote.weight(.bold))
-                        .foregroundStyle(accent)
+                        .foregroundStyle(accent.forText)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 5)
                         .background(accent.opacity(0.14), in: Capsule())
@@ -50,10 +63,10 @@ struct MetricHeroPanel: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(accessibilityLabel ?? "\(headline), \(value ?? "no value") \(unit)")
 
-                Spacer(minLength: 8)
+                if !isLarge { Spacer(minLength: 8) }
 
                 if let ring {
-                    ring.frame(width: 104, height: 104)
+                    ring.frame(width: ringSize, height: ringSize)
                 }
             }
 
@@ -61,7 +74,7 @@ struct MetricHeroPanel: View {
                 Rectangle()
                     .fill(HealthTheme.hairline)
                     .frame(height: 1)
-                HStack(alignment: .top, spacing: 12) {
+                statLayout {
                     ForEach(Array(stats.enumerated()), id: \.offset) { _, stat in
                         stat
                     }
@@ -79,6 +92,7 @@ struct MetricHeroRing: View {
     let progress: Double
     let tint: Color
     var accessibilityLabel: String?
+    @ScaledMetric(relativeTo: .caption2) private var captionSize: CGFloat = 9
 
     var body: some View {
         CircularProgressMetric(
@@ -89,7 +103,7 @@ struct MetricHeroRing: View {
         ) {
             VStack(spacing: 1) {
                 Text(value ?? "--")
-                    .font(.system(size: 25, weight: .bold, design: .rounded))
+                    .scaledNumberFont(25, relativeTo: .title)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
@@ -101,7 +115,7 @@ struct MetricHeroRing: View {
                         .minimumScaleFactor(0.7)
                 }
                 Text(caption)
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: captionSize, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.62)
@@ -113,6 +127,7 @@ struct MetricHeroRing: View {
 struct MetricHeroStat: View {
     let title: String
     let value: String
+    @ScaledMetric(relativeTo: .title3) private var numberSize: CGFloat = 20
 
     private var parts: (number: String, unit: String) {
         let tokens = value.split(separator: " ")
@@ -142,7 +157,7 @@ struct MetricHeroStat: View {
     // One text, so the number and unit shrink together instead of the unit being cut off.
     private var valueText: Text {
         let number = Text(parts.number)
-            .font(.system(size: 20, weight: .bold, design: .rounded))
+            .font(.system(size: numberSize, weight: .bold, design: .rounded))
             .foregroundStyle(HealthTheme.ink)
             .monospacedDigit()
         guard !parts.unit.isEmpty else { return number }

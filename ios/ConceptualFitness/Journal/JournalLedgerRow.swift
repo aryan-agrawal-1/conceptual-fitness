@@ -59,7 +59,7 @@ struct JournalLedgerRow: View {
     }
 
     private var statusColor: Color {
-        response?.answer != nil && response?.missingReason == nil ? HealthTheme.color(for: .recovery) : HealthTheme.secondaryInk
+        response?.answer != nil && response?.missingReason == nil ? HealthTheme.color(for: .recovery).forText : HealthTheme.secondaryInk
     }
 
     @ViewBuilder private var control: some View {
@@ -92,7 +92,7 @@ struct JournalLedgerRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(HealthTheme.color(for: .activity))
+        .foregroundStyle(HealthTheme.color(for: .activity).forText)
         .accessibilityLabel("\(title) \(behaviour.label)")
     }
 
@@ -216,7 +216,7 @@ struct JournalDetailPanel: View {
             if inlineFields.count < behaviour.details.count {
                 Button("More details", action: openEditor)
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(HealthTheme.color(for: .activity))
+                    .foregroundStyle(HealthTheme.color(for: .activity).forText)
                     .frame(minHeight: 32)
             }
         }

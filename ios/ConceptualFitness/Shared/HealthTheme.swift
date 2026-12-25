@@ -35,6 +35,18 @@ extension Color {
             UIColor(Color(hex: traits.userInterfaceStyle == .dark ? dark : light))
         })
     }
+
+    // Chart colours are too pale for small text on a light page, so light mode text uses a darker shade of the same hue.
+    var forText: Color {
+        Color(uiColor: UIColor { traits in
+            let color = UIColor(self).resolvedColor(with: traits)
+            guard traits.userInterfaceStyle != .dark else { return color }
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            let shade = 0.74
+            return UIColor(red: red * shade, green: green * shade, blue: blue * shade, alpha: alpha)
+        })
+    }
 }
 
 enum HealthTheme {
@@ -45,6 +57,7 @@ enum HealthTheme {
     static let ink = Color(light: 0x15171C, dark: 0xF2F3F5)
     static let secondaryInk = Color(light: 0x5B606B, dark: 0xA4A9B4)
     static let inverseInk = Color(light: 0xFFFFFF, dark: 0x0D0E11)
+    static let whiteTextFill = Color(light: 0x1B72C0, dark: 0x2A78C4)
     static let hairline = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.08) : UIColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 0.08)
     })

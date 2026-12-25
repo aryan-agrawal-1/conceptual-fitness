@@ -149,7 +149,27 @@ struct ProfileView: View {
 
     private var deviceHeader: some View {
         let device = session?.healthConnection.activeDevice
-        return ZStack(alignment: .topLeading) {
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(displayName)
+                .scaledNumberFont(28, relativeTo: .title)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+            Spacer(minLength: 0)
+            Text(deviceLine)
+                .font(.subheadline.weight(.medium))
+                .opacity(0.82)
+            Text(statusTitle)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(statusColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(statusColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .foregroundStyle(.white)
+        .padding(20)
+        .frame(maxWidth: 220, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: Self.headerHeight, alignment: .topLeading)
+        .background {
             LinearGradient(
                 colors: [Color(hex: 0x232A3D), Color(hex: 0x141824), Color(hex: 0x0C0E15)],
                 startPoint: .topLeading, endPoint: .bottomTrailing
@@ -184,28 +204,7 @@ struct ProfileView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             .padding(.trailing, 14)
             .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(displayName)
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.7)
-                Spacer(minLength: 0)
-                Text(deviceLine)
-                    .font(.subheadline.weight(.medium))
-                    .opacity(0.82)
-                Text(statusTitle)
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(statusColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(statusColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            }
-            .foregroundStyle(.white)
-            .padding(20)
-            .frame(maxWidth: 220, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(height: Self.headerHeight)
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .accessibilityElement(children: .combine)
     }

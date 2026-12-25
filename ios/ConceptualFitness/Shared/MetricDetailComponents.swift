@@ -14,6 +14,7 @@ struct DetailErrorPanel: View {
                 .foregroundStyle(.secondary)
             Button("Retry", action: retry)
                 .buttonStyle(.borderedProminent)
+                .tint(HealthTheme.whiteTextFill)
                 .padding(.top, 4)
         }
         .paddedPanel(cornerRadius: 18)
@@ -105,7 +106,7 @@ struct StatusPill: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(color.opacity(0.16), in: Capsule())
-            .foregroundStyle(color)
+            .foregroundStyle(color.forText)
     }
 }
 

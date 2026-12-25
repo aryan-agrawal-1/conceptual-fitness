@@ -62,7 +62,7 @@ struct ScoreComponentRows: View {
             HStack {
                 Label(item.label, systemImage: style.systemImage)
                     .font(.subheadline.weight(.bold))
-                    .foregroundStyle(style.color)
+                    .foregroundStyle(style.color.forText)
                 Spacer()
                 Text(item.score.clean)
                     .font(.subheadline.weight(.bold))

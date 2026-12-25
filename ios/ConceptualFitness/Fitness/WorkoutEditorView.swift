@@ -637,7 +637,8 @@ private struct RestTimerBar: View {
                     HStack(spacing: 12) {
                         adjustButton("−15", seconds: -15)
                         Text(FitnessNumber.clock(remaining))
-                            .font(.system(size: 32, weight: .bold, design: .rounded))
+                            .scaledNumberFont(32, relativeTo: .title)
+                            .lineLimit(1)
                             .monospacedDigit()
                             .frame(minWidth: 74)
                         adjustButton("+15", seconds: 15)
@@ -649,6 +650,7 @@ private struct RestTimerBar: View {
                         .frame(width: 60, height: 44)
                 }
             }
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .foregroundStyle(HealthTheme.inverseInk)
             .padding(.top, 8)
             .padding(.bottom, 8)
@@ -721,7 +723,7 @@ private struct ExerciseDetailsView: View {
                                         .font(.caption.weight(.bold))
                                         .foregroundStyle(.white)
                                         .frame(width: 25, height: 25)
-                                        .background(HealthTheme.color(for: .activity), in: Circle())
+                                        .background(HealthTheme.whiteTextFill, in: Circle())
                                     Text(instruction)
                                         .font(.body)
                                 }
@@ -780,6 +782,7 @@ private struct MuscleMapView: View {
 }
 
 private struct FinishWorkoutSheet: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var store: FitnessStore
     @Environment(\.dismiss) private var dismiss
     @State private var saveAsRoutine = false
@@ -877,7 +880,10 @@ private struct FinishWorkoutSheet: View {
     }
 
     private var summaryCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let statLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(store.draft?.displayTitle ?? FitnessWorkout.defaultTitle)
                     .font(.system(.title2, design: .rounded, weight: .bold))
@@ -886,7 +892,7 @@ private struct FinishWorkoutSheet: View {
                         .secondaryInk(.subheadline)
                 }
             }
-            HStack(spacing: 8) {
+            statLayout {
                 summaryStat(duration, label: "Duration")
                 summaryStat("\(store.draft?.completedSetCount ?? 0)", label: "Sets")
                 summaryStat("\(store.draft?.exercises.count ?? 0)", label: "Exercises")
@@ -900,7 +906,7 @@ private struct FinishWorkoutSheet: View {
     private func summaryStat(_ value: String, label: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(value)
-                .font(.system(size: 28, weight: .bold, design: .rounded))
+                .scaledNumberFont(28, relativeTo: .title)
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)

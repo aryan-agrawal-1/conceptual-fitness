@@ -60,6 +60,24 @@ extension View {
     }
 }
 
+private struct ScaledNumberFont: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+
+    init(size: CGFloat, relativeTo style: Font.TextStyle) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: style)
+    }
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size, weight: .bold, design: .rounded))
+    }
+}
+
+extension View {
+    func scaledNumberFont(_ size: CGFloat, relativeTo style: Font.TextStyle) -> some View {
+        modifier(ScaledNumberFont(size: size, relativeTo: style))
+    }
+}
+
 struct PressScaleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

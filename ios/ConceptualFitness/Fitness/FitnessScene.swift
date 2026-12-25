@@ -57,19 +57,23 @@ struct FitnessWeek: Equatable {
 
 struct FitnessHero: View {
     let week: FitnessWeek
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     static let chipSpacing: CGFloat = 4
     static let sideInset: CGFloat = 16
     private static let mountainZone: CGFloat = 116
 
     var body: some View {
+        let loadLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
         VStack(alignment: .leading, spacing: 4) {
             Text("This week")
                 .font(.subheadline.weight(.semibold))
                 .opacity(0.82)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            loadLayout {
                 Text(week.load.map { "\(Int($0.rounded()))" } ?? "--")
-                    .font(.system(size: 48, weight: .bold, design: .rounded))
+                    .scaledNumberFont(48, relativeTo: .largeTitle)
                     .monospacedDigit()
                     .contentTransition(.numericText())
                 if let target = week.target {

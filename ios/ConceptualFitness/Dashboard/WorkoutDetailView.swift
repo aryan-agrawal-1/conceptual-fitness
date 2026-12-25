@@ -197,7 +197,7 @@ private struct WorkoutStrengthDetailSection: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(HealthTheme.color(for: .activity))
+                .tint(HealthTheme.whiteTextFill)
             }
             .disabled(isPreparingAction)
             .overlay {
@@ -320,9 +320,14 @@ private struct WorkoutPanelHeader: View {
 
 private struct WorkoutDetailHeader: View {
     let detail: WorkoutDetail
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
+        let isLarge = typeSize.isAccessibilitySize
+        let layout = isLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
+        layout {
             Image(systemName: detail.presentation.family.symbolName)
                 .font(.system(size: 28, weight: .semibold))
                 .foregroundStyle(.white)
@@ -332,7 +337,7 @@ private struct WorkoutDetailHeader: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(detail.summaryDisplayName)
                     .font(.title2.weight(.bold))
-                    .lineLimit(1)
+                    .lineLimit(isLarge ? 3 : 1)
                     .minimumScaleFactor(0.72)
                 Group {
                     Text(detail.workoutDateLine)
@@ -341,11 +346,11 @@ private struct WorkoutDetailHeader: View {
                         .font(.caption.weight(.semibold))
                 }
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(isLarge ? 2 : 1)
                 .minimumScaleFactor(0.75)
             }
 
-            Spacer(minLength: 8)
+            if !isLarge { Spacer(minLength: 8) }
 
             if let intensity = detail.presentation.intensityLabel {
                 StatusPill(title: intensity, color: detail.presentation.strainAccent)
@@ -359,7 +364,11 @@ private struct WorkoutSummaryMetricsPanel: View {
     @Environment(\.profileUnits) private var units
     let detail: WorkoutDetail
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 2)
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : 2)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -387,7 +396,7 @@ private struct WorkoutMetricTile: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(tile.value)
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .scaledNumberFont(24, relativeTo: .title2)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
