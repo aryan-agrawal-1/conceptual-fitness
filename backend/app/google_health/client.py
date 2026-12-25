@@ -121,7 +121,7 @@ class GoogleHealthClient:
         if prefer_reconcile:
             path = f"{path}:reconcile"
             params["dataSourceFamily"] = WEARABLES_DATA_SOURCE_FAMILY
-        params["pageSize"] = self._page_size(page_size)
+        params["pageSize"] = page_size
         if filter_expr:
             params["filter"] = filter_expr
 

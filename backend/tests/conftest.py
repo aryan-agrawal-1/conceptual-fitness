@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -107,6 +108,29 @@ def queued_analyses(monkeypatch) -> list:
     monkeypatch.setattr(journal_routes, "enqueue_behaviour_analysis",
                         lambda user_id, trigger: queued.append((user_id, trigger)) or True)
     return queued
+
+
+class FakeGoogleApi:
+    def __init__(self) -> None:
+        self.pages: list[dict] = []
+        self.requests: list[httpx.Request] = []
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.path == "/token":
+            return httpx.Response(200, json={"access_token": "access-token"})
+        return httpx.Response(200, json=self.pages.pop(0) if self.pages else {})
+
+
+@pytest.fixture
+def google_api(monkeypatch) -> FakeGoogleApi:
+    api = FakeGoogleApi()
+
+    async def respond(transport, request):
+        return api.respond(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    return api
 
 
 @pytest.fixture
