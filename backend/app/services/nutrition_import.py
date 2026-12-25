@@ -56,13 +56,17 @@ def _google_food(payload: dict[str, Any]) -> dict[str, Any]:
     }
     sodium = grams.get("SODIUM")
     carbs = _amount((payload.get("totalCarbohydrate") or {}).get("grams"))
+    fat = _amount((payload.get("totalFat") or {}).get("grams"))
+    # Google fills carbs and fat with zeros when only calories were logged.
+    if not grams and not carbs and not fat:
+        carbs = fat = None
     return {
         "name": clean_text(payload.get("foodDisplayName")),
         "meal": GOOGLE_MEALS.get(payload.get("mealType")),
         "calories_kcal": _amount((payload.get("energy") or {}).get("kcal")),
         "protein_g": grams.get("PROTEIN"),
         "carbs_g": carbs if carbs is not None else grams.get("CARBOHYDRATES"),
-        "fat_g": _amount((payload.get("totalFat") or {}).get("grams")),
+        "fat_g": fat,
         "fiber_g": grams.get("DIETARY_FIBER"),
         "sugar_g": grams.get("SUGAR"),
         "sodium_mg": sodium * 1000 if sodium is not None else None,

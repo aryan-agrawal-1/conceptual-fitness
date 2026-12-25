@@ -282,6 +282,17 @@ async def test_google_edits_and_deletions_reach_the_same_log(session, user, clie
 
 
 @pytest.mark.asyncio
+async def test_a_google_calories_only_log_leaves_carbs_and_fat_unknown(session, user, client) -> None:
+    quick_log = google_food(nutrients=[], totalCarbohydrate={"grams": 0}, totalFat={"grams": 0})
+
+    await sync_google(session, google_connection(session, user), quick_log)
+
+    totals = day_of(client)["totals"]
+    assert totals["calories_kcal"] == 320
+    assert totals["carbs_g"] is None and totals["fat_g"] is None
+
+
+@pytest.mark.asyncio
 async def test_google_records_this_app_wrote_are_skipped(session, user) -> None:
     ours = google_food("ours")
     ours["dataSource"]["application"] = {"googleWebClientId": CLIENT_ID}
