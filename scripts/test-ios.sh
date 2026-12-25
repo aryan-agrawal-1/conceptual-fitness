@@ -41,7 +41,10 @@ if [ -z "$simulator" ]; then
   simulator=$(xcrun simctl create "$simulator_name" "iPhone 17")
 fi
 require_free_simulator "$simulator"
-xcrun simctl bootstatus "$simulator" -b >/dev/null
+# A starting simulator slows the build by about a minute on the CI runner, so there xcodebuild starts it after building.
+if [ -z "${CI:-}" ]; then
+  xcrun simctl bootstatus "$simulator" -b >/dev/null
+fi
 
 selected=()
 for name in "$@"; do
