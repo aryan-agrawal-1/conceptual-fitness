@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 import numpy as np
-from scipy import stats
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -348,6 +347,8 @@ def assign_stage(result: PairResult, tracking_day: int) -> str:
 
 
 def correct(results: list[PairResult]) -> None:
+    from scipy import stats
+
     for tier in ("main", "exploratory"):
         family = [result for result in results if result.tested and result.pair.tier == tier]
         adjusted_values = stats.false_discovery_control([item.p_value for item in family])
