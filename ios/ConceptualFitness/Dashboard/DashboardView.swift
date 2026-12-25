@@ -12,7 +12,6 @@ struct DashboardView: View {
     let profileStore: ProfileStore?
     let journalReminders: JournalReminders?
     private let loadsLiveData: Bool
-    private let greetingOverride: String?
 
     @StateObject private var loadStore: DashboardLoadStore
     @State private var weather = WeatherData.labOverride ?? .fallback
@@ -37,8 +36,7 @@ struct DashboardView: View {
         profileStore: ProfileStore? = nil,
         journalReminders: JournalReminders? = nil,
         previewLoadState: DashboardLoadState? = nil,
-        previewWeather: WeatherData = .fallback,
-        greetingOverride: String? = nil
+        previewWeather: WeatherData = .fallback
     ) {
         self.client = client
         self.syncCoordinator = syncCoordinator
@@ -50,7 +48,6 @@ struct DashboardView: View {
         self.profileStore = profileStore
         self.journalReminders = journalReminders
         self.loadsLiveData = previewLoadState == nil
-        self.greetingOverride = greetingOverride
         _loadStore = StateObject(wrappedValue: DashboardLoadStore(
             state: previewLoadState ?? Self.cachedLoadState(client: client, insightProvider: insightProvider)
         ))
@@ -71,7 +68,7 @@ struct DashboardView: View {
                     }
                     if let failureMessage = syncCoordinator.failureMessage {
                         inlineNotice(failureMessage, actionTitle: "Retry", hint: "Attempts the health data refresh again") {
-                            await syncCoordinator.retry()
+                            await syncCoordinator.syncIfNeeded()
                         }
                     }
                     if let dashboardFailureMessage {
@@ -102,7 +99,7 @@ struct DashboardView: View {
                         ProfileView(store: profileStore, coordinator: syncCoordinator, authStore: authStore, userID: userID,
                                     journalReminders: journalReminders)
                     } else {
-                        HistoricalBackfillView(coordinator: syncCoordinator, expanded: true)
+                        HistoricalBackfillView(coordinator: syncCoordinator)
                             .padding().navigationTitle("Profile")
                     }
                 } label: { Image(systemName: "person.crop.circle") }
@@ -344,10 +341,6 @@ struct DashboardView: View {
     }
 
     private var greeting: String {
-        if let greetingOverride {
-            return greetingOverride
-        }
-
         let base: String
         switch Calendar.current.component(.hour, from: Date()) {
         case 4..<12: base = "Good morning"
@@ -469,8 +462,7 @@ private extension DashboardData {
 extension DashboardView {
     static func preview(
         loadState: DashboardLoadState?,
-        weatherEnabled: Bool = true,
-        greetingOverride: String? = nil
+        weatherEnabled: Bool = true
     ) -> some View {
         NavigationStack {
             DashboardView(
@@ -481,8 +473,7 @@ extension DashboardView {
                 insightProvider: DailyInsightProvider(),
                 firstName: "Aryan",
                 weatherEnabled: weatherEnabled,
-                previewLoadState: loadState,
-                greetingOverride: greetingOverride
+                previewLoadState: loadState
             )
         }
     }

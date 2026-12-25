@@ -785,12 +785,7 @@ private struct WorkoutContributorGroupSheet: View {
                 switch route {
                 case .workout(let workoutID):
                     WorkoutDetailView(workoutID: workoutID, client: client)
-                case .metric(let metric):
-                    PlaceholderDetailView(
-                        title: metric,
-                        systemImage: "chart.line.uptrend.xyaxis",
-                        message: "This dashboard detail screen is reserved for trends, baselines, and explanations."
-                    )
+                case .metric: EmptyView()
                 }
             }
         }

@@ -107,7 +107,7 @@ struct AccountDeletionView: View {
                     "device_id": authStore.sensitiveActionDeviceID,
                 ]
             )
-            guard let scheduledFor = response.scheduledDate else {
+            guard let scheduledFor = DashboardFormatters.parseBackendDateTime(response.scheduledFor) else {
                 throw URLError(.cannotParseResponse)
             }
             authStore.completeDeletionScheduling(userID: userID, scheduledFor: scheduledFor)
@@ -127,12 +127,6 @@ private struct DeletionStatusResponse: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case scheduledFor = "scheduled_for"
-    }
-
-    var scheduledDate: Date? {
-        guard let scheduledFor else { return nil }
-        return DashboardFormatters.internetDateTime.date(from: scheduledFor)
-            ?? DashboardFormatters.fractionalInternetDateTime.date(from: scheduledFor)
     }
 }
 

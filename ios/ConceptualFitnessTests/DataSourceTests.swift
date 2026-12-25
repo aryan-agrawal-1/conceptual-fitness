@@ -3,14 +3,14 @@ import XCTest
 
 final class DataSourceTests: XCTestCase {
     private func connection(_ provider: String?, _ status: HealthConnectionState, lastSync: String? = nil) -> HealthConnectionStatus {
-        HealthConnectionStatus(provider: provider, status: status, connectedAt: nil, lastSyncAt: lastSync, lastError: nil)
+        HealthConnectionStatus(provider: provider, status: status, connectedAt: nil, lastSyncAt: lastSync)
     }
 
     func testProvidersMapToDevices() {
-        XCTAssertEqual(DataSourceDevice(provider: "apple_health"), .appleWatch)
-        XCTAssertEqual(DataSourceDevice(provider: "google_health"), .fitbit)
-        XCTAssertNil(DataSourceDevice(provider: nil))
-        XCTAssertNil(DataSourceDevice(provider: "garmin"))
+        XCTAssertEqual(connection("apple_health", .connected).device, .appleWatch)
+        XCTAssertEqual(connection("google_health", .connected).device, .fitbit)
+        XCTAssertNil(connection(nil, .connected).device)
+        XCTAssertNil(connection("garmin", .connected).device)
     }
 
     func testDisconnectedConnectionHasNoActiveDevice() {

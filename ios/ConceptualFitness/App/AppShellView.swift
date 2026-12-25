@@ -166,8 +166,7 @@ extension AuthSession {
             provider: "google_health",
             status: .connected,
             connectedAt: "2026-06-22T08:00:00Z",
-            lastSyncAt: "2026-06-22T18:42:00Z",
-            lastError: nil
+            lastSyncAt: "2026-06-22T18:42:00Z"
         ),
         profile: AuthProfileStatus(onboardingCompletedAt: "2026-06-23T12:00:00Z", weatherEnabled: true)
     )
@@ -201,12 +200,7 @@ private extension View {
         case "steps": StepsDetailView(client: client)
         case "total_calories": CaloriesBurnedDetailView(client: client)
         case "distance": DistanceDetailView(client: client)
-        default:
-            PlaceholderDetailView(
-                title: metric,
-                systemImage: "chart.line.uptrend.xyaxis",
-                message: "This dashboard detail screen is reserved for trends, baselines, and explanations."
-            )
+        default: EmptyView()
         }
     }
 }

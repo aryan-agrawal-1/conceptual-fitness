@@ -223,7 +223,6 @@ struct HistoricalBackfillStatus: Decodable, Equatable {
     let totalSources: Int
     let rangeStart: String
     let rangeEnd: String
-    let calibrationState: String?
     let checkpointAt: String?
     let sources: [HistoricalBackfillSource]
     var coverageState: String? = nil
@@ -236,7 +235,6 @@ struct HistoricalBackfillStatus: Decodable, Equatable {
         case totalSources = "total_sources"
         case rangeStart = "range_start"
         case rangeEnd = "range_end"
-        case calibrationState = "calibration_state"
         case coverageState = "coverage_state"
         case storedFrom = "stored_from"
         case storedThrough = "stored_through"
@@ -252,7 +250,6 @@ struct HistoricalBackfillSource: Decodable, Equatable, Identifiable {
     let coverageStart: String?
     let coverageEnd: String?
     let pageInProgress: Bool?
-    let completedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case dataType = "data_type"
@@ -260,7 +257,6 @@ struct HistoricalBackfillSource: Decodable, Equatable, Identifiable {
         case coverageStart = "coverage_start"
         case coverageEnd = "coverage_end"
         case pageInProgress = "page_in_progress"
-        case completedAt = "completed_at"
     }
 
     var title: String { dataType.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ").capitalized }

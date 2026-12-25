@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension HealthConnectionStatus {
-    var device: DataSourceDevice? { DataSourceDevice(provider: provider) }
+    var device: DataSourceDevice? { provider.flatMap(DataSourceDevice.init(rawValue:)) }
     var activeDevice: DataSourceDevice? { status == .disconnected ? nil : device }
     var connectedDevice: DataSourceDevice? { status == .connected ? device : nil }
 }
@@ -26,7 +26,7 @@ extension AuthStore {
     func connectAppleWatch() async -> String? {
         guard AppleHealthSync.isAvailable else { return "Apple Health isn’t available on this device." }
         do {
-            try await AppleHealthSync.shared.requestAuthorization()
+            try await AppleHealthAccessPrompt.shared.request()
         } catch {
             return "Apple Health access couldn’t be requested. Try again."
         }
@@ -116,10 +116,6 @@ struct DeviceChoiceList: View {
     }
 }
 
-enum AppleHealthCopy {
-    static let noData = "No Apple Watch data has arrived yet. If you turned off access, open Settings, then Privacy & Security, Health, Conceptual Fitness."
-}
-
 enum DeviceSwitchCopy {
     static func confirmation(from old: DataSourceDevice, to new: DataSourceDevice) -> String {
         let stop = old == .fitbit ? "Fitbit imports will stop and its Google access will be removed." : "Apple Watch imports will stop."
@@ -186,9 +182,10 @@ struct DataSourcesView: View {
                     }
                     if let message = coordinator.failureMessage { Text(message).foregroundStyle(.secondary) }
                     if active == .appleWatch && coordinator.appleHealthLooksEmpty {
-                        Text(AppleHealthCopy.noData).secondaryNote()
+                        Text("No Apple Watch data has arrived yet. If you turned off access, open Settings, then Privacy & Security, Health, Conceptual Fitness.")
+                            .secondaryNote()
                     }
-                    Button(coordinator.isSyncing ? "Syncing…" : "Sync now") { Task { await coordinator.retry() } }
+                    Button(coordinator.isSyncing ? "Syncing…" : "Sync now") { Task { await coordinator.syncIfNeeded() } }
                         .disabled(coordinator.isSyncing)
                 }
             }
@@ -226,7 +223,7 @@ struct DataSourcesView: View {
         errorMessage = nil
         errorMessage = await authStore.connect(device)
         isUpdating = false
-        if errorMessage == nil { await coordinator.retry() }
+        if errorMessage == nil { await coordinator.syncIfNeeded() }
     }
 
     @MainActor private func disconnect(_ device: DataSourceDevice) async {

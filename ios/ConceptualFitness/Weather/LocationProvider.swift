@@ -37,10 +37,6 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
         }
     }
 
-    func refreshAuthorizationStatus() {
-        authorizationStatus = manager.authorizationStatus
-    }
-
     func stopLocationRequests() {
         wantsLocation = false
         geocoder.cancelGeocode()

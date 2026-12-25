@@ -11,7 +11,7 @@ final class OnDemandFrameworkTests: XCTestCase {
     }
 
     func testTheDeviceModelsLoadWhenTheyAreNeeded() async {
-        let replicas = await DeviceReplicas.load().value
+        let replicas = await DeviceReplicas.loading.value
         XCTAssertNotNil(replicas)
     }
 
@@ -269,19 +269,19 @@ final class OptimisticStartTests: XCTestCase {
     func testRequestsDuringVerificationShareOneRefresh() async throws {
         seed()
         let store = makeStore()
-        let url = baseURL.appending(path: "/data")
+        let request = URLRequest(url: baseURL.appending(path: "/data"))
 
         async let verification: Void = store.bootstrap()
         try await withThrowingTaskGroup(of: Data.self) { group in
             for _ in 0..<12 {
-                group.addTask { try await store.authenticatedData(for: url) }
+                group.addTask { try await store.authenticatedData(for: request) }
             }
             for try await data in group {
                 XCTAssertEqual(data, Data("{}".utf8))
             }
         }
         await verification
-        _ = try await store.authenticatedData(for: url)
+        _ = try await store.authenticatedData(for: request)
 
         XCTAssertEqual(AuthStubProtocol.count("/auth/refresh"), 1)
         XCTAssertEqual(AuthStubProtocol.count("/auth/me"), 1)

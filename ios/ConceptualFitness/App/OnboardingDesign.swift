@@ -91,15 +91,6 @@ private struct OnboardingSkyArt: View {
         }
     }
 
-    private func noise(_ index: Int, _ salt: Double) -> Double {
-        let value = sin(Double(index) * 12.9898 + salt * 78.233) * 43758.5453
-        return value - value.rounded(.down)
-    }
-
-    private func dot(_ center: CGPoint, _ radius: CGFloat) -> Path {
-        Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-    }
-
     private func line(_ points: CGPoint..., closed: Bool = false) -> Path {
         Path { path in
             path.addLines(points)
@@ -116,16 +107,14 @@ private struct OnboardingSkyArt: View {
     }
 
     private func glow(_ center: CGPoint, _ radius: CGFloat, _ color: Color, _ strength: Double, _ context: inout GraphicsContext) {
-        context.fill(dot(center, radius), with: .radialGradient(
-            Gradient(colors: [color.opacity(strength), color.opacity(0)]),
-            center: center, startRadius: 0, endRadius: radius))
+        context.fillGlow([color.opacity(strength), color.opacity(0)], center: center, radius: radius)
     }
 
     private func stars(_ time: Double, _ count: Int, _ height: CGFloat, _ context: inout GraphicsContext, _ size: CGSize) {
         for index in 0..<count {
-            let center = CGPoint(x: noise(index, 1) * size.width, y: noise(index, 2) * height)
-            let twinkle = 0.5 + 0.5 * sin(time * (0.5 + noise(index, 4) * 1.6) + noise(index, 5) * 6.28)
-            context.fill(dot(center, 0.5 + noise(index, 3) * 1.3), with: .color(.white.opacity(0.15 + 0.7 * twinkle * noise(index, 6))))
+            let center = CGPoint(x: sceneNoise(index, 1) * size.width, y: sceneNoise(index, 2) * height)
+            let twinkle = 0.5 + 0.5 * sin(time * (0.5 + sceneNoise(index, 4) * 1.6) + sceneNoise(index, 5) * 6.28)
+            context.fill(Path(center: center, radius: 0.5 + sceneNoise(index, 3) * 1.3), with: .color(.white.opacity(0.15 + 0.7 * twinkle * sceneNoise(index, 6))))
         }
     }
 
@@ -168,9 +157,9 @@ private struct OnboardingSkyArt: View {
             context.fill(path, with: .radialGradient(Gradient(colors: [gold.opacity(0.14), gold.opacity(0)]), center: sun, startRadius: 20, endRadius: size.width * 0.8))
         }
         glow(sun, radius * 1.5, gold, 0.6, &context)
-        context.fill(dot(sun, 22), with: .radialGradient(Gradient(colors: [.white, gold]), center: sun, startRadius: 0, endRadius: 22))
+        context.fill(Path(center: sun, radius: 22), with: .radialGradient(Gradient(colors: [.white, gold]), center: sun, startRadius: 0, endRadius: 22))
         glow(center, radius * 1.2, Color(red: 0.62, green: 0.74, blue: 1), 0.4, &context)
-        context.fill(dot(center, radius), with: .radialGradient(
+        context.fill(Path(center: center, radius: radius), with: .radialGradient(
             Gradient(colors: [Color(red: 0.24, green: 0.24, blue: 0.52), Color(red: 0.07, green: 0.08, blue: 0.24), Color(red: 0.03, green: 0.04, blue: 0.13)]),
             center: CGPoint(x: center.x + radius * 0.45, y: center.y - radius * 0.45), startRadius: 0, endRadius: radius * 1.7))
 
@@ -189,9 +178,9 @@ private struct OnboardingSkyArt: View {
             let light = max(0, simd_dot(position, sunward))
             let spot = CGPoint(x: center.x + position.x * radius, y: center.y - position.y * radius)
             let tone = Color(red: 1, green: 0.90 + 0.10 * (1 - light), blue: 0.72 + 0.28 * (1 - light))
-            context.fill(dot(spot, radius / 82 * (0.5 + 0.5 * position.z)), with: .color(tone.opacity((0.26 + 0.74 * light) * min(1, position.z * 5))))
+            context.fill(Path(center: spot, radius: radius / 82 * (0.5 + 0.5 * position.z)), with: .color(tone.opacity((0.26 + 0.74 * light) * min(1, position.z * 5))))
         }
-        context.stroke(dot(center, radius), with: .linearGradient(
+        context.stroke(Path(center: center, radius: radius), with: .linearGradient(
             Gradient(colors: [gold.opacity(0.9), gold.opacity(0.05)]),
             startPoint: CGPoint(x: center.x + radius * 0.7, y: center.y - radius * 0.7),
             endPoint: CGPoint(x: center.x - radius * 0.5, y: center.y + radius * 0.5)), lineWidth: 1.5)
@@ -200,9 +189,9 @@ private struct OnboardingSkyArt: View {
         guard position.z > 0.1 else { return }
         let pin = CGPoint(x: center.x + position.x * radius, y: center.y - position.y * radius)
         let pulse = reduceMotion ? 0.4 : (time * 0.5).truncatingRemainder(dividingBy: 1)
-        context.stroke(dot(pin, 5 + 22 * pulse), with: .color(.white.opacity(0.75 * (1 - pulse))), lineWidth: 2)
+        context.stroke(Path(center: pin, radius: 5 + 22 * pulse), with: .color(.white.opacity(0.75 * (1 - pulse))), lineWidth: 2)
         glow(pin, 16, .white, 0.5, &context)
-        context.fill(dot(pin, 4.5), with: .color(.white))
+        context.fill(Path(center: pin, radius: 4.5), with: .color(.white))
     }
 
     private func drawPulse(_ time: Double, _ context: inout GraphicsContext, _ size: CGSize) {
@@ -237,8 +226,8 @@ private struct OnboardingSkyArt: View {
         glowing.stroke(line, with: fade(into: teal), lineWidth: 6)
         lit.stroke(line, with: fade(into: .white), lineWidth: 2.5)
         for index in 0..<22 {
-            let drift = (time * (6 + noise(index, 7) * 10) + noise(index, 8) * Double(size.height)).truncatingRemainder(dividingBy: Double(size.height))
-            context.fill(dot(CGPoint(x: noise(index, 9) * size.width, y: size.height - drift), 1 + noise(index, 10) * 1.6), with: .color(teal.opacity(0.3)))
+            let drift = (time * (6 + sceneNoise(index, 7) * 10) + sceneNoise(index, 8) * Double(size.height)).truncatingRemainder(dividingBy: Double(size.height))
+            context.fill(Path(center: CGPoint(x: sceneNoise(index, 9) * size.width, y: size.height - drift), radius: 1 + sceneNoise(index, 10) * 1.6), with: .color(teal.opacity(0.3)))
         }
     }
 
@@ -277,7 +266,7 @@ private struct OnboardingSkyArt: View {
         let beat = reduceMotion ? 0.5 : pow(abs(sin(time * 2.6)), 6)
         let head = point(travel, coefficient)
         glow(head, 20 + 10 * beat, orange, 0.8, &context)
-        context.fill(dot(head, 5 + 2 * beat), with: .color(.white))
+        context.fill(Path(center: head, radius: 5 + 2 * beat), with: .color(.white))
     }
 
     private func drawHeight(_ centimetres: Double, _ context: inout GraphicsContext, _ size: CGSize) {
@@ -312,7 +301,7 @@ private struct OnboardingSkyArt: View {
         let marker = line(CGPoint(x: middle - 70, y: floor - tall), CGPoint(x: ruler + 14, y: floor - tall))
         strokeHalo(marker, teal.opacity(0.9), lineWidth: 4, blur: 5, context)
         context.stroke(marker, with: .color(.white), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-        context.fill(dot(CGPoint(x: ruler, y: floor - tall), 4), with: .color(.white))
+        context.fill(Path(center: CGPoint(x: ruler, y: floor - tall), radius: 4), with: .color(.white))
     }
 
     private func drawScale(_ reading: Double, _ context: inout GraphicsContext, _ size: CGSize) {

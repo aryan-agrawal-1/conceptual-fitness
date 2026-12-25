@@ -2,7 +2,6 @@ import SwiftUI
 
 struct HistoricalBackfillView: View {
     @ObservedObject var coordinator: AppSyncCoordinator
-    var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -11,7 +10,7 @@ struct HistoricalBackfillView: View {
                 Text(error).font(.subheadline)
                 Button("Check progress again") { Task { await coordinator.checkHistory() } }
             }
-            if expanded && coordinator.history?.coverageState != "untracked" {
+            if coordinator.history?.coverageState != "untracked" {
                 Toggle("Notify me when import finishes", isOn: Binding(
                     get: { coordinator.notifyOnCompletion },
                     set: { enabled in Task { await coordinator.setCompletionNotification(enabled) } }
@@ -43,11 +42,7 @@ struct HistoricalBackfillView: View {
                      ? (history.status == "complete" ? "History is imported. Available scores are ready to use; some scores may still need more data." : "Available scores are ready to use. Baselines improve as each source finishes.")
                      : "Scores appear when enough recent data is available. An empty source can still finish importing.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                if expanded {
-                    sourceRows(history)
-                } else {
-                    DisclosureGroup("Sources and date coverage") { sourceRows(history) }
-                }
+                sourceRows(history)
             } else if coordinator.historyLoaded {
                 Text("History import hasn’t started yet. Recent data syncs first.")
                     .secondaryNote(.subheadline)
@@ -97,26 +92,17 @@ struct HistoricalBackfillView: View {
 }
 
 #if DEBUG
-enum HistoryPreviewState: String {
-    case loading, waiting, running, failed, complete, empty, offline
-
-    static var current: Self? {
-        LaunchArguments.value(after: "-HistoryPreviewState").flatMap(Self.init)
-    }
+enum HistoryPreviewState {
+    case failed, complete
 
     @MainActor var view: some View {
-        let coordinator = AppSyncCoordinator.historyPreview(self)
-        return NavigationStack {
-            if LaunchArguments.contains("-HistoryProfile") {
-                HistoricalBackfillView(coordinator: coordinator, expanded: true).padding().navigationTitle("Profile")
-            } else {
-                DashboardView(
-                    client: DashboardAPIClient(), syncCoordinator: coordinator,
-                    weatherProvider: WeatherProvider(), locationProvider: LocationProvider(),
-                    insightProvider: DailyInsightProvider(), firstName: "Alex", weatherEnabled: false,
-                    previewLoadState: .loaded(.sample)
-                )
-            }
+        NavigationStack {
+            DashboardView(
+                client: DashboardAPIClient(), syncCoordinator: .historyPreview(self),
+                weatherProvider: WeatherProvider(), locationProvider: LocationProvider(),
+                insightProvider: DailyInsightProvider(), firstName: "Alex", weatherEnabled: false,
+                previewLoadState: .loaded(.sample)
+            )
         }
     }
 }

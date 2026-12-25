@@ -1,15 +1,8 @@
 import OSLog
 import SwiftUI
 
-private struct ProfileUnitsKey: EnvironmentKey {
-    static let defaultValue = ProfileUnits.metric
-}
-
 extension EnvironmentValues {
-    var profileUnits: ProfileUnits {
-        get { self[ProfileUnitsKey.self] }
-        set { self[ProfileUnitsKey.self] = newValue }
-    }
+    @Entry var profileUnits = ProfileUnits.metric
 }
 
 @MainActor
@@ -50,11 +43,7 @@ final class ProfileStore: ObservableObject {
     }
 
     func update(_ fields: [String: ProfileValue]) async throws {
-        var request = URLRequest(url: authStore.baseURL.appending(path: Self.path))
-        request.httpMethod = "PATCH"
-        request.httpBody = try JSONEncoder().encode(fields)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let (response, data) = try await fetch(request)
+        let (response, data) = try await fetch(authStore.makeRequest(path: Self.path, method: "PATCH", body: fields))
         remember(response, data)
         hasLoaded = true
         revision += 1

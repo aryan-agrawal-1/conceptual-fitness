@@ -139,11 +139,8 @@ enum ProfileInput {
     }
 
     static func decimal(_ text: String) -> Double? {
-        let formatter = NumberFormatter()
-        formatter.locale = .current
-        formatter.numberStyle = .decimal
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let value = Double(cleaned.replacingOccurrences(of: formatter.decimalSeparator, with: ".")),
+        guard let value = Double(cleaned.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")),
               value.isFinite else { return nil }
         return value
     }

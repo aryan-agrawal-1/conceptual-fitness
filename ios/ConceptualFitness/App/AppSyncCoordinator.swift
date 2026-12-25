@@ -33,23 +33,21 @@ final class AppSyncCoordinator: ObservableObject {
     #if DEBUG
     static func historyPreview(_ state: HistoryPreviewState) -> AppSyncCoordinator {
         let coordinator = AppSyncCoordinator(client: DashboardAPIClient())
-        coordinator.historyLoaded = state != .loading
-        coordinator.currentScoresAvailable = state != .empty
-        if state == .offline { coordinator.historyError = Self.unreachableHistory }
-        guard state != .loading && state != .waiting else { return coordinator }
-        let complete = state == .complete || state == .empty
+        coordinator.historyLoaded = true
+        coordinator.currentScoresAvailable = true
+        let complete = state == .complete
         let sources = ["steps", "sleep", "heart-rate"].enumerated().map { index, name in
             HistoricalBackfillSource(
-                dataType: name, status: complete || index == 0 ? "succeeded" : state == .failed ? "failed" : "running",
+                dataType: name, status: complete || index == 0 ? "succeeded" : "failed",
                 coverageStart: "2026-06-14", coverageEnd: complete || index == 0 ? "2026-09-11" : "2026-07-05",
-                pageInProgress: !complete && index != 0, completedAt: nil
+                pageInProgress: !complete && index != 0
             )
         }
         coordinator.history = HistoricalBackfillStatus(
-            status: complete ? "complete" : state == .failed ? "failed" : "running",
+            status: complete ? "complete" : "failed",
             completedSources: complete ? 3 : 1, totalSources: 3,
             rangeStart: "2026-06-14", rangeEnd: "2026-09-11",
-            calibrationState: complete ? "complete" : "calibrating", checkpointAt: nil, sources: sources
+            checkpointAt: nil, sources: sources
         )
         return coordinator
     }
@@ -94,7 +92,7 @@ final class AppSyncCoordinator: ObservableObject {
 
     func checkHistory(status sharedStatus: Task<CurrentSyncStatus, Error>? = nil) async {
         if connection?.activeDevice == .appleWatch, let userID = client.authStore?.connectedSession?.user.id {
-            let state = AppleHealthSync.shared.state(for: userID)
+            let state = AppleHealthState(userID: userID)
             publish(state.progress.backfillStatus(window: state.window(), failedType: appleHealthFailedType), to: \.history)
             publish(true, to: \.historyLoaded)
             publish(nil, to: \.historyError)
@@ -162,7 +160,6 @@ final class AppSyncCoordinator: ObservableObject {
             UserDefaults.standard.set(allowed, forKey: "historyNotify.\(accountID)")
             if !allowed {
                 BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: "com.conceptualfitness.history")
-                UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["historyComplete.\(accountID)"])
             }
             if enabled && !allowed { notificationMessage = "Notifications are disabled. You can enable them in Settings." }
         } catch {
@@ -268,10 +265,6 @@ final class AppSyncCoordinator: ObservableObject {
         }
     }
 
-    func retry() async {
-        await syncIfNeeded()
-    }
-
     private func syncAppleHealth() async {
         guard let authStore = client.authStore, let session = authStore.connectedSession else { return }
         isSyncing = true
@@ -288,7 +281,7 @@ final class AppSyncCoordinator: ObservableObject {
             logFailure("Apple Health sync", error)
             failureMessage = "Apple Health data couldn’t upload. Check your connection and try again."
         }
-        appleHealthLooksEmpty = AppleHealthSync.shared.state(for: session.user.id).samplesReceived == 0
+        appleHealthLooksEmpty = AppleHealthState(userID: session.user.id).samplesReceived == 0
         await checkHistory()
     }
 

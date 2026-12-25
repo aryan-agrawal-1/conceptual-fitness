@@ -17,13 +17,12 @@ struct ProfileBodyEditor: View {
         _weightSource = State(initialValue: profile.weightProvenance.preference)
     }
 
-    private var current: AccountProfile { store.profile ?? profile }
     private var units: ProfileUnits { profile.unitSystem }
 
     var body: some View {
         ProfileSaveForm(title: "Body measurements", store: store, validationMessage: validationMessage, save: save) {
-            measurementSection("Height", value: current.heightCm.map { "\(ProfileInput.number(units.height($0))) \(units.heightSymbol)" }, provenance: current.heightProvenance, preference: $heightSource)
-            measurementSection("Weight", value: current.weightKg.map(units.massText), provenance: current.weightProvenance, preference: $weightSource)
+            measurementSection("Height", value: profile.heightCm.map { "\(ProfileInput.number(units.height($0))) \(units.heightSymbol)" }, provenance: profile.heightProvenance, preference: $heightSource)
+            measurementSection("Weight", value: profile.weightKg.map(units.massText), provenance: profile.weightProvenance, preference: $weightSource)
             Section {
                 TextField("New height (\(units.heightSymbol))", text: $height).keyboardType(.decimalPad)
                     .onChange(of: height) { _, value in if !value.isEmpty { heightSource = "manual" } }
@@ -80,7 +79,6 @@ struct ProfileBodyEditor: View {
 struct ProfileWeatherEditor: View {
     let store: ProfileStore
     @StateObject private var location = LocationProvider()
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @State private var weatherEnabled: Bool
 
@@ -91,7 +89,7 @@ struct ProfileWeatherEditor: View {
 
     var body: some View {
         ProfileSaveForm(title: "Location and weather", store: store, save: {
-            try await store.update(["weather_enabled": .bool(weatherEnabled), "location_permission_status": .text(permissionValue)])
+            try await store.update(["weather_enabled": .bool(weatherEnabled)])
             try await store.authStore.refreshSession()
         }) {
             Section {
@@ -110,7 +108,6 @@ struct ProfileWeatherEditor: View {
                     .secondaryNote()
             }
         }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { location.refreshAuthorizationStatus() } }
     }
 
     private var permissionTitle: String {
@@ -121,16 +118,6 @@ struct ProfileWeatherEditor: View {
         case .restricted: "Restricted by iOS"
         case .notDetermined: "Not requested"
         @unknown default: "Unavailable"
-        }
-    }
-
-    private var permissionValue: String {
-        switch location.authorizationStatus {
-        case .authorizedAlways, .authorizedWhenInUse: "authorized"
-        case .denied: "denied"
-        case .restricted: "restricted"
-        case .notDetermined: "not_determined"
-        @unknown default: "not_determined"
         }
     }
 }
