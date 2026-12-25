@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import base64
+import time
 from collections.abc import Generator
 from dataclasses import dataclass
 from datetime import timedelta
@@ -20,6 +21,7 @@ TEST_DATABASE = Path(__file__).with_name(f"{TEST_WORKER}.sqlite3")
 
 os.environ.update(
     {
+        "TZ": "UTC",
         "APPLE_CLIENT_ID": "com.example.conceptualfitness",
         "APPLE_TEAM_ID": "TEAMID1234",
         "APPLE_KEY_ID": "KEYID12345",
@@ -48,6 +50,7 @@ os.environ.update(
         "GOOGLE_HEALTH_SYNC_FRESHNESS_MINUTES": "15",
     }
 )
+time.tzset()
 
 from app.core.security import generate_app_token, token_digest, utcnow  # noqa: E402
 from app.db.session import Base, SessionLocal, engine  # noqa: E402
