@@ -145,6 +145,56 @@ class JournalCompletion(Base):
     revision: Mapped[int]
 
 
+class NutritionState(Base):
+    __tablename__ = "nutrition_states"
+
+    user_id: Mapped[str] = cascading_key("users.id", primary_key=True)
+    revision: Mapped[int] = mapped_column(default=0)
+
+
+class NutritionLog:
+    """A deleted log keeps its row without its values, so other devices learn it is gone."""
+
+    user_id: Mapped[str] = cascading_key("users.id", primary_key=True)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    entry_date: Mapped[date | None]
+    logged_at: Mapped[datetime | None]
+    origin: Mapped[str] = mapped_column(String(16))
+    source_name: Mapped[str | None] = mapped_column(String(160))
+    edited_at: Mapped[datetime]
+    mutation_id: Mapped[str] = mapped_column(String(36))
+    deleted: Mapped[bool] = mapped_column(default=False)
+    revision: Mapped[int]
+
+
+class FoodLog(NutritionLog, Base):
+    __tablename__ = "food_logs"
+    __table_args__ = (
+        Index("ix_food_logs_user_revision", "user_id", "revision"),
+        Index("ix_food_logs_user_date", "user_id", "entry_date"),
+    )
+
+    name: Mapped[str | None] = mapped_column(String(200))
+    meal: Mapped[str | None] = mapped_column(String(16))
+    calories_kcal: Mapped[float | None]
+    protein_g: Mapped[float | None]
+    carbs_g: Mapped[float | None]
+    fat_g: Mapped[float | None]
+    fiber_g: Mapped[float | None]
+    sugar_g: Mapped[float | None]
+    sodium_mg: Mapped[float | None]
+
+
+class WaterLog(NutritionLog, Base):
+    __tablename__ = "water_logs"
+    __table_args__ = (
+        Index("ix_water_logs_user_revision", "user_id", "revision"),
+        Index("ix_water_logs_user_date", "user_id", "entry_date"),
+    )
+
+    amount_ml: Mapped[float | None]
+
+
 class UserProfile(Base):
     __tablename__ = "user_profiles"
     __table_args__ = (UniqueConstraint("user_id", name="uq_user_profiles_user_id"),)

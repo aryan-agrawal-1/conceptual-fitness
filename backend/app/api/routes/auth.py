@@ -14,7 +14,7 @@ from app.api.deps import CurrentUser, DbSession, bearer_token_from_request
 from app.api.routes.session_auth import authenticated_session
 from app.api.routes.text_fields import blank_as_none, required_text
 from app.apple.client import AppleAuthError
-from app.core.config import get_settings
+from app.core.config import NUTRITION_SCOPE, get_settings
 from app.core.security import utcnow
 from app.google_health.client import GoogleHealthAPIError, GoogleHealthClient
 from app.models import ConnectionStatus, SignInIdentity, User
@@ -36,6 +36,7 @@ from app.services.app_auth import (
 from app.services.device_keys import DeviceKeyError
 from app.services.oauth import (
     CONNECT_HEALTH,
+    GOOGLE_HEALTH_PROVIDER,
     SIGN_IN,
     OAuthConfigurationError,
     OAuthStateError,
@@ -147,6 +148,7 @@ class HealthConnectionStatus(BaseModel):
     status: str
     connected_at: datetime | None
     last_sync_at: datetime | None
+    nutrition_granted: bool | None = None
 
 
 class MeProfileStatus(BaseModel):
@@ -554,4 +556,9 @@ def _health_connection_status(session: DbSession, user_id: str) -> HealthConnect
         status=connection.status.value,
         connected_at=connection.connected_at,
         last_sync_at=connection.last_sync_at,
+        # Apple Health never says what was allowed, so only the phone can tell for an Apple Watch.
+        nutrition_granted=(
+            NUTRITION_SCOPE in connection.granted_scopes
+            if connection.provider == GOOGLE_HEALTH_PROVIDER else None
+        ),
     )

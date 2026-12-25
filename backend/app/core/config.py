@@ -13,6 +13,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 ENV_FILE = BACKEND_DIR / ".env"
 
 
+NUTRITION_SCOPE = "https://www.googleapis.com/auth/googlehealth.nutrition.readonly"
 GOOGLE_HEALTH_SCOPES: tuple[str, ...] = (
     "openid",
     "email",
@@ -21,6 +22,7 @@ GOOGLE_HEALTH_SCOPES: tuple[str, ...] = (
     "https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly",
     "https://www.googleapis.com/auth/googlehealth.sleep.readonly",
     "https://www.googleapis.com/auth/googlehealth.profile.readonly",
+    NUTRITION_SCOPE,
 )
 
 

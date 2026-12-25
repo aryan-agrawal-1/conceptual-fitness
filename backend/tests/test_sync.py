@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.api.routes import sync as sync_routes
+from app.core.config import GOOGLE_HEALTH_SCOPES
 from app.core.security import encrypt_secret
 from app.google_health.client import GoogleHealthAPIError
 from app.google_health.data_types import MVP_SYNC_DATA_TYPES
@@ -128,7 +129,7 @@ def connected_account(session, health_id: str = "health-id") -> HealthConnection
         user_id=user.id,
         external_user_id=health_id,
         external_legacy_user_id=f"legacy-{health_id}",
-        granted_scopes=[],
+        granted_scopes=list(GOOGLE_HEALTH_SCOPES),
         encrypted_refresh_token=encrypt_secret("refresh-token"),
         status=ConnectionStatus.connected,
     )

@@ -247,6 +247,7 @@ def test_me_reports_no_health_connection_after_sign_in_only(client) -> None:
         "status": "disconnected",
         "connected_at": None,
         "last_sync_at": None,
+        "nutrition_granted": None,
     }
 
 

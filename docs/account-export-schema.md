@@ -4,7 +4,7 @@ Account exports are ZIP archives with a `manifest.json` and one JSON file for ea
 
 Schema version `1.0` supports:
 
-- `health_and_workouts.json`: imported source records, normalized health measurements and rollups, sleep, workouts, workout provenance, exercises, sets, favorites, routines, and match decisions.
+- `health_and_workouts.json`: imported source records, normalized health measurements and rollups, sleep, workouts, workout provenance, exercises, sets, favorites, routines, match decisions, and food and water logs with where each came from. A deleted log keeps its row without its values.
 - `journal.json`: user-entered daily context and journal/tag records.
 - `derived_insights.json`: summaries, personal baselines, scores with algorithm versions and inputs, strain targets, behaviour pattern runs and results with their algorithm and map versions, when each pattern was first shown, and daily briefs cached on the exporting device.
 - `personalization.json`: account identity and sign-in identities, profile and preferences, safe health connection metadata, and import coverage/provenance.

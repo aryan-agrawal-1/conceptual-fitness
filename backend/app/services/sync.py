@@ -88,13 +88,25 @@ class SyncWindow:
     end: date
 
 
+def permitted_data_types(
+    account: HealthConnection, data_types: tuple[str, ...] | None = None
+) -> tuple[str, ...]:
+    """Leaves out types whose permission was added after the account was connected, or was declined."""
+    return tuple(
+        data_type
+        for data_type in data_types or MVP_SYNC_DATA_TYPES
+        if DATA_TYPE_SPECS[data_type].optional_scope in {None, *account.granted_scopes}
+    )
+
+
 def sync_window_from_cursors(
     session: Session,
     *,
     account: HealthConnection,
-    data_types: tuple[str, ...] = MVP_SYNC_DATA_TYPES,
+    data_types: tuple[str, ...] | None = None,
     today: date | None = None,
 ) -> SyncWindow:
+    data_types = permitted_data_types(account, data_types)
     end = today or _local_today(session, account)
     initial_start = end - timedelta(days=INITIAL_BACKFILL_DAYS - 1)
     cursors = session.scalars(
@@ -134,7 +146,7 @@ async def sync_google_health_range(
     account: HealthConnection,
     start: date,
     end: date,
-    data_types: tuple[str, ...] = MVP_SYNC_DATA_TYPES,
+    data_types: tuple[str, ...] | None = None,
     client: GoogleHealthClient | None = None,
     now: datetime | None = None,
     historical_cursor: HistoricalBackfill | None = None,
@@ -170,7 +182,7 @@ async def sync_google_health_range(
         successful_types: list[str] = []
         sync_now = now or utcnow()
 
-        for data_type in data_types:
+        for data_type in permitted_data_types(account, data_types):
             if not account_is_available_for_sync(session, account):
                 raise RuntimeError("Google account is not connected")
             spec = DATA_TYPE_SPECS[data_type]
@@ -248,37 +260,26 @@ async def sync_google_health_range(
 def prepare_historical_backfill(
     session: Session, *, account: HealthConnection
 ) -> list[HistoricalBackfill]:
-    existing = session.scalar(
+    existing: dict[str, HistoricalBackfill] = {}
+    for row in session.scalars(
         select(HistoricalBackfill)
         .where(HistoricalBackfill.connection_id == account.id)
-        .order_by(HistoricalBackfill.range_end.desc())
-        .limit(1)
-    )
-    end = existing.range_end if existing else _local_today(session, account)
-    start = (
-        existing.range_start
-        if existing
-        else end - timedelta(days=HISTORICAL_BACKFILL_DAYS - 1)
-    )
+        .order_by(HistoricalBackfill.range_end)
+    ):
+        existing[row.data_type] = row
+    today = _local_today(session, account)
     cursors = {cursor.data_type: cursor for cursor in session.scalars(
         select(SyncCursor).where(SyncCursor.connection_id == account.id)
     )}
     rows: list[HistoricalBackfill] = []
-    for data_type in MVP_SYNC_DATA_TYPES:
-        row = session.scalar(
-            select(HistoricalBackfill).where(
-                HistoricalBackfill.connection_id == account.id,
-                HistoricalBackfill.data_type == data_type,
-                HistoricalBackfill.range_start == start,
-                HistoricalBackfill.range_end == end,
-            )
-        )
+    for data_type in permitted_data_types(account):
+        row = existing.get(data_type)
         if row is None:
             row = HistoricalBackfill(
                 connection_id=account.id,
                 data_type=data_type,
-                range_start=start,
-                range_end=end,
+                range_start=today - timedelta(days=HISTORICAL_BACKFILL_DAYS - 1),
+                range_end=today,
             )
             session.add(row)
         cursor = cursors.get(data_type)
@@ -288,12 +289,12 @@ def prepare_historical_backfill(
             and cursor is not None and cursor.status == SyncStatus.succeeded
             and cursor.last_page_token is None
             and cursor.last_successful_start is not None
-            and cursor.last_successful_start <= start
-            and cursor.last_successful_end is not None and cursor.last_successful_end >= end
+            and cursor.last_successful_start <= row.range_start
+            and cursor.last_successful_end is not None and cursor.last_successful_end >= row.range_end
         ):
             row.status = SyncStatus.succeeded
-            row.last_successful_start = start
-            row.last_successful_end = end
+            row.last_successful_start = row.range_start
+            row.last_successful_end = row.range_end
             row.completed_at = account.last_sync_at
             row.last_error = None
         rows.append(row)
