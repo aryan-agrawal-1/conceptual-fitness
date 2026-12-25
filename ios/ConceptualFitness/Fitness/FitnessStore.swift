@@ -1,6 +1,19 @@
 import Foundation
 import SwiftUI
 
+/// The workout in progress is saved in one file, so every screen has to change it through the same store.
+@MainActor
+final class SharedFitnessStore: ObservableObject {
+    private let authStore: AuthStore
+    private let userID: String
+    private(set) lazy var store = FitnessStore(authStore: authStore, userID: userID, restoringOverview: true)
+
+    init(authStore: AuthStore, userID: String) {
+        self.authStore = authStore
+        self.userID = userID
+    }
+}
+
 @MainActor
 final class FitnessStore: ObservableObject {
     enum LoadState: Equatable {
@@ -105,8 +118,8 @@ final class FitnessStore: ObservableObject {
         return true
     }
 
-    func startRoutine(_ routine: FitnessRoutine) async {
-        guard draft == nil else { return }
+    func startRoutine(_ routine: FitnessRoutine) async -> Bool {
+        guard canOpenDraft() else { return false }
         var local = LocalWorkoutDraft(startTime: Date())
         local.routineID = routine.id
         local.title = routine.name
@@ -114,16 +127,31 @@ final class FitnessStore: ObservableObject {
         draft = local
         persist()
         Task { await loadPreviousSets() }
+        // Saving, finishing and discarding all wait for the upload, so none can run before the server's id is known.
+        let started = local
+        let task = Task { await requestStart(of: routine, as: started) }
+        uploadTask = task
+        await task.value
+        return draft?.clientID == started.clientID
+    }
+
+    private func requestStart(of routine: FitnessRoutine, as started: LocalWorkoutDraft) async {
+        isSyncing = true
+        defer {
+            uploadTask = nil
+            isSyncing = completionTask != nil
+        }
         do {
-            let remote = try await client.startRoutine(id: routine.id, clientID: local.clientID)
-            var merged = local
-            merged.serverID = remote.id
-            merged.revision = remote.revision
-            merged.isSynced = true
-            if !remote.exercises.isEmpty {
-                merged.exercises = remote.exercises.map(LocalWorkoutExercise.init)
+            let remote = try await client.startRoutine(id: routine.id, clientID: started.clientID)
+            guard var current = draft, current.clientID == started.clientID else { return }
+            let isUnedited = current == started
+            if isUnedited, !remote.exercises.isEmpty {
+                current.exercises = remote.exercises.map(LocalWorkoutExercise.init)
             }
-            draft = merged
+            current.isSynced = isUnedited
+            current.serverID = remote.id
+            current.revision = remote.revision
+            draft = current
             syncFailed = false
             syncMessage = nil
             persist()
@@ -154,10 +182,11 @@ final class FitnessStore: ObservableObject {
         _ = try? await client.searchExercises(query: "")
     }
 
-    func repeatWorkout(_ workout: FitnessWorkout) async {
-        guard draft == nil else { return }
+    func repeatWorkout(_ workout: FitnessWorkout) async -> Bool {
+        guard canOpenDraft() else { return false }
         do {
             let detail = try await client.loadWorkout(id: workout.id)
+            guard canOpenDraft() else { return false }
             var repeated = LocalWorkoutDraft(startTime: Date())
             repeated.title = detail.customTitle
             repeated.exercises = detail.exercises.map { exercise in
@@ -169,21 +198,37 @@ final class FitnessStore: ObservableObject {
             persist()
             scheduleSync()
             Task { await loadPreviousSets() }
+            return true
         } catch {
             syncMessage = "Couldn’t load that workout to repeat."
+            return false
         }
     }
 
-    func editWorkout(_ workout: FitnessWorkout) async {
-        guard draft == nil else { return }
+    func editWorkout(_ workout: FitnessWorkout) async -> Bool {
+        guard canOpenDraft() else { return false }
         do {
             let detail = try await client.loadWorkout(id: workout.id)
+            guard canOpenDraft() else { return false }
             draft = LocalWorkoutDraft(workout: detail)
             persist()
             Task { await loadPreviousSets() }
+            return true
         } catch {
             syncMessage = "Couldn’t open that workout for editing."
+            return false
         }
+    }
+
+    func takeMessage() -> String? {
+        defer { syncMessage = nil }
+        return syncMessage
+    }
+
+    private func canOpenDraft() -> Bool {
+        guard draft != nil else { return true }
+        syncMessage = "Finish or discard your current workout first."
+        return false
     }
 
     func merge(_ suggestion: FitnessMatchSuggestion) async {

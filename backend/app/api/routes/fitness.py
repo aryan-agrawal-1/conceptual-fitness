@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Query, status
@@ -18,6 +18,7 @@ from app.models import (
     ExerciseCatalogItem,
     ExerciseFavorite,
     RoutineExercise,
+    User,
     UserProfile,
     Workout,
     WorkoutExercise,
@@ -176,10 +177,18 @@ class CustomExerciseWrite(BaseModel):
     default_rest_seconds: int | None = Field(default=None, ge=0, le=7200)
 
 
+class CatalogTraits(NamedTuple):
+    is_unilateral: bool | None
+    equipment: str | None
+
+
+CATALOG_TRAITS = (ExerciseCatalogItem.is_unilateral, ExerciseCatalogItem.equipment)
+
+
 @dataclass
 class WorkoutDetails:
     sources: dict[str, list[WorkoutSource]] = field(default_factory=dict)
-    exercises: dict[str, list[tuple[WorkoutExercise, bool]]] = field(default_factory=dict)
+    exercises: dict[str, list[tuple[WorkoutExercise, CatalogTraits]]] = field(default_factory=dict)
     sets: dict[str, list[WorkoutSet]] = field(default_factory=dict)
 
 
@@ -572,6 +581,7 @@ def start_routine(
     session: DbSession,
     user: CurrentUser,
 ) -> dict[str, Any]:
+    _wait_for_other_saves(session, user.id)
     routine = _user_routine(session, user.id, routine_id)
     existing = _workout_by_client_id(session, user.id, client_id)
     if existing is not None:
@@ -641,6 +651,7 @@ def create_workout(
     session: DbSession,
     user: CurrentUser,
 ) -> dict[str, Any]:
+    _wait_for_other_saves(session, user.id)
     existing = _workout_by_client_id(session, user.id, payload.client_id)
     if existing is not None:
         if _is_repeated_create(existing, payload):
@@ -688,6 +699,7 @@ def update_workout(
     session: DbSession,
     user: CurrentUser,
 ) -> dict[str, Any]:
+    _wait_for_other_saves(session, user.id)
     workout = _user_workout(session, user.id, workout_id)
     if workout.revision != payload.revision and not _is_repeated_update(workout, payload):
         raise HTTPException(
@@ -700,6 +712,7 @@ def update_workout(
 
 @router.delete("/workouts/{workout_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_workout(workout_id: str, session: DbSession, user: CurrentUser) -> None:
+    _wait_for_other_saves(session, user.id)
     workout = _user_workout(session, user.id, workout_id)
     workout.deleted_at = utcnow()
     workout.status = "deleted"
@@ -792,6 +805,7 @@ def merge_workouts(
     session: DbSession,
     user: CurrentUser,
 ) -> dict[str, Any]:
+    _wait_for_other_saves(session, user.id)
     target = _user_workout(session, user.id, workout_id)
     other = _user_workout(session, user.id, other_workout_id)
     attach_source_to_workout(session, source_workout=other, target_workout=target)
@@ -1080,8 +1094,8 @@ def _workout_details(session: DbSession, workouts: list[Workout]) -> WorkoutDeta
         .options(defer(WorkoutSource.payload))
     ).all():
         details.sources.setdefault(source.workout_id, []).append(source)
-    for exercise, is_unilateral, set_row in session.execute(
-        select(WorkoutExercise, ExerciseCatalogItem.is_unilateral, WorkoutSet)
+    for exercise, set_row, *traits in session.execute(
+        select(WorkoutExercise, WorkoutSet, *CATALOG_TRAITS)
         .outerjoin(ExerciseCatalogItem, WorkoutExercise.exercise_id == ExerciseCatalogItem.id)
         .outerjoin(WorkoutSet, WorkoutSet.workout_exercise_id == WorkoutExercise.id)
         .where(WorkoutExercise.workout_id.in_(workout_ids))
@@ -1090,7 +1104,7 @@ def _workout_details(session: DbSession, workouts: list[Workout]) -> WorkoutDeta
         if exercise.id not in details.sets:
             details.sets[exercise.id] = []
             details.exercises.setdefault(exercise.workout_id, []).append(
-                (exercise, bool(is_unilateral))
+                (exercise, CatalogTraits(*traits))
             )
         if set_row is not None:
             details.sets[exercise.id].append(set_row)
@@ -1113,7 +1127,7 @@ def _build_workout_payload(
     completed_set_count = 0
     volume_kg = 0.0
     muscle_counts: dict[str, float] = {}
-    for exercise, is_unilateral in exercise_rows:
+    for exercise, traits in exercise_rows:
         sets = details.sets[exercise.id]
         completed = [item for item in sets if item.status == "completed"]
         completed_set_count += len(completed)
@@ -1128,7 +1142,7 @@ def _build_workout_payload(
                 muscle_counts[muscle] = muscle_counts.get(muscle, 0) + len(completed) * 0.5
         exercises.append(
             {
-                **_exercise_identity(exercise, is_unilateral),
+                **_exercise_identity(exercise, traits),
                 "primary_muscles": exercise.primary_muscles,
                 "secondary_muscles": exercise.secondary_muscles,
                 "rest_seconds": exercise.rest_seconds,
@@ -1192,23 +1206,24 @@ def _set_payload(item: WorkoutSet) -> dict[str, Any]:
 
 def _exercise_identity(
     item: WorkoutExercise | RoutineExercise,
-    is_unilateral: bool,
+    traits: CatalogTraits,
 ) -> dict[str, Any]:
     return {
         "id": item.id,
         "exercise_id": item.exercise_id,
         "name": item.name_snapshot,
         "measurement_schema": item.measurement_schema,
-        "is_unilateral": is_unilateral,
+        "is_unilateral": bool(traits.is_unilateral),
+        "equipment": traits.equipment,
         "order_index": item.order_index,
         "group_id": item.group_id,
     }
 
 
 def _active_routine_payloads(session: DbSession, user_id: str) -> list[dict[str, Any]]:
-    routines: dict[str, tuple[WorkoutRoutine, list[tuple[RoutineExercise, bool]]]] = {}
-    for routine, exercise, is_unilateral in session.execute(
-        select(WorkoutRoutine, RoutineExercise, ExerciseCatalogItem.is_unilateral)
+    routines: dict[str, tuple[WorkoutRoutine, list[tuple[RoutineExercise, CatalogTraits]]]] = {}
+    for routine, exercise, *traits in session.execute(
+        select(WorkoutRoutine, RoutineExercise, *CATALOG_TRAITS)
         .outerjoin(RoutineExercise, RoutineExercise.routine_id == WorkoutRoutine.id)
         .outerjoin(ExerciseCatalogItem, RoutineExercise.exercise_id == ExerciseCatalogItem.id)
         .where(
@@ -1223,25 +1238,25 @@ def _active_routine_payloads(session: DbSession, user_id: str) -> list[dict[str,
     ).all():
         _, exercises = routines.setdefault(routine.id, (routine, []))
         if exercise is not None:
-            exercises.append((exercise, bool(is_unilateral)))
+            exercises.append((exercise, CatalogTraits(*traits)))
     return [_build_routine_payload(routine, exercises) for routine, exercises in routines.values()]
 
 
 def _routine_payload(session: DbSession, routine: WorkoutRoutine) -> dict[str, Any]:
     rows = session.execute(
-        select(RoutineExercise, ExerciseCatalogItem.is_unilateral)
+        select(RoutineExercise, *CATALOG_TRAITS)
         .outerjoin(ExerciseCatalogItem, RoutineExercise.exercise_id == ExerciseCatalogItem.id)
         .where(RoutineExercise.routine_id == routine.id)
         .order_by(RoutineExercise.order_index)
     ).all()
     return _build_routine_payload(
-        routine, [(exercise, bool(is_unilateral)) for exercise, is_unilateral in rows]
+        routine, [(exercise, CatalogTraits(*traits)) for exercise, *traits in rows]
     )
 
 
 def _build_routine_payload(
     routine: WorkoutRoutine,
-    exercises: list[tuple[RoutineExercise, bool]],
+    exercises: list[tuple[RoutineExercise, CatalogTraits]],
 ) -> dict[str, Any]:
     return {
         "id": routine.id,
@@ -1252,12 +1267,12 @@ def _build_routine_payload(
         "last_performed_at": routine.last_performed_at,
         "exercises": [
             {
-                **_exercise_identity(item, is_unilateral),
+                **_exercise_identity(item, traits),
                 **_column_values(item, RoutineTargets.model_fields),
                 "rest_seconds": item.rest_seconds,
                 "notes": item.notes,
             }
-            for item, is_unilateral in exercises
+            for item, traits in exercises
         ],
     }
 
@@ -1295,6 +1310,15 @@ def _exercise_payload(
         "use_count": use_count,
         "last_used_at": last_used_at,
     }
+
+
+def _wait_for_other_saves(session: DbSession, user_id: str) -> None:
+    """Call before reading a workout to change it, so its revision can't be out of date.
+
+    This is the lock the score rebuild takes, so taking it first also keeps two saves from
+    each waiting for the other.
+    """
+    session.execute(select(User.id).where(User.id == user_id).with_for_update())
 
 
 def _user_workout(session: DbSession, user_id: str, workout_id: str) -> Workout:

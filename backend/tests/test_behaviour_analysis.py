@@ -11,8 +11,10 @@ from app.services import behaviour_map
 from app.services.behaviour_map import (
     BEHAVIOUR_MAP_V1, FORMULA_INPUTS, PHYSIOLOGY, unmapped_journal_inputs,
 )
-from app.services.behaviour_series import Answer, MainSleep, UserData, turned_off_inputs
-from app.services.behaviour_stats import benjamini_hochberg, gls_ar1, shrink
+from app.services.behaviour_series import (
+    Answer, MainSleep, UserData, WorkoutDay, exposure_for, hours_before_bed, turned_off_inputs,
+)
+from app.services.behaviour_stats import FitUnavailable, benjamini_hochberg, gls_ar1, ols, shrink
 
 
 END = date(2026, 10, 31)
@@ -106,6 +108,65 @@ def test_ar1_fit_keeps_false_positives_near_nominal_with_gaps() -> None:
         design = np.column_stack([np.ones(90), exposure, days / 30])[keep]
         rejections += gls_ar1(outcome[keep], design, days[keep], (1,)).p_value < 0.05
     assert rejections / 200 < 0.09
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_an_outcome_without_variation_of_its_own_is_never_tested(seed) -> None:
+    rng = np.random.default_rng(seed)
+    days = np.arange(40)
+    design = np.column_stack([np.ones(40), rng.integers(0, 2, 40), days / 30, rng.normal(size=40)])
+    for outcome in (np.zeros(40), np.full(40, 3.0), np.full(40, 0.1), 55 + days / 7):
+        with pytest.raises(FitUnavailable):
+            gls_ar1(outcome, design, days, (1,))
+        with pytest.raises(FitUnavailable):
+            ols(outcome, design, (1,))
+
+
+def test_an_outcome_fully_explained_by_the_exposure_is_still_a_link() -> None:
+    days = np.arange(40)
+    exposure = days % 3 == 0
+    fit = gls_ar1(4.0 - 2 * exposure, np.column_stack([np.ones(40), exposure]), days, (1,))
+    assert fit.estimates[0] == pytest.approx(-2)
+    assert fit.p_value < 1e-20
+
+
+def test_an_unchanging_rating_shows_no_link() -> None:
+    for seed in range(5):
+        fixture = Fixture(seed=seed)
+        for day in fixture.data.days():
+            fixture.alcohol(day, 3 if fixture.rng.random() < 0.4 else 0)
+            fixture.answer(day, "mood", 3)
+        ratings = [result for (pair, _), result in results_for(fixture.finish()).items()
+                   if pair.startswith("alcohol:mood")]
+        assert ratings
+        assert {result.stage for result in ratings} == {"suppressed"}
+
+
+@pytest.mark.parametrize(("clock", "bedtime", "expected"), [
+    (time(8), time(23), 15),
+    (time(14), time(23), 9),
+    (time(22, 30), time(23), 0.5),
+    (time(0, 30), time(23), -1.5),
+    (time(0, 30), time(1), 0.5),
+    (time(9), time(1), 16),
+    (time(5, 30), time(21, 30), 16),
+])
+def test_hours_before_bed_reads_mornings_as_before_bed(clock, bedtime, expected) -> None:
+    bed = ((bedtime.hour - 12) % 24) * 60 + bedtime.minute
+    assert hours_before_bed(clock, bed) == expected
+
+
+@pytest.mark.parametrize(("ended", "expected"), [
+    (moment(END, 7, 30), 15.5),
+    (moment(END, 4, 45), 18.25),
+    (moment(END, 22), 1),
+    (moment(END + timedelta(days=1), 0, 30), -1.5),
+])
+def test_a_workout_is_timed_against_the_bedtime_after_it(ended, expected) -> None:
+    data = UserData(zone=ZoneInfo("UTC"), start=END, end=END)
+    data.workouts[END].append(WorkoutDay(minutes=40, end=ended, strength=False))
+    definition = BEHAVIOUR_MAP_V1.input("workout_end_before_bed")
+    assert exposure_for(data, definition, 11 * 60, BEHAVIOUR_MAP_V1).values == {END: (expected,)}
 
 
 def test_benjamini_hochberg_and_shrinkage() -> None:

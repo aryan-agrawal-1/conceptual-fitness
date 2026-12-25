@@ -5,7 +5,7 @@ struct WorkoutDetailView: View {
     let workoutID: String
     let client: DashboardAPIClient
 
-    @StateObject private var fitnessStore: FitnessStore
+    @EnvironmentObject private var sharedFitness: SharedFitnessStore
     @State private var loadState: AsyncLoadState<WorkoutDetail>
     @State private var showEditor = false
     @State private var isPreparingAction = false
@@ -17,9 +17,9 @@ struct WorkoutDetailView: View {
         self.workoutID = workoutID
         self.client = client
         _loadState = State(initialValue: Self.cachedState(workoutID: workoutID, client: client))
-        let authStore = client.authStore ?? AuthStore(baseURL: client.baseURL, session: client.session)
-        _fitnessStore = StateObject(wrappedValue: FitnessStore(authStore: authStore, userID: client.userID ?? "preview"))
     }
+
+    private var fitnessStore: FitnessStore { sharedFitness.store }
 
     var body: some View {
         ZStack {
@@ -128,17 +128,15 @@ struct WorkoutDetailView: View {
 
         isPreparingAction = true
         Task {
-            if repeating {
-                await fitnessStore.repeatWorkout(workout)
-            } else {
-                await fitnessStore.editWorkout(workout)
-            }
+            let isReady = repeating
+                ? await fitnessStore.repeatWorkout(workout)
+                : await fitnessStore.editWorkout(workout)
             isPreparingAction = false
-            if fitnessStore.draft != nil {
+            if isReady {
                 showEditor = true
             } else {
                 logger.error("Workout \(repeating ? "repeat" : "edit") request failed")
-                actionMessage = fitnessStore.syncMessage ?? "This workout could not be opened. Try again."
+                actionMessage = fitnessStore.takeMessage() ?? "This workout could not be opened. Try again."
             }
         }
     }

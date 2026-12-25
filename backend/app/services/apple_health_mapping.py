@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from statistics import mean, median
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import Session
 
-from app.models import HealthConnection, MetricSample, RawHealthRecord, SleepSession
+from app.core.security import aware
+from app.models import HealthConnection, MetricSample, RawHealthRecord, SleepSession, User
 from app.services.health_dates import get_or_create_profile, local_date_for_profile, timezone_for_profile
 from app.services.hrv import HRV_METRIC, SDNN
 from app.services.metric_rollups import HighVolumeRecord, replace_high_volume_rollups
@@ -27,6 +28,17 @@ WRIST_TEMPERATURE_METRIC = "wrist_temperature"
 SKIN_TEMPERATURE_VARIATION = "skin_temperature_variation"
 WATCH_PRODUCT_PREFIX = "Watch"
 SLEEP_SESSION_GAP = timedelta(minutes=30)
+NIGHT_MARGIN = timedelta(days=1)
+WHOLE_NIGHT_MARGIN = timedelta(days=2)
+NIGHT_FIELDS = (
+    "civil_date",
+    "minutes_asleep",
+    "minutes_awake",
+    "minutes_in_sleep_period",
+    "stages_summary",
+    "stages",
+    "is_main_sleep",
+)
 TEMPERATURE_REFERENCE_DAYS = 60
 TEMPERATURE_MIN_REFERENCE_NIGHTS = 5
 NIGHTLY_WINDOW_METRICS = ("respiratory_rate", "oxygen_saturation")
@@ -143,31 +155,88 @@ def normalize_apple_workout(session: Session, connection: HealthConnection, reco
     return True
 
 
-def rebuild_apple_health_derived(session: Session, *, user_id: str, start: date, end: date) -> date:
+def rebuild_apple_health_derived(
+    session: Session, *, user_id: str, start: date, end: date
+) -> tuple[date, date]:
+    """Rebuilds what is derived from raw records and returns the dates whose summaries are now stale."""
+    session.execute(select(User.id).where(User.id == user_id).with_for_update())
     rebuild_apple_activity_rollups(session, user_id=user_id, start=start, end=end)
-    rebuild_apple_sleep_sessions(session, user_id=user_id, start=start, end=end)
-    return rebuild_wrist_temperature_variation(session, user_id=user_id, start=start, end=end)
+    changed_nights = rebuild_apple_sleep_sessions(session, user_id=user_id, start=start, end=end)
+    last = rebuild_wrist_temperature_variation(session, user_id=user_id, start=start, end=end)
+    return min({start} | changed_nights), max({last} | changed_nights)
 
 
-def rebuild_apple_sleep_sessions(session: Session, *, user_id: str, start: date, end: date) -> int:
+def rebuild_apple_sleep_sessions(session: Session, *, user_id: str, start: date, end: date) -> set[date]:
+    """Rebuilds the nights around the range and returns the wake dates that changed.
+
+    A night is dated by when it ends, so a segment from the evening before, or a record dated in
+    an earlier time zone, can belong to a night on a neighbouring date.
+    """
+    profile = get_or_create_profile(session, user_id)
+    zone = timezone_for_profile(profile)
+    rebuild_from = datetime.combine(start - NIGHT_MARGIN, time.min, zone).astimezone(UTC)
+    rebuild_until = datetime.combine(end + timedelta(days=1) + NIGHT_MARGIN, time.min, zone).astimezone(UTC)
+
+    def overlaps_rebuild(item: SleepSession) -> bool:
+        return aware(item.start_time) < rebuild_until and aware(item.end_time) > rebuild_from
+
+    segments = _watch_sleep_segments(
+        session, user_id, rebuild_from - WHOLE_NIGHT_MARGIN, rebuild_until + WHOLE_NIGHT_MARGIN
+    )
+    nights = [
+        sleep_session_from_segments(user_id, group, local_date_for_profile(profile, group[-1].end_time))
+        for group in group_segments(segments)
+    ]
+    nights = [night for night in nights if night is not None]
+    longest_by_date: dict[date, SleepSession] = {}
+    for night in nights:
+        current = longest_by_date.get(night.civil_date)
+        if current is None or night.minutes_asleep > current.minutes_asleep:
+            longest_by_date[night.civil_date] = night
+    for night in nights:
+        night.is_main_sleep = longest_by_date[night.civil_date] is night
+
+    rebuilt = {night.raw_record_id: night for night in nights if overlaps_rebuild(night)}
+    stored = session.scalars(
+        select(SleepSession)
+        .join(RawHealthRecord, RawHealthRecord.id == SleepSession.raw_record_id)
+        .where(
+            SleepSession.user_id == user_id,
+            RawHealthRecord.data_type == SLEEP_ANALYSIS,
+            RawHealthRecord.source_platform == APPLE_HEALTH_PLATFORM,
+            or_(
+                and_(SleepSession.start_time < rebuild_until, SleepSession.end_time > rebuild_from),
+                SleepSession.raw_record_id.in_(list(rebuilt)),
+            ),
+        )
+    ).all()
+    outdated = []
+    for night in stored:
+        replacement = rebuilt.get(night.raw_record_id)
+        if replacement is not None and _is_same_night(night, replacement):
+            del rebuilt[night.raw_record_id]
+        else:
+            outdated.append(night)
+    changed_dates = {night.civil_date for night in [*outdated, *rebuilt.values()] if night.civil_date}
+    session.execute(delete(SleepSession).where(SleepSession.id.in_([night.id for night in outdated])))
+    session.add_all(rebuilt.values())
+    session.flush()
+    return changed_dates
+
+
+def _watch_sleep_segments(
+    session: Session, user_id: str, start: datetime, end: datetime
+) -> list[RawHealthRecord]:
     records = session.scalars(
         select(RawHealthRecord).where(
             RawHealthRecord.user_id == user_id,
             RawHealthRecord.data_type == SLEEP_ANALYSIS,
             RawHealthRecord.source_platform == APPLE_HEALTH_PLATFORM,
-            RawHealthRecord.civil_date >= start - timedelta(days=1),
-            RawHealthRecord.civil_date <= end + timedelta(days=1),
+            RawHealthRecord.start_time < end,
+            RawHealthRecord.end_time > start,
         )
     ).all()
-    session.execute(
-        delete(SleepSession).where(
-            SleepSession.user_id == user_id,
-            SleepSession.raw_record_id.in_([record.id for record in records]),
-            SleepSession.civil_date >= start,
-            SleepSession.civil_date <= end,
-        )
-    )
-    segments = sorted(
+    return sorted(
         (
             record
             for record in records
@@ -176,22 +245,13 @@ def rebuild_apple_sleep_sessions(session: Session, *, user_id: str, start: date,
         ),
         key=lambda record: (record.start_time, record.end_time),
     )
-    profile = get_or_create_profile(session, user_id)
-    sessions = [
-        sleep_session_from_segments(user_id, group, local_date_for_profile(profile, group[-1].end_time))
-        for group in group_segments(segments)
-    ]
-    sessions = [sleep for sleep in sessions if sleep is not None and start <= sleep.civil_date <= end]
-    longest_by_night: dict[date, SleepSession] = {}
-    for sleep in sessions:
-        current = longest_by_night.get(sleep.civil_date)
-        if current is None or (sleep.minutes_asleep or 0) > (current.minutes_asleep or 0):
-            longest_by_night[sleep.civil_date] = sleep
-    for sleep in sessions:
-        sleep.is_main_sleep = longest_by_night[sleep.civil_date] is sleep
-    session.add_all(sessions)
-    session.flush()
-    return len(sessions)
+
+
+def _is_same_night(stored: SleepSession, rebuilt: SleepSession) -> bool:
+    return (aware(stored.start_time), aware(stored.end_time)) == (
+        aware(rebuilt.start_time),
+        aware(rebuilt.end_time),
+    ) and all(getattr(stored, name) == getattr(rebuilt, name) for name in NIGHT_FIELDS)
 
 
 def group_segments(segments: list[RawHealthRecord]) -> list[list[RawHealthRecord]]:

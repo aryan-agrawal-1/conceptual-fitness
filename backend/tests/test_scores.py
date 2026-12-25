@@ -10,6 +10,7 @@ from app.db.session import engine
 from app.main import app
 from app.models import (
     DailyBaseline,
+    DailyContext,
     DailyScore,
     DailySummary,
     ExerciseCatalogItem,
@@ -769,6 +770,101 @@ def test_strain_uses_session_rpe_only_for_uncovered_cardio(session, user) -> Non
     assert strain.components["muscular_load"]["load_points"] == 0
 
 
+def test_strain_counts_a_duplicate_workout_once_when_heart_rate_covers_it(session, user) -> None:
+    day = date.today() - timedelta(days=1)
+    _add_summary(session, user, day)
+    _add_hr_workout(session, user, day)
+    alone = _rebuilt_strain(session, user, day).value
+
+    _add_workout(session, user, _dt(day, 7), 30, "running", session_rpe=8)
+    session.expire_all()
+    strain = _rebuilt_strain(session, user, day)
+
+    assert alone > 0
+    assert strain.value == alone
+    assert strain.components["rpe_load"]["load_points"] == 0
+    assert strain.components["cardio_load"]["workout_coverage_ratio"] >= 0.9
+
+
+@pytest.mark.parametrize(
+    ("second_start", "expected"),
+    [pytest.param(8, 42, id="same_time"), pytest.param(9, 84, id="separate"), pytest.param(8.5, 63, id="half")],
+)
+def test_strain_counts_overlapping_rated_minutes_once(session, user, second_start, expected) -> None:
+    day = date.today() - timedelta(days=1)
+    _add_workout(session, user, _dt(day, 8), 60, "running", session_rpe=7)
+    second = _dt(day, 0) + timedelta(hours=second_start)
+    _add_workout(session, user, second, 60, "running", session_rpe=7)
+
+    assert _rebuilt_strain(session, user, day).value == expected
+
+
+def test_strain_takes_a_partly_counted_overlap_off_once(session, user) -> None:
+    day = date.today() - timedelta(days=1)
+    _add_summary(session, user, day)
+    _add_workout(session, user, _dt(day, 8), 120, "running", session_rpe=7)
+    watch = _add_workout(session, user, _dt(day, 9), 60, "running")
+    watch.raw_summary = {"heartRateZones": [{"minutes": 0}, {"minutes": 0}, {"minutes": 60}]}
+    session.add_all(_heart_rates(user, _dt(day, 9), [150] * 49))
+    session.flush()
+    session.expire_all()
+
+    components = _rebuilt_strain(session, user, day).components
+
+    assert components["source_zone_load"]["workout_load_points"] > 0
+    assert components["rpe_load"]["load_points"] == pytest.approx(42, abs=0.8)
+
+
+def test_strain_counts_overlapping_provider_zones_once(session, user) -> None:
+    day = date.today() - timedelta(days=1)
+    zones = {"heartRateZones": [{"minutes": 0}, {"minutes": 0}, {"minutes": 30}]}
+    _add_workout(session, user, _dt(day, 8), 30, "running").raw_summary = zones
+    alone = _rebuilt_strain(session, user, day).value
+
+    _add_workout(session, user, _dt(day, 8), 30, "running", session_rpe=7).raw_summary = zones
+    session.expire_all()
+
+    assert alone > 0
+    assert _rebuilt_strain(session, user, day).value == alone
+
+
+def test_strain_estimates_a_duplicate_strength_workout_once(session, user) -> None:
+    day = date.today() - timedelta(days=1)
+    _add_workout(session, user, _dt(day, 18), 60, "strength")
+    _add_workout(session, user, _dt(day, 18), 60, "strength_training")
+
+    strain = _rebuilt_strain(session, user, day)
+
+    assert strain.value == 23.1
+    assert len(strain.components["muscular_load"]["workouts"]) == 1
+    assert len(strain.components["workout_contributions"]) == 2
+
+
+def test_strain_prefers_logged_sets_to_an_overlapping_strength_estimate(session) -> None:
+    user = _user_with_profile(session, weight_kg=80)
+    day = date.today() - timedelta(days=1)
+    catalog = ExerciseCatalogItem(
+        source="custom",
+        name="Back Squat",
+        mechanic="compound",
+        primary_muscles=["quadriceps"],
+        secondary_muscles=[],
+        measurement_schema="reps_load",
+    )
+    session.add(catalog)
+    session.flush()
+    _add_workout(session, user, _dt(day, 17, 55), 60, "strength_training")
+    logged = _add_workout(session, user, _dt(day, 18), 45, "strength")
+    _add_exercise(session, logged, catalog, [{"reps": 5, "load_value": 100, "rir": 2}])
+
+    contributions = _rebuilt_strain(session, user, day).components["muscular_load"]["workouts"]
+
+    sources = {item["workout_id"]: item["source"] for item in contributions}
+    assert sources.pop(logged.id) == "detailed_sets"
+    assert set(sources.values()) == {"generic_category_prior"}
+    assert [item["active_minutes"] for item in contributions if item["workout_id"] != logged.id] == [5.2]
+
+
 def test_strain_calculates_detailed_muscular_set_dose(session) -> None:
     user = _user_with_profile(session, weight_kg=80)
     day = date.today() - timedelta(days=1)
@@ -817,6 +913,57 @@ def test_strain_generic_strength_uses_category_prior(session, user) -> None:
     assert muscular["category"] == "full_body"
     assert muscular["active_minutes"] == 21
     assert muscular["points_per_active_minute"] == 1.1
+
+
+GOOGLE_NIGHTS = (
+    {"sleep": {"interval": {"endUtcOffset": "-14400s"}}},
+    {"sleep": {"interval": {"endUtcOffset": "32400s"}}},
+)
+APPLE_NIGHTS = (
+    {"metadata": {"HKTimeZone": "America/New_York"}},
+    {"metadata": {"HKTimeZone": "Asia/Tokyo"}},
+)
+
+
+@pytest.mark.parametrize(
+    ("nights", "shift_hours"),
+    [
+        pytest.param(GOOGLE_NIGHTS, 13, id="google"),
+        pytest.param(APPLE_NIGHTS, 13, id="apple"),
+        pytest.param(({}, {}), None, id="unknown"),
+        pytest.param((GOOGLE_NIGHTS[0], {}), None, id="one_unknown"),
+        pytest.param((GOOGLE_NIGHTS[0], GOOGLE_NIGHTS[0]), None, id="at_home"),
+        pytest.param((APPLE_NIGHTS[0], {"metadata": {"HKTimeZone": "Not/AZone"}}), None, id="invalid"),
+    ],
+)
+def test_travel_is_detected_from_where_each_night_ended(session, user, nights, shift_hours) -> None:
+    day = date(2026, 6, 17)
+    for index, raw_json in enumerate(nights):
+        record = RawHealthRecord(
+            user_id=user.id,
+            connection_id=_connection(session, user).id,
+            data_type="sleep",
+            source_record_id=f"night-{index}",
+            raw_json=raw_json,
+            content_hash=str(index),
+        )
+        session.add(record)
+        session.flush()
+        night = day - timedelta(days=1 - index)
+        _add_sleep(session, user, night)
+        session.flush()
+        sleep = session.scalar(select(SleepSession).where(SleepSession.civil_date == night))
+        sleep.raw_record_id = record.id
+    session.commit()
+    session.expire_all()
+
+    for _ in range(2):
+        _rebuild(session, user, day, day)
+
+    contexts = session.scalars(select(DailyContext)).all()
+    found = [(item.context_date, item.context_type, item.value["shift_hours"]) for item in contexts]
+    expected = [] if shift_hours is None else [(day, "travel_timezone_shift", shift_hours)]
+    assert found == expected
 
 
 def test_scores_api_rebuild_and_history(session, user, auth_headers) -> None:

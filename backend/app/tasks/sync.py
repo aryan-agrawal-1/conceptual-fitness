@@ -125,7 +125,7 @@ def historical_backfill(account_id: str, data_type: str | None = None) -> dict[s
 def rebuild_scores(user_id: str, start: str, end: str) -> dict[str, object]:
     first, last = date.fromisoformat(start), date.fromisoformat(end)
     with SessionLocal() as session:
-        last = rebuild_apple_health_derived(session, user_id=user_id, start=first, end=last)
+        first, last = rebuild_apple_health_derived(session, user_id=user_id, start=first, end=last)
         rebuild_daily_summaries(session, user_id=user_id, start=first, end=last)
         result = rebuild_derived_scores(session, user_id=user_id, start=first, end=last, include_dependents=True)
         session.commit()
@@ -154,7 +154,7 @@ def sync_all_connected_accounts() -> dict[str, object]:
                 if account_has_running_sync(session, account):
                     skipped[account.id] = "already_running"
                     continue
-                window = sync_window_from_cursors(session, account=account, today=date.today())
+                window = sync_window_from_cursors(session, account=account)
                 asyncio.run(
                     sync_google_health_range(
                         session,

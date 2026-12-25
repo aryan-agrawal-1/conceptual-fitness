@@ -23,7 +23,11 @@ from app.services.metric_rollups import (
     cleanup_high_volume_storage,
     replace_high_volume_rollups,
 )
-from app.services.normalization import _content_hash, upsert_raw_and_normalized
+from app.services.normalization import (
+    _content_hash,
+    high_volume_records_for_points,
+    upsert_raw_and_normalized,
+)
 from app.services.summaries import rebuild_daily_summaries
 from tests.google_points import civil, interval, sample_time
 
@@ -246,6 +250,28 @@ def test_normalizes_time_in_heart_rate_zone_interval_duration(session, ingest) -
     assert stored.metric == "time_in_heart_rate_zone"
     assert stored.value == 1200
     assert stored.unit == "seconds"
+
+
+@pytest.mark.parametrize(
+    ("data_type", "payload_key"),
+    [
+        ("steps", "steps"),
+        ("distance", "distance"),
+        ("active-energy-burned", "activeEnergyBurned"),
+        ("total-calories", "totalCalories"),
+        ("active-zone-minutes", "activeZoneMinutes"),
+    ],
+)
+def test_interval_without_a_value_is_not_stored_as_its_duration(
+    session, ingest, data_type, payload_key
+) -> None:
+    payload = {"interval": interval(DAY, "08:00:00", "09:00:00")}
+    point = {"dataSource": {"platform": "FITBIT"}, payload_key: payload}
+
+    ingest(data_type, payload_key, payload)
+
+    assert session.scalars(select(MetricInterval)).all() == []
+    assert high_volume_records_for_points(data_type=data_type, points=[point]) == []
 
 
 def test_normalizes_daily_rollup_interval(session, account, ingest) -> None:

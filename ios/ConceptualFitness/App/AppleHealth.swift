@@ -88,11 +88,12 @@ struct DeviceSampleUpload: Encodable, Equatable {
     var value: Double?
     var unit: String?
     var categoryValue: Int?
+    var metadata: [String: String]?
     let source: DeviceSampleSource
     var workout: DeviceWorkoutDetails?
 
     enum CodingKeys: String, CodingKey {
-        case id, start, end, value, unit, source, workout
+        case id, start, end, value, unit, metadata, source, workout
         case categoryValue = "category_value"
     }
 }
@@ -135,6 +136,9 @@ enum AppleHealthEncoder {
             upload.unit = type.unitLabel
         } else if let category = sample as? HKCategorySample {
             upload.categoryValue = category.value
+            if let timezone = category.metadata?[HKMetadataKeyTimeZone] as? String {
+                upload.metadata = [HKMetadataKeyTimeZone: timezone]
+            }
         } else if let workout = sample as? HKWorkout {
             upload.workout = DeviceWorkoutDetails(
                 activityType: activityName(workout.workoutActivityType),

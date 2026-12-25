@@ -15,6 +15,7 @@ struct AppShellView: View {
     @StateObject private var journalReminders: JournalReminders
     @StateObject private var patternsStore: PatternsStore
     @StateObject private var experimentStore: ExperimentStore
+    @StateObject private var fitnessStore: SharedFitnessStore
     @ObservedObject private var notificationRouter = JournalNotificationRouter.shared
     @State private var checkIn: JournalCheckInSelection?
 
@@ -31,6 +32,7 @@ struct AppShellView: View {
         _journalReminders = StateObject(wrappedValue: JournalReminders(userID: session.user.id))
         _patternsStore = StateObject(wrappedValue: PatternsStore(authStore: authStore))
         _experimentStore = StateObject(wrappedValue: ExperimentStore(authStore: authStore))
+        _fitnessStore = StateObject(wrappedValue: SharedFitnessStore(authStore: authStore, userID: session.user.id))
         #if DEBUG
         _selectedTab = State(
             initialValue: LaunchArguments.contains("-OpenInsightsTab")
@@ -79,6 +81,7 @@ struct AppShellView: View {
             JournalCheckInView(store: journalStore, reminders: journalReminders, day: $0.day)
         }
         .environmentObject(experimentStore)
+        .environmentObject(fitnessStore)
         .task { await experimentStore.load() }
         .task { await profileStore.load() }
         .task {
