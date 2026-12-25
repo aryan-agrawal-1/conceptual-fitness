@@ -74,16 +74,6 @@ class HighVolumeRecord:
     end_time: datetime | None = None
 
 
-@dataclass(frozen=True)
-class RollupPoint:
-    observed_at: datetime
-    civil_date: date | None
-    value: float
-    unit: str
-    source_platform: str | None = None
-    source_device: str | None = None
-
-
 @dataclass
 class _Aggregate:
     user_id: str
@@ -159,38 +149,6 @@ def replace_high_volume_rollups(
         daily = _daily_aggregates(user_id, records)
     _replace_daily_rollups(session, user_id, metric, affected_dates, daily)
     return len(records)
-
-
-def rollup_points_for_metric(
-    session: Session,
-    *,
-    user_id: str,
-    metric: str,
-    start: date,
-    end: date,
-) -> list[RollupPoint]:
-    rows = session.scalars(
-        select(MetricMinuteRollup)
-        .where(
-            MetricMinuteRollup.user_id == user_id,
-            MetricMinuteRollup.metric == metric,
-            MetricMinuteRollup.civil_date >= start,
-            MetricMinuteRollup.civil_date <= end,
-        )
-        .order_by(MetricMinuteRollup.bucket_start)
-    ).all()
-    return [
-        RollupPoint(
-            observed_at=row.bucket_start,
-            civil_date=row.civil_date,
-            value=float((row.sum_value if metric in SUM_METRICS else row.avg_value) or 0.0),
-            unit=row.unit,
-            source_platform=row.source_platform,
-            source_device=row.source_device,
-        )
-        for row in rows
-        if row.avg_value is not None
-    ]
 
 
 def cleanup_high_volume_storage(session: Session, *, today: date) -> dict[str, int]:
