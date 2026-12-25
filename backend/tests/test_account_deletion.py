@@ -203,7 +203,6 @@ def test_deletion_routes_revoke_old_access_and_issue_only_a_fresh_recovery_sessi
     scheduled = request_deletion(old_client, delete_grant)
 
     assert scheduled.status_code == 200
-    assert scheduled.json()["status"] == "pending"
     assert scheduled.json()["scheduled_for"] is not None
     assert old_client.get("/auth/me").status_code == 401
     assert client.post(
@@ -220,17 +219,12 @@ def test_deletion_routes_revoke_old_access_and_issue_only_a_fresh_recovery_sessi
     recovered = request_recovery(client, recovery_grant(session, user, device_key), device_key)
 
     assert recovered.status_code == 200
-    assert recovered.json()["status"] == "recovered"
     fresh_headers = {"Authorization": f"Bearer {recovered.json()['access_token']}"}
     assert client.get("/auth/me", headers=fresh_headers).status_code == 200
     assert old_client.get("/auth/me").status_code == 401
-    fresh_session = session.scalar(
-        select(AppSession).where(AppSession.id == recovered.json().get("session_id"))
-    )
-    if fresh_session is None:
-        fresh_session = session.scalars(
-            select(AppSession).where(AppSession.user_id == user.id).order_by(AppSession.created_at.desc())
-        ).first()
+    fresh_session = session.scalars(
+        select(AppSession).where(AppSession.user_id == user.id).order_by(AppSession.created_at.desc())
+    ).first()
     assert fresh_session.device_public_key == device_key.public_key
     session.refresh(account)
     assert account.status == ConnectionStatus.connected

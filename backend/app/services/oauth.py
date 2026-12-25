@@ -75,7 +75,6 @@ def store_oauth_state(
     user_id: str | None,
     device_public_key: str | None,
     source_session_id: str | None,
-    redirect_after: str | None = None,
 ) -> str:
     normalized_public_key = normalize_public_key(device_public_key) if device_public_key else None
     if purpose in SENSITIVE_PURPOSES and not normalized_public_key:
@@ -87,7 +86,6 @@ def store_oauth_state(
             state_hash=token_digest(state),
             user_id=user_id,
             device_id_hash=device_id_digest(device_id),
-            redirect_after=redirect_after,
             purpose=purpose,
             device_public_key=normalized_public_key,
             source_session_id=source_session_id,
@@ -104,7 +102,6 @@ def create_authorization_url(
     *,
     device_id: str,
     purpose: str = SIGN_IN,
-    redirect_after: str | None = None,
     user_id: str | None = None,
     device_public_key: str | None = None,
     source_session_id: str | None = None,
@@ -127,7 +124,6 @@ def create_authorization_url(
         user_id=user_id,
         device_public_key=device_public_key,
         source_session_id=source_session_id,
-        redirect_after=redirect_after,
     )
     params = {
         "client_id": settings.google_health_client_id,

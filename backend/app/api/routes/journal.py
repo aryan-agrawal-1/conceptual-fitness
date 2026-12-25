@@ -5,16 +5,15 @@ import logging
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession
 from app.db.sealed_json import JournalTextUnavailable
 from app.journal import JournalCatalogue
-from app.models import JournalEntry, JournalState
+from app.models import JournalState
 from app.services.journal_catalogue import CATALOGUES
 from app.tasks.behaviour_analysis import enqueue_behaviour_analysis
 from app.services.journal_storage import (
-    CLOCK_AHEAD, JournalAccountUnavailable, JournalSync, apply_sync, changes, entry_payload,
+    CLOCK_AHEAD, JournalAccountUnavailable, JournalSync, apply_sync, changes,
 )
 
 
@@ -60,14 +59,11 @@ def synchronize(payload: JournalSync, session: DbSession, user: CurrentUser) -> 
         if result["analysis_revision"] != before:
             enqueue_behaviour_analysis(user.id, "edit")
     except JournalAccountUnavailable:
-        session.rollback()
         raise
     except ValueError as exc:
-        session.rollback()
         logger.warning("Journal sync rejected reason=invalid_contract")
         raise HTTPException(422, "Journal changes could not be accepted. Check category access and answers.") from exc
     except Exception:
-        session.rollback()
         logger.error("Journal sync failed reason=storage_failure")
         raise HTTPException(503, "Journal sync is unavailable. Retry your saved changes.") from None
     if result.pop("held_back"):
@@ -83,21 +79,3 @@ def synchronize(payload: JournalSync, session: DbSession, user: CurrentUser) -> 
 def get_changes(session: DbSession, user: CurrentUser, after: int = Query(0, ge=0),
                 limit: int = Query(200, ge=1, le=500)) -> dict:
     return changes(session, user.id, after, limit)
-
-
-@router.get("/entries")
-def get_entries(session: DbSession, user: CurrentUser,
-                start: str = Query(...), end: str = Query(...)) -> list[dict]:
-    from datetime import date
-
-    try:
-        first, last = date.fromisoformat(start), date.fromisoformat(end)
-        if first > last or (last - first).days > 366:
-            raise ValueError
-    except ValueError:
-        raise HTTPException(422, "Use an ordered date range of at most 367 days") from None
-    rows = session.scalars(select(JournalEntry).where(
-        JournalEntry.user_id == user.id, JournalEntry.journal_date.between(first, last),
-        JournalEntry.deleted.is_(False),
-    ).order_by(JournalEntry.journal_date, JournalEntry.behaviour_id))
-    return [entry_payload(row) for row in rows]

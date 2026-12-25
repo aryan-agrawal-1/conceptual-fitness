@@ -266,11 +266,3 @@ def progress_for(session: Session, connection: HealthConnection, batch: DeviceBa
         progress.completed_at = None
     progress.status = SyncStatus.running
     return progress
-
-
-def device_progress(session: Session, connection: HealthConnection) -> list[DeviceSyncProgress]:
-    return session.scalars(
-        select(DeviceSyncProgress)
-        .where(DeviceSyncProgress.connection_id == connection.id)
-        .order_by(DeviceSyncProgress.phase, DeviceSyncProgress.data_type)
-    ).all()

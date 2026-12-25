@@ -34,22 +34,15 @@ FastAPI backend for Conceptual Fitness. It handles Google Health API OAuth, encr
    uvicorn app.main:app --reload
    ```
 
-6. Open the OAuth flow:
-
-   ```text
-   http://localhost:8000/auth/google-health/start
-   ```
+6. Sign in from the iOS app, which opens the Google sign-in page itself.
 
 ## Useful endpoints
 
 - `GET /healthz`
-- `GET /auth/google-health/diagnostics`
-- `GET /auth/google-health/start`
-- `GET /connections/google-health`
-- `POST /sync/manual`
-- `GET /sync/status`
-- `GET /dashboard/today`
-- `GET /summaries/daily?start=YYYY-MM-DD&end=YYYY-MM-DD`
+- `GET /connections/google-health/start-url`
+- `POST /sync/current`
+- `GET /sync/current/status`
+- `GET /dashboard/bundle?date=YYYY-MM-DD`
 
 ## Sync and calibration
 

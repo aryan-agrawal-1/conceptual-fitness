@@ -99,15 +99,13 @@ def test_offline_retry_crud_tombstones_and_historical_invalidation(session, owne
     assert sync(entries=[delete]).status_code == 200
     stale = sync(entries=[change])
     assert stale.json()["acknowledgements"][0]["deleted"] is True
-    rows = client.get("/journal/entries?start=2020-01-01&end=2020-12-31")
-    assert rows.json() == []
     feed = client.get("/journal/changes").json()
     assert feed["changes"][0]["response"] is None
     assert feed["analysis_revision"] == 3
     restore = edit(value={"type": "rating", "value": 5}, stamp="2026-10-25T15:00:00Z")
     assert sync(entries=[restore]).status_code == 200
-    rows = client.get("/journal/entries?start=2026-10-24&end=2026-10-24").json()
-    assert rows[0]["response"]["answer"]["value"] == 5
+    [restored] = client.get("/journal/changes").json()["changes"]
+    assert restored["response"]["answer"]["value"] == 5
     session.expire_all()
     assert session.get(JournalState, owner.id).analysis_dirty_from == date(2026, 10, 24)
 
@@ -394,8 +392,6 @@ def test_note_text_is_encrypted_at_rest_and_readable_through_every_route(
     note = next(row for row in feed if row.get("behaviour_id") == "daily_note")
     assert note["response"]["answer"]["value"] == NOTE_TEXT
     assert note["normalized"]["canonical_answer"]["value"] == NOTE_TEXT
-    entries = client.get("/journal/entries?start=2026-10-24&end=2026-10-24").json()
-    assert NOTE_TEXT in json.dumps(entries)
     exported = exported_tables(session, owner)["journal_entries"]
     assert NOTE_TEXT in json.dumps(exported)
     assert "ciphertext" not in json.dumps(exported)

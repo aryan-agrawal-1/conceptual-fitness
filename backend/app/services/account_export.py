@@ -53,7 +53,6 @@ from app.models import (
 
 
 EXPORT_SCHEMA_VERSION = "1.0"
-EXPORT_CATEGORIES = {"health_and_workouts", "journal", "derived_insights", "personalization"}
 
 
 @dataclass(frozen=True)
@@ -71,9 +70,6 @@ def build_account_export(
     local_insights: list[dict[str, object]],
     local_journal: dict | None = None,
 ) -> BinaryIO:
-    if not categories or not categories <= EXPORT_CATEGORIES:
-        raise ValueError("At least one supported export category is required")
-
     generated_at = utcnow()
     archive = SpooledTemporaryFile(max_size=10 * 1024 * 1024)
     files: dict[str, dict[str, object]] = {}

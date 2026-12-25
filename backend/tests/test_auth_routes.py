@@ -52,11 +52,11 @@ def _health_url(client: TestClient) -> str:
     return response.json()["authorization_url"]
 
 
-def _health_connection(user: User, name: str) -> HealthConnection:
+def _health_connection(user: User) -> HealthConnection:
     return HealthConnection(
         user_id=user.id,
-        external_user_id=f"health-{name}",
-        external_legacy_user_id=f"legacy-{name}",
+        external_user_id="health-id",
+        external_legacy_user_id="legacy-id",
         status=ConnectionStatus.connected,
         granted_scopes=[],
     )
@@ -108,12 +108,7 @@ def test_start_url_requires_device_and_persists_bound_state(session, device_key)
 
     assert response.status_code == 200
     assert "accounts.google.com" in response.json()["authorization_url"]
-    url = create_authorization_url(
-        session,
-        device_id=DEVICE_ID,
-        device_public_key=device_key.public_key,
-    )
-    assert "redirect_uri=http%3A%2F%2Flocalhost%3A8000%2Fauth%2Fgoogle%2Fcallback" in url
+    assert session.scalar(select(OAuthState)).device_public_key == device_key.public_key
 
 
 def test_normal_start_allows_unbound_simulator_session(session) -> None:
@@ -128,7 +123,7 @@ def test_normal_start_allows_unbound_simulator_session(session) -> None:
 
 
 def test_exchange_refresh_me_and_logout_flow(session, user) -> None:
-    session.add(_health_connection(user, "id"))
+    session.add(_health_connection(user))
     session.commit()
     code = _app_code(session, user)
     client = TestClient(app)
@@ -173,11 +168,19 @@ def test_exchange_refresh_me_and_logout_flow(session, user) -> None:
     )
     assert old_access.revoked_at is not None
 
+
+def test_logout_ends_the_session(session, user) -> None:
+    client = TestClient(app)
+    tokens = _exchange(client, _app_code(session, user)).json()
+    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
     logout = client.post(
-        "/auth/logout",
-        json={"refresh_token": rotated["refresh_token"], "device_id": DEVICE_ID},
+        "/auth/logout", json={"refresh_token": tokens["refresh_token"], "device_id": DEVICE_ID}
     )
+
     assert logout.status_code == 204
+    assert client.get("/auth/me", headers=headers).status_code == 401
+    assert _refresh(client, tokens["refresh_token"]).status_code == 401
 
 
 def test_key_bound_exchange_requires_valid_signature_before_consuming_code(
@@ -230,24 +233,9 @@ def test_device_challenge_requires_enrollment_and_is_one_use(
 
 
 def test_protected_routes_require_bearer_token() -> None:
-    response = TestClient(app).get("/dashboard/today")
+    response = TestClient(app).get("/profile")
 
     assert response.status_code == 401
-
-
-def test_connections_are_scoped_to_current_user(session, make_user, signed_in) -> None:
-    user = make_user("one@example.com")
-    other = make_user("two@example.com")
-    session.add_all([_health_connection(user, "one"), _health_connection(other, "two")])
-    session.commit()
-
-    response = signed_in(user).get("/connections/google-health")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert len(payload) == 1
-    assert payload[0]["external_user_id_present"] is True
-    assert "user_id" not in payload[0]
 
 
 def test_me_reports_no_health_connection_after_sign_in_only(client) -> None:
@@ -258,7 +246,6 @@ def test_me_reports_no_health_connection_after_sign_in_only(client) -> None:
         "status": "disconnected",
         "connected_at": None,
         "last_sync_at": None,
-        "last_error": None,
     }
 
 

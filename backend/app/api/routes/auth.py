@@ -14,10 +14,10 @@ from app.api.deps import CurrentUser, DbSession, bearer_token_from_request
 from app.api.routes.session_auth import authenticated_session
 from app.api.routes.text_fields import blank_as_none, required_text
 from app.apple.client import AppleAuthError
-from app.core.config import get_settings, missing_or_placeholder_keys
-from app.core.security import decrypt_secret, utcnow
-from app.google_health.client import GoogleHealthAPIError
-from app.models import ConnectionStatus, HealthConnection, SignInIdentity, User
+from app.core.config import get_settings
+from app.core.security import utcnow
+from app.google_health.client import GoogleHealthAPIError, GoogleHealthClient
+from app.models import ConnectionStatus, SignInIdentity, User
 from app.services.apple_sign_in import (
     complete_apple_sign_in,
     create_apple_nonce,
@@ -37,14 +37,13 @@ from app.services.device_keys import DeviceKeyError
 from app.services.oauth import (
     CONNECT_HEALTH,
     SIGN_IN,
-    GoogleAccountInUseError,
-    HealthAccountInUseError,
     OAuthConfigurationError,
     OAuthStateError,
     SignInCompletion,
     complete_google_oauth,
     create_authorization_url,
     latest_health_connection,
+    revoke_replaced_tokens,
 )
 from app.services.rate_limit import (
     AUTH_EXCHANGE_LIMIT,
@@ -77,10 +76,7 @@ def sensitive_oauth_failure_reason(exc: Exception) -> str:
         "Apple identity evidence does not match": "identity_mismatch",
         "OAuth state is bound to another device": "device_mismatch",
         "Google did not return authentication evidence": "missing_id_token",
-        "Google did not confirm recent authentication": "missing_auth_time",
         "Google authentication evidence is invalid": "invalid_id_token_claims",
-        "Google authentication evidence is stale": "stale_auth_time",
-        "Google identity evidence does not match": "identity_mismatch",
         "Sensitive action requires an existing account": "account_not_found",
         "Authenticated account does not match the app session": "account_mismatch",
         "Pending-deletion accounts cannot authenticate": "account_pending_deletion",
@@ -90,16 +86,6 @@ def sensitive_oauth_failure_reason(exc: Exception) -> str:
         "Google account is another account's data source": "google_account_in_use",
         "Google account signs in to another account": "google_account_in_use",
     }.get(str(exc).split(":")[0], "oauth_state_or_configuration")
-
-
-class OAuthDiagnostics(BaseModel):
-    configured: bool
-    missing_or_placeholder_keys: list[str] = Field(default_factory=list)
-    redirect_uri: str | None = None
-    app_base_url: str | None = None
-    client_id_present: bool
-    client_secret_present: bool
-    scopes: list[str] = Field(default_factory=list)
 
 
 class TokenExchangeRequest(BaseModel):
@@ -131,7 +117,6 @@ class DeviceChallengeRequest(BaseModel):
 
 class DeviceChallengeResponse(BaseModel):
     challenge: str
-    expires_in: int
     session_id: str
 
 
@@ -150,7 +135,6 @@ class UserPayload(BaseModel):
     email: str | None
     first_name: str | None
     last_name: str | None
-    created_at: datetime
 
 
 class UserUpdate(BaseModel):
@@ -163,7 +147,6 @@ class HealthConnectionStatus(BaseModel):
     status: str
     connected_at: datetime | None
     last_sync_at: datetime | None
-    last_error: str | None
 
 
 class MeProfileStatus(BaseModel):
@@ -175,10 +158,6 @@ class MeResponse(BaseModel):
     user: UserPayload
     health_connection: HealthConnectionStatus
     profile: MeProfileStatus
-
-
-class DisconnectRequest(BaseModel):
-    revoke: bool = True
 
 
 class AppleNonceResponse(BaseModel):
@@ -205,58 +184,17 @@ class AppleNotificationRequest(BaseModel):
     payload: str = Field(min_length=1, max_length=16384)
 
 
-@router.get("/google/diagnostics", response_model=OAuthDiagnostics)
-def diagnostics() -> OAuthDiagnostics:
-    settings = get_settings()
-    missing = missing_or_placeholder_keys(settings)
-    if settings.app_env == "production":
-        return OAuthDiagnostics(
-            configured=not missing,
-            client_id_present=bool(settings.google_health_client_id),
-            client_secret_present=bool(settings.google_health_client_secret),
-        )
-    return OAuthDiagnostics(
-        configured=not missing,
-        missing_or_placeholder_keys=missing,
-        redirect_uri=settings.google_health_redirect_uri,
-        app_base_url=settings.app_base_url,
-        client_id_present=bool(settings.google_health_client_id),
-        client_secret_present=bool(settings.google_health_client_secret),
-        scopes=list(settings.google_health_scopes),
-    )
-
-
-@router.get("/google/start")
-def start_google_oauth(
-    request: Request,
-    session: DbSession,
-    device_id: str = Query(..., min_length=16),
-    redirect_after: str | None = Query(default=None),
-    device_public_key: str | None = Query(default=None, max_length=128),
-) -> RedirectResponse:
-    enforce_rate_limit(request, AUTH_START_LIMIT, client_ip(request), device_id)
-    url = _authorization_url(
-        session,
-        device_id=device_id,
-        redirect_after=redirect_after,
-        device_public_key=device_public_key,
-    )
-    return RedirectResponse(url)
-
-
 @router.get("/google/start-url")
 def start_google_oauth_url(
     request: Request,
     session: DbSession,
     device_id: str = Query(..., min_length=16),
-    redirect_after: str | None = Query(default=None),
     device_public_key: str | None = Query(default=None, max_length=128),
 ) -> dict[str, str]:
     enforce_rate_limit(request, AUTH_START_LIMIT, client_ip(request), device_id)
     url = _authorization_url(
         session,
         device_id=device_id,
-        redirect_after=redirect_after,
         device_public_key=device_public_key,
     )
     return {"authorization_url": url}
@@ -299,19 +237,12 @@ async def google_oauth_callback(
         if completion.purpose == CONNECT_HEALTH:
             queued = enqueue_initial_backfill(completion.connection_id)
             return _deep_link_redirect(status="health_connected_queued" if queued else "health_connected")
-        if completion.purpose == "recover_deletion" and not completion.device_public_key:
-            raise OAuthStateError("OAuth state is missing device key binding")
         outcome = _sign_in_outcome(session, completion)
-    except HealthAccountInUseError:
-        logger.warning("Google OAuth failed reason=health_account_in_use")
-        return _deep_link_redirect(status="error", reason="health_account_in_use")
-    except GoogleAccountInUseError:
-        logger.warning("Google OAuth failed reason=google_account_in_use")
-        return _deep_link_redirect(status="error", reason="google_account_in_use")
     except (OAuthConfigurationError, OAuthStateError, GoogleHealthAPIError) as exc:
         reason = sensitive_oauth_failure_reason(exc)
         logger.warning("Google OAuth failed reason=%s", reason)
-        return _deep_link_redirect(status="error", reason="oauth_failed")
+        is_account_in_use = reason.endswith("_account_in_use")
+        return _deep_link_redirect(status="error", reason=reason if is_account_in_use else "oauth_failed")
 
     return _deep_link_redirect(**outcome)
 
@@ -417,7 +348,7 @@ def device_challenge(
         device_public_key=app_session.device_public_key,
         session_id=app_session.id,
     )
-    return DeviceChallengeResponse(challenge=challenge, expires_in=300, session_id=app_session.id)
+    return DeviceChallengeResponse(challenge=challenge, session_id=app_session.id)
 
 
 @router.post("/device/authorize", response_model=DeviceAuthorizeResponse)
@@ -491,9 +422,6 @@ def me(session: DbSession, user: CurrentUser) -> MeResponse:
 def update_me(payload: UserUpdate, session: DbSession, user: CurrentUser) -> MeResponse:
     user.first_name = required_text(payload.first_name)
     user.last_name = blank_as_none(payload.last_name)
-    session.add(user)
-    session.commit()
-    session.refresh(user)
     return _me_response(session, user)
 
 
@@ -517,35 +445,18 @@ def start_google_health_connection_url(
     return {"authorization_url": url}
 
 
-@connections_router.get("/google-health")
-def google_health_connections(session: DbSession, user: CurrentUser) -> list[dict[str, object]]:
-    connections = session.scalars(
-        select(HealthConnection)
-        .where(HealthConnection.user_id == user.id)
-        .order_by(HealthConnection.connected_at.desc())
-    ).all()
-    return [_connection_payload(connection) for connection in connections]
-
-
 @connections_router.post("/google-health/disconnect")
 async def disconnect_google_health(
     request: Request,
     session: DbSession,
     user: CurrentUser,
-    payload: DisconnectRequest | None = None,
 ) -> dict[str, str]:
     enforce_rate_limit(request, CONNECTION_MUTATION_LIMIT, user.id)
     connection = latest_health_connection(session, user.id)
     if connection is None:
         raise HTTPException(status_code=404, detail="Health connection not found")
-    revoke = True if payload is None else payload.revoke
-    if revoke and connection.encrypted_refresh_token:
-        from app.google_health.client import GoogleHealthClient
-
-        try:
-            await GoogleHealthClient().revoke_token(decrypt_secret(connection.encrypted_refresh_token))
-        except GoogleHealthAPIError:
-            pass
+    if connection.encrypted_refresh_token:
+        await revoke_replaced_tokens(GoogleHealthClient(), [connection.encrypted_refresh_token])
     connection.status = ConnectionStatus.disconnected
     connection.disconnected_at = utcnow()
     connection.encrypted_refresh_token = None
@@ -616,7 +527,6 @@ def _user_payload(session: DbSession, user: User) -> UserPayload:
         email=user.email,
         first_name=user.first_name,
         last_name=user.last_name,
-        created_at=user.created_at,
     )
 
 
@@ -638,26 +548,10 @@ def _health_connection_status(session: DbSession, user_id: str) -> HealthConnect
             status="disconnected",
             connected_at=None,
             last_sync_at=None,
-            last_error=None,
         )
     return HealthConnectionStatus(
         provider=connection.provider,
         status=connection.status.value,
         connected_at=connection.connected_at,
         last_sync_at=connection.last_sync_at,
-        last_error=connection.last_error,
     )
-
-
-def _connection_payload(connection: HealthConnection) -> dict[str, object]:
-    return {
-        "account_id": connection.id,
-        "provider": connection.provider,
-        "status": connection.status.value,
-        "external_user_id_present": bool(connection.external_user_id),
-        "external_legacy_user_id_present": bool(connection.external_legacy_user_id),
-        "granted_scopes": connection.granted_scopes,
-        "connected_at": connection.connected_at,
-        "last_sync_at": connection.last_sync_at,
-        "last_error": connection.last_error,
-    }

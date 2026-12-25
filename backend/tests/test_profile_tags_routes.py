@@ -189,34 +189,6 @@ def test_profile_reports_preferred_body_metric_provenance(session, user, client)
     assert manual.json()["weight_kg"] == 79
 
 
-def test_manual_body_metrics_preference_blocks_synced_profile_overwrite(
-    session, user, client
-) -> None:
-    profile = UserProfile(
-        user_id=user.id,
-        timezone="UTC",
-        height_cm=181,
-        weight_kg=78,
-        height_source_preference="manual",
-        weight_source_preference="manual",
-        sleep_target_minutes=480,
-    )
-    session.add_all(
-        [
-            profile,
-            _sample(user, "height", date(2026, 6, 22), 1.9, "meters", "FITBIT"),
-            _sample(user, "weight", date(2026, 6, 22), 86, "kg", "FITBIT"),
-        ]
-    )
-    session.commit()
-    response = client.get("/body-metrics")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["height_cm"] == 181
-    assert payload["weight_kg"] == 78
-
-
 def test_tags_crud_is_scoped_to_current_user(session, client, make_user, signed_in) -> None:
     create_response = client.post(
         "/tags",

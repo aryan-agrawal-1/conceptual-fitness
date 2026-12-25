@@ -9,12 +9,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession
+from app.api.routes.auth import TokenResponse
 from app.api.routes.session_auth import consume_reauthentication
 from app.core.security import token_digest
 from app.models import User
 from app.services.account_deletion import schedule_account_deletion
 from app.services.account_recovery import AccountRecoveryError, recover_account
-from app.services.app_auth import AppAuthError, TokenPair, create_session_for_device
+from app.services.app_auth import AppAuthError, create_session_for_device
 from app.services.rate_limit import CONNECTION_MUTATION_LIMIT, client_ip, enforce_rate_limit
 from app.services.sensitive_actions import SensitiveActionError, consume_recovery_challenge
 
@@ -24,8 +25,6 @@ router = APIRouter(prefix="/account/deletion", tags=["account"])
 
 
 class DeletionStatus(BaseModel):
-    status: Literal["active", "pending"]
-    requested_at: datetime | None
     scheduled_for: datetime | None
 
 
@@ -39,19 +38,6 @@ class RecoverDeletionRequest(BaseModel):
     sensitive_action_grant: str = Field(min_length=1)
     device_id: str = Field(min_length=16)
     signature: str = Field(min_length=1)
-
-
-class RecoveryResponse(BaseModel):
-    status: Literal["recovered"]
-    access_token: str
-    refresh_token: str
-    token_type: str
-    expires_in: int
-
-
-@router.get("", response_model=DeletionStatus)
-def deletion_status(user: CurrentUser) -> DeletionStatus:
-    return status_payload(user)
 
 
 @router.post("", response_model=DeletionStatus)
@@ -73,15 +59,15 @@ def schedule_deletion(
 
     schedule_account_deletion(session, user)
     logger.info("Account deletion scheduled user=%s", token_digest(user.id)[:12])
-    return status_payload(user)
+    return DeletionStatus(scheduled_for=user.deletion_scheduled_for)
 
 
-@router.post("/recover", response_model=RecoveryResponse)
+@router.post("/recover", response_model=TokenResponse)
 def recover_deletion(
     payload: RecoverDeletionRequest,
     request: Request,
     session: DbSession,
-) -> RecoveryResponse:
+) -> TokenResponse:
     enforce_rate_limit(request, CONNECTION_MUTATION_LIMIT, client_ip(request), payload.device_id)
     try:
         grant = consume_recovery_challenge(
@@ -105,22 +91,4 @@ def recover_deletion(
         raise HTTPException(status_code=403, detail="Account recovery is unavailable") from exc
 
     logger.info("Account deletion recovered user=%s", token_digest(user.id)[:12])
-    return recovery_payload(token_pair)
-
-
-def status_payload(user: User) -> DeletionStatus:
-    return DeletionStatus(
-        status="pending" if user.deletion_scheduled_for else "active",
-        requested_at=user.deletion_requested_at,
-        scheduled_for=user.deletion_scheduled_for,
-    )
-
-
-def recovery_payload(token_pair: TokenPair) -> RecoveryResponse:
-    return RecoveryResponse(
-        status="recovered",
-        access_token=token_pair.access_token,
-        refresh_token=token_pair.refresh_token,
-        token_type=token_pair.token_type,
-        expires_in=token_pair.expires_in,
-    )
+    return TokenResponse.model_validate(token_pair, from_attributes=True)

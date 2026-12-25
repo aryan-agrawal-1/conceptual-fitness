@@ -12,13 +12,12 @@ from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, field_v
 
 from app.api.deps import CurrentUser, DbSession
 from app.core.security import utcnow
-from app.models import ConnectionStatus, DeviceSyncProgress, HealthConnection
+from app.models import ConnectionStatus, HealthConnection
 from app.services.device_ingestion import (
     DeviceBatch,
     DeviceIngestionError,
     active_apple_health_connection,
     connect_apple_health,
-    device_progress,
     ingest_device_batch,
     mark_rebuild_queued,
 )
@@ -97,7 +96,8 @@ class DeviceBatchRequest(BaseModel):
 @connections_router.post("")
 async def connect(request: Request, session: DbSession, user: CurrentUser) -> dict[str, object]:
     enforce_rate_limit(request, CONNECTION_MUTATION_LIMIT, user.id)
-    return connection_payload(await connect_apple_health(session, user))
+    await connect_apple_health(session, user)
+    return {}
 
 
 @connections_router.post("/disconnect")
@@ -110,7 +110,7 @@ def disconnect(request: Request, session: DbSession, user: CurrentUser) -> dict[
     connection.disconnected_at = utcnow()
     session.add(connection)
     session.commit()
-    return connection_payload(connection)
+    return {}
 
 
 @router.post("/batches")
@@ -144,16 +144,6 @@ def upload_batch(
         "ignored": result.ignored,
         "deleted": result.deleted,
         "rebuild_queued": rebuild_queued,
-        "progress": progress_payload(result.progress),
-    }
-
-
-@router.get("/progress")
-def progress(session: DbSession, user: CurrentUser) -> dict[str, object]:
-    connection = _connected_apple_health(session, user.id)
-    return {
-        "connection": connection_payload(connection),
-        "types": [progress_payload(row) for row in device_progress(session, connection)],
     }
 
 
@@ -162,29 +152,3 @@ def _connected_apple_health(session: DbSession, user_id: str) -> HealthConnectio
     if connection is None:
         raise HTTPException(status_code=409, detail={"code": "apple_health_not_connected"})
     return connection
-
-
-def connection_payload(connection: HealthConnection) -> dict[str, object]:
-    return {
-        "account_id": connection.id,
-        "provider": connection.provider,
-        "status": connection.status.value,
-        "connected_at": connection.connected_at,
-        "last_sync_at": connection.last_sync_at,
-    }
-
-
-def progress_payload(row: DeviceSyncProgress) -> dict[str, object]:
-    return {
-        "data_type": row.data_type,
-        "phase": row.phase,
-        "status": row.status.value,
-        "range_start": row.range_start,
-        "range_end": row.range_end,
-        "anchor": row.anchor,
-        "samples_received": row.samples_received,
-        "deletions_received": row.deletions_received,
-        "rebuild_pending": row.pending_rebuild_start is not None,
-        "completed_at": row.completed_at,
-        "updated_at": row.updated_at,
-    }

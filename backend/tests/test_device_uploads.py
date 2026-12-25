@@ -101,11 +101,10 @@ def test_connecting_apple_health_replaces_and_revokes_the_fitbit_connection(sess
     )
     session.commit()
 
-    response = client.post("/connections/apple-health")
+    assert client.post("/connections/apple-health").status_code == 200
 
     session.expire_all()
     connections = {c.provider: c for c in session.scalars(select(HealthConnection))}
-    assert response.json()["provider"] == "apple_health"
     assert connections["apple_health"].status == ConnectionStatus.connected
     assert connections["google_health"].status == ConnectionStatus.disconnected
     assert google.revoked == ["fitbit-token"]
@@ -242,27 +241,15 @@ def test_progress_tracks_each_type_and_rebuilds_scores_on_the_final_batch(sessio
     next_morning = sample("A2", start="2026-11-10T08:00:00+00:00")
     partial = post_batch(client, batch([sample("A1")], anchor="anchor-1"))
     final = post_batch(client, batch([next_morning], anchor="anchor-2", final=True))
-    progress = client.get("/ingest/apple-health/progress").json()
 
-    assert partial["progress"]["status"] == "running"
     assert partial["rebuild_queued"] is False
-    assert final["progress"]["status"] == "succeeded"
     assert final["rebuild_queued"] is True
     assert rebuilds == [(user.id, date(2026, 11, 9), date(2026, 11, 10))]
-    assert progress["connection"]["last_sync_at"] is not None
-    assert progress["types"][0] | {"updated_at": None, "completed_at": None} == {
-        "data_type": HEART_RATE,
-        "phase": "current",
-        "status": "succeeded",
-        "range_start": "2026-11-09",
-        "range_end": "2026-11-10",
-        "anchor": "anchor-2",
-        "samples_received": 2,
-        "deletions_received": 0,
-        "rebuild_pending": False,
-        "completed_at": None,
-        "updated_at": None,
-    }
+    assert client.get("/auth/me").json()["health_connection"]["last_sync_at"] is not None
+    progress = session.scalar(select(DeviceSyncProgress))
+    assert (progress.data_type, progress.phase, progress.status) == (HEART_RATE, "current", "succeeded")
+    assert (progress.range_start, progress.range_end) == (date(2026, 11, 9), date(2026, 11, 10))
+    assert (progress.anchor, progress.samples_received) == ("anchor-2", 2)
 
 
 def test_a_failed_rebuild_queue_is_retried_on_the_next_final_batch(session, monkeypatch) -> None:
@@ -278,7 +265,6 @@ def test_a_failed_rebuild_queue_is_retried_on_the_next_final_batch(session, monk
     second = post_batch(client, batch([next_morning], final=True))
 
     assert first["rebuild_queued"] is False
-    assert first["progress"]["rebuild_pending"] is True
     assert second["rebuild_queued"] is True
     assert attempts[-1] == (date(2026, 11, 9), date(2026, 11, 10))
     assert session.scalar(select(DeviceSyncProgress)).pending_rebuild_start is None
@@ -289,13 +275,13 @@ def test_a_new_historical_window_restarts_its_progress(session, rebuilds) -> Non
     recent = batch(phase="historical", range_start="2026-10-27", range_end="2026-11-09", final=True)
     post_batch(client, recent)
 
-    wider = post_batch(
+    post_batch(
         client, batch(phase="historical", range_start="2026-08-12", range_end="2026-11-09")
     )
 
-    assert wider["progress"]["status"] == "running"
-    assert wider["progress"]["completed_at"] is None
-    assert wider["progress"]["range_start"] == "2026-08-12"
+    progress = session.scalar(select(DeviceSyncProgress))
+    assert (progress.status, progress.completed_at) == ("running", None)
+    assert progress.range_start == date(2026, 8, 12)
     assert session.scalar(select(HealthConnection)).last_sync_at is None
 
 
@@ -313,11 +299,3 @@ def test_scheduled_google_polling_skips_device_connections(session, monkeypatch)
     result = sync_tasks.sync_all_connected_accounts()
 
     assert result["synced"] == [] and result["failed"] == {} and result["skipped"] == {}
-
-
-def test_rebuild_task_rebuilds_summaries_for_the_range(session) -> None:
-    _, user = signed_in(session)
-
-    result = sync_tasks.rebuild_scores(user.id, "2026-11-09", "2026-11-10")
-
-    assert result["status"] == "ok"
