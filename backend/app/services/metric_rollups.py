@@ -295,8 +295,6 @@ def _insert_buckets(
     if not aggregates:
         return
     now = utcnow()
-    # The ORM would build one statement holding a thousand rows, which takes longer to prepare
-    # than to run. Inserting through the table sends one short statement many times instead.
     session.execute(
         insert(model.__table__),
         [
