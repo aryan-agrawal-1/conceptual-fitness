@@ -11,6 +11,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 
 APPLE_TEST_KEY = ec.generate_private_key(ec.SECP256R1())
@@ -83,12 +84,27 @@ class TestDeviceKey:
         return base64.b64encode(signature).decode("ascii")
 
 
-@pytest.fixture(autouse=True)
-def database() -> Generator[None, None, None]:
+@event.listens_for(engine, "connect")
+def skip_disk_flushes(dbapi_connection, connection_record) -> None:
+    del connection_record
+    dbapi_connection.execute("PRAGMA synchronous=OFF")
+    dbapi_connection.execute("PRAGMA journal_mode=MEMORY")
+
+
+@pytest.fixture(scope="session")
+def database_tables() -> Generator[None, None, None]:
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     yield
     Base.metadata.drop_all(bind=engine)
+
+
+@pytest.fixture(autouse=True)
+def database(database_tables) -> Generator[None, None, None]:
+    yield
+    with engine.begin() as connection:
+        for table in reversed(Base.metadata.sorted_tables):
+            connection.execute(table.delete())
 
 
 @pytest.fixture(autouse=True)

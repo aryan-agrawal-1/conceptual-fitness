@@ -29,7 +29,7 @@ run_check() {
 }
 
 run_check "Lint" "$python" -m ruff check .
-run_check "Backend tests" "$python" -m pytest -q -n 4
+run_check "Backend tests" "$python" -m pytest -q -n 2
 
 if [ ${#failed_checks[@]} -gt 0 ]; then
   printf 'Failed: %s\n' "${failed_checks[@]}"
