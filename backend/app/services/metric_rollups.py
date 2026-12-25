@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
 from app.core.security import utcnow
@@ -292,16 +292,23 @@ def _insert_buckets(
     model: type[MetricMinuteRollup] | type[MetricHourlyRollup],
     aggregates: list[_Aggregate],
 ) -> None:
+    if not aggregates:
+        return
     now = utcnow()
-    for aggregate in aggregates:
-        session.add(
-            model(
-                bucket_start=aggregate.bucket_start,
-                source_platform=aggregate.source_platform,
-                source_device=aggregate.source_device,
+    # The ORM would build one statement holding a thousand rows, which takes longer to prepare
+    # than to run. Inserting through the table sends one short statement many times instead.
+    session.execute(
+        insert(model.__table__),
+        [
+            {
+                "bucket_start": aggregate.bucket_start,
+                "source_platform": aggregate.source_platform,
+                "source_device": aggregate.source_device,
                 **_rollup_columns(aggregate, now),
-            )
-        )
+            }
+            for aggregate in aggregates
+        ],
+    )
 
 
 def _rollup_columns(aggregate: _Aggregate, now: datetime) -> dict[str, object]:
@@ -328,8 +335,17 @@ def _daily_aggregates_from_buckets(
     dates: set[date],
 ) -> list[_Aggregate]:
     session.flush()
-    rows = session.scalars(
-        select(model).where(
+    rows = session.execute(
+        select(
+            model.civil_date,
+            model.unit,
+            model.source_platform,
+            model.source_device,
+            model.sum_value,
+            model.sample_count,
+            model.min_value,
+            model.max_value,
+        ).where(
             model.user_id == user_id,
             model.metric == metric,
             model.civil_date.in_(dates),
