@@ -10,7 +10,7 @@ from app.services.behaviour_analysis import (
 )
 from app.services.behaviour_map import BEHAVIOUR_MAP_V1, OUTCOMES
 from app.services.behaviour_safety import (
-    FAVOURABLE_LIMITATIONS, GENERAL_NOTE, MEDICATION_LIMITATION, MENTAL_HEALTH_OUTCOMES, SAFETY_VERSION,
+    FAVOURABLE_LIMITATIONS, GENERAL_NOTE, MEDICATION_LIMITATION, SAFETY_VERSION,
     SENSITIVE_INPUTS, category_for, held_back_text, note_for,
 )
 
@@ -45,12 +45,7 @@ OUTCOME_SHORT_LABELS = dict(
     mood_morning="Morning mood", stress_morning="Morning stress", energy_morning="Morning energy",
 )
 UNIT_TEXT = dict(min="min", percent="points", bpm="bpm", ms="ms", score="points", rating="points")
-OUTCOME_SUBJECTS = dict(
-    sleep_minutes="Sleep", sleep_efficiency="Sleep efficiency", rhr="Overnight resting heart rate",
-    hrv="Overnight HRV", readiness="Readiness", mood_next="Next-day mood", stress_next="Next-day stress",
-    energy_next="Next-day energy", mood_morning="Morning mood", stress_morning="Morning stress",
-    energy_morning="Morning energy",
-)
+OUTCOME_SUBJECTS = {outcome.id: outcome.label for outcome in OUTCOMES}
 OUTCOME_NOUNS = dict(
     sleep_minutes="sleep", sleep_efficiency="sleep efficiency", rhr="resting heart rate", hrv="HRV",
     readiness="readiness", mood_next="mood", stress_next="stress", energy_next="energy",
@@ -142,8 +137,6 @@ def number(value):
 
 
 def nice_step(value):
-    if value <= 0:
-        return 1.0
     magnitude = 10 ** math.floor(math.log10(value))
     return min((1, 2, 5, 10), key=lambda item: abs(item * magnitude - value)) * magnitude
 
@@ -156,8 +149,6 @@ def step_for(words, estimate):
     if words.step is None:
         step = nice_step(estimate.get("exposure_sd") or 1.0)
         return step, words.step_text.format(step=number(step))
-    if not words.step_text:
-        return 1.0, "per unit"
     return words.step, words.step_text
 
 
@@ -263,8 +254,6 @@ def joined(names):
 
 
 def state_for(row, effects):
-    if row.held_reason is not None:
-        return "held", row.held_reason
     if row.stage == "suppressed":
         if (row.suppression_reason or "").startswith("overlaps_with"):
             return "overlapping", None
@@ -274,9 +263,7 @@ def state_for(row, effects):
     if row.stage == "no_link":
         return ("neutral" if effects and within_band(effects, NEUTRAL_BANDS[row.outcome_id])
                 else "inconclusive"), None
-    state = dict(preliminary="early_signal", possible="possible", consistent="consistent").get(row.stage)
-    if state is None:
-        return "collecting", None
+    state = dict(preliminary="early_signal", possible="possible", consistent="consistent")[row.stage]
     if "favourable_needs_review" in row.labels and looks_favourable(row, effects):
         if not favourable_review_for(row).get("passed"):
             return "held", "favourable_checks_failed"
@@ -296,9 +283,7 @@ def never_answered(row):
     return not row.included_dates and all(item["reason"] == "input_not_answered" for item in row.excluded_days)
 
 
-def sensitive_needs(row, state, next_checkpoint):
-    if state == "collecting" and row.stage == "awaiting_checkpoint":
-        return f"Your first result for this appears at the day {next_checkpoint} check."
+def sensitive_needs(row, state):
     if state == "collecting":
         return "Needs more days with both an answer and a reading before a comparison can be made."
     if state == "insufficient_variation":
@@ -316,10 +301,10 @@ def needs_for(row, state, words, run, next_checkpoint):
     noun = OUTCOME_NOUNS[row.outcome_id]
     if state == "collecting" and never_answered(row):
         return f"Log {words.label.lower()} in your journal to start comparing it with {noun}."
-    if row.input_id in SENSITIVE_INPUTS:
-        return sensitive_needs(row, state, next_checkpoint)
     if state == "collecting" and row.stage == "awaiting_checkpoint":
         return f"Your first result for this appears at the day {next_checkpoint} check."
+    if row.input_id in SENSITIVE_INPUTS:
+        return sensitive_needs(row, state)
     if state == "collecting" and row.suppression_reason == "exposure_days_below_minimum":
         parts = []
         if row.exposed_days < PRELIMINARY_DAYS:
@@ -347,12 +332,10 @@ def needs_for(row, state, words, run, next_checkpoint):
     return None
 
 
-def summary_for(row, state, held_reason, words, effects, hidden):
+def summary_for(row, state, words, effects, hidden):
     noun = OUTCOME_NOUNS[row.outcome_id]
-    if state == "held" and held_reason == "favourable_checks_failed":
-        return held_back_text(row.input_id, favourable_review_for(row).get("failed") or ["unavailable"])
     if state == "held":
-        return "This result is not shown yet."
+        return held_back_text(row.input_id, favourable_review_for(row).get("failed") or ["unavailable"])
     if state == "collecting":
         return f"Still collecting days to compare {words.label.lower()} with {noun}."
     if state == "insufficient_variation":
@@ -425,7 +408,7 @@ def sample_for(row, words):
 
 def finding_for(row, run, views, hidden, next_checkpoint):
     words = INPUT_WORDS.get(row.input_id, InputWords(row.input_id, "days with it", "days without"))
-    effects = [] if row.held_reason else [effect_for(item, row.outcome_id, words) for item in row.estimates]
+    effects = [effect_for(item, row.outcome_id, words) for item in row.estimates]
     state, held_reason = state_for(row, effects)
     view = views.get((row.pair_id, row.stratum))
     shown_effects = effects if state in (*FINDING_STATES, "neutral", "inconclusive") else []
@@ -434,7 +417,7 @@ def finding_for(row, run, views, hidden, next_checkpoint):
         outcome_label=OUTCOME_SUBJECTS[row.outcome_id], outcome_short_label=OUTCOME_SHORT_LABELS[row.outcome_id],
         group=OUTCOME_GROUPS[row.outcome_id], impact=impact_for(row, state, effects), tier=row.tier, state=state,
         state_label=STATE_LABELS[state], held_reason=held_reason,
-        summary=summary_for(row, state, held_reason, words, effects, hidden),
+        summary=summary_for(row, state, words, effects, hidden),
         effects=[dict(effect, text=(effect_sentence(row, words, effect) if state in FINDING_STATES else None),
                       range_text=range_sentence(effect)) for effect in shown_effects],
         needs=needs_for(row, state, words, run, next_checkpoint),
@@ -477,8 +460,7 @@ def present(rows, run, views, hidden):
             findings=findings, unseen=any(finding["unseen"] for finding in findings),
             never_logged=all(finding["never_logged"] for finding in findings),
             safety_note=note_for(input_id, [finding["outcome_id"] for finding in findings
-                                            if finding["state"] in FINDING_STATES
-                                            and finding["outcome_id"] in MENTAL_HEALTH_OUTCOMES]),
+                                            if finding["state"] in FINDING_STATES]),
         ))
     stories.sort(key=lambda story: (STATE_PRIORITY.index(story["state"]), story["title"]))
     return dict(

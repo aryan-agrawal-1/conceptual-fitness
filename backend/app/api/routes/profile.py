@@ -11,7 +11,7 @@ from app.api.deps import CurrentUser, DbSession
 from app.api.routes.text_fields import required_text
 from app.core.security import utcnow
 from app.models import MetricSample, UserProfile
-from app.services.body_metrics import current_body, preferred_body_sample
+from app.services.body_metrics import current_body
 from app.services.health_dates import get_or_create_profile
 
 
@@ -61,19 +61,13 @@ class FieldProvenance(BaseModel):
 
 
 class ProfilePayload(BaseModel):
-    user_id: str
     timezone: str
     date_of_birth: date | None
     birth_year: int | None
     sex: str | None
     height_cm: float | None
     weight_kg: float | None
-    bmi: float | None
     weather_enabled: bool
-    location_permission_status: str | None
-    height_source_preference: str
-    weight_source_preference: str
-    fitness_goal: str | None
     primary_goal: str | None
     secondary_goals: list[str]
     constraints: ProfileConstraints
@@ -81,7 +75,6 @@ class ProfilePayload(BaseModel):
     height_provenance: FieldProvenance
     weight_provenance: FieldProvenance
     sleep_target_minutes: int
-    onboarding_completed_at: datetime | None
 
 
 class ProfileUpdate(BaseModel):
@@ -92,12 +85,8 @@ class ProfileUpdate(BaseModel):
     height_cm: float | None = Field(default=None, gt=0, le=260)
     weight_kg: float | None = Field(default=None, gt=0, le=700)
     weather_enabled: bool | None = None
-    location_permission_status: (
-        Literal["not_determined", "authorized", "denied", "restricted", "manual"] | None
-    ) = None
     height_source_preference: Literal["device", "manual"] | None = None
     weight_source_preference: Literal["device", "manual"] | None = None
-    fitness_goal: str | None = Field(default=None, max_length=80)
     primary_goal: str | None = Field(default=None, max_length=80)
     secondary_goals: list[str] | None = Field(default=None, max_length=10)
     constraints: ProfileConstraintsUpdate | None = None
@@ -114,17 +103,14 @@ class ProfileUpdate(BaseModel):
                 ZoneInfo(self.timezone)
             except ZoneInfoNotFoundError as exc:
                 raise ValueError("Unknown timezone") from exc
-        if {"fitness_goal", "primary_goal"}.issubset(self.model_fields_set):
-            if self.fitness_goal != self.primary_goal:
-                raise ValueError("fitness_goal and primary_goal must match")
         for field in ("height_source_preference", "weight_source_preference", "unit_system"):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
         return self
 
-    @field_validator("fitness_goal", "primary_goal")
+    @field_validator("primary_goal")
     @classmethod
-    def clean_goals(cls, value: str | None) -> str | None:
+    def clean_goal(cls, value: str | None) -> str | None:
         return required_text(value) if value is not None else None
 
     @field_validator("secondary_goals")
@@ -168,21 +154,11 @@ def update_profile(
         profile.date_of_birth = None
     for key, value in updates.items():
         setattr(profile, key, required_text(value) if isinstance(value, str) else value)
-    for metric in ("height", "weight"):
-        if f"{metric}_source_preference" not in updates:
-            continue
-        sample = preferred_body_sample(
-            session,
-            user_id=profile.user_id,
-            metric=metric,
-            preference=getattr(profile, f"{metric}_source_preference"),
-        )
-        if sample is not None:
-            setattr(
-                profile,
-                "height_cm" if metric == "height" else "weight_kg",
-                sample.value * 100 if metric == "height" else sample.value,
-            )
+    current = current_body(session, profile)
+    if "height_source_preference" in updates:
+        profile.height_cm = current.height_cm
+    if "weight_source_preference" in updates:
+        profile.weight_kg = current.weight_kg
     if onboarding_completed is True:
         profile.onboarding_completed_at = utcnow()
     elif onboarding_completed is False:
@@ -196,19 +172,13 @@ def update_profile(
 def _profile_payload(session: DbSession, profile: UserProfile) -> ProfilePayload:
     current = current_body(session, profile)
     return ProfilePayload(
-        user_id=profile.user_id,
         timezone=profile.timezone,
         date_of_birth=profile.date_of_birth,
         birth_year=profile.birth_year,
         sex=profile.sex,
         height_cm=current.height_cm,
         weight_kg=current.weight_kg,
-        bmi=current.bmi,
         weather_enabled=profile.weather_enabled,
-        location_permission_status=profile.location_permission_status,
-        height_source_preference=profile.height_source_preference,
-        weight_source_preference=profile.weight_source_preference,
-        fitness_goal=profile.fitness_goal,
         primary_goal=profile.fitness_goal,
         secondary_goals=profile.secondary_goals or [],
         constraints=ProfileConstraints.model_validate(profile.constraints or {}),
@@ -216,7 +186,6 @@ def _profile_payload(session: DbSession, profile: UserProfile) -> ProfilePayload
         height_provenance=_provenance(profile, current.height_sample, "height"),
         weight_provenance=_provenance(profile, current.weight_sample, "weight"),
         sleep_target_minutes=profile.sleep_target_minutes,
-        onboarding_completed_at=profile.onboarding_completed_at,
     )
 
 

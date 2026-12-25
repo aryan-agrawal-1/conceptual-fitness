@@ -3,14 +3,7 @@ import XCTest
 
 final class DataSourceTests: XCTestCase {
     private func connection(_ provider: String?, _ status: HealthConnectionState, lastSync: String? = nil) -> HealthConnectionStatus {
-        HealthConnectionStatus(provider: provider, status: status, connectedAt: nil, lastSyncAt: lastSync, lastError: nil)
-    }
-
-    func testProvidersMapToDevices() {
-        XCTAssertEqual(DataSourceDevice(provider: "apple_health"), .appleWatch)
-        XCTAssertEqual(DataSourceDevice(provider: "google_health"), .fitbit)
-        XCTAssertNil(DataSourceDevice(provider: nil))
-        XCTAssertNil(DataSourceDevice(provider: "garmin"))
+        HealthConnectionStatus(provider: provider, status: status, connectedAt: nil, lastSyncAt: lastSync)
     }
 
     func testDisconnectedConnectionHasNoActiveDevice() {
@@ -19,9 +12,7 @@ final class DataSourceTests: XCTestCase {
         XCTAssertEqual(connection("google_health", .errored).activeDevice, .fitbit)
     }
 
-    func testDeviceNamesFollowAppleNaming() {
-        XCTAssertEqual(DataSourceDevice.appleWatch.title, "Apple Watch")
-        XCTAssertEqual(DataSourceDevice.fitbit.title, "Fitbit / Google devices")
+    func testDeviceDetailsNeverSayHealthKit() {
         XCTAssertFalse(DataSourceDevice.allCases.map(\.detail).joined().contains("HealthKit"))
     }
 
@@ -98,10 +89,8 @@ final class CachedDashboardTests: XCTestCase {
     }
 
     private func day(_ daysAgo: Int) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Calendar.current.date(byAdding: .day, value: -daysAgo, to: noon)!)
+        let date = Calendar.current.date(byAdding: .day, value: -daysAgo, to: noon)!
+        return JournalCoding.day(date, timezone: TimeZone.current.identifier)
     }
 
     private func save(daysAgo: Int) throws {

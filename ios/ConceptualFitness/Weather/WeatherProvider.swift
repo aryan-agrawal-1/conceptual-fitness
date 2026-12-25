@@ -35,7 +35,6 @@ struct WeatherProvider {
     private func fallback(named name: String) -> WeatherData {
         var weather = WeatherData.fallback
         weather.locationName = name
-        weather.date = Date()
         return weather
     }
 }

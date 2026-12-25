@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from app.services.journal_catalogue import CATALOGUE_V1, STATISTICAL_BEHAVIOURS
+from app.services.journal_catalogue import CATALOGUE_V1
 
 
 MAP_VERSION = "behaviour_map_v1"
@@ -34,9 +34,7 @@ class InputDefinition:
     dose_unit: str | None = None
     timing: bool = False
     two_way: bool = False
-    held_reason: str | None = None
     favourable_review: bool = False
-    description_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -46,20 +44,10 @@ class Pair:
     tier: Tier
     lag_days: int = 1
     alignment: Alignment = "next_day"
-    sensitivity_lags: tuple[int, ...] = ()
 
     @property
     def id(self) -> str:
         return f"{self.input_id}:{self.outcome_id}:d{self.lag_days}"
-
-
-@dataclass(frozen=True)
-class BlockedPair:
-    input_id: str
-    outcome_id: str
-    reason: Literal["in_formula", "never_tested", "recorded_after_outcome",
-                    "same_measurement", "marks_illness", "not_statistical"]
-    scope: Literal["any", "night_before_answer"] = "any"
 
 
 @dataclass(frozen=True)
@@ -69,7 +57,6 @@ class BehaviourMap:
     outcomes: tuple[Outcome, ...]
     inputs: tuple[InputDefinition, ...]
     pairs: tuple[Pair, ...]
-    blocked: tuple[BlockedPair, ...]
     hard_band_percentile: float = 0.75
     sick_inputs: tuple[str, ...] = ("feeling_unwell", "fever")
     substance_inputs: tuple[str, ...] = ("alcohol", "nicotine", "cannabis", "other_substances")
@@ -84,7 +71,7 @@ class BehaviourMap:
 
 
 OUTCOMES = (
-    Outcome("sleep_minutes", "Main sleep", "min"),
+    Outcome("sleep_minutes", "Sleep", "min"),
     Outcome("sleep_efficiency", "Sleep efficiency", "percent"),
     Outcome("rhr", "Overnight resting heart rate", "bpm"),
     Outcome("hrv", "Overnight HRV", "ms"),
@@ -103,8 +90,6 @@ INPUTS = (
     InputDefinition("nicotine", "journal", "binary", favourable_review=True),
     InputDefinition("cannabis", "journal", "binary"),
     InputDefinition("other_substances", "journal", "binary"),
-    InputDefinition("feeling_unwell", "journal", "binary", description_only=True),
-    InputDefinition("fever", "journal", "binary", description_only=True),
     *(InputDefinition(item, "journal", "dose", dose_unit="severity", two_way=True)
       for item in ("headache", "muscle_soreness", "pain", "digestive_symptoms", "allergy_symptoms")),
     *(InputDefinition(item, "journal", "continuous", dose_unit="rating")
@@ -134,8 +119,7 @@ def pairs_for(input_id: str, outcomes: tuple[str, ...], tier: Tier, **options) -
 
 
 PAIRS = (
-    *(Pair("alcohol", outcome, "main", sensitivity_lags=(2,))
-      for outcome in (*PHYSIOLOGY, "readiness")),
+    *pairs_for("alcohol", (*PHYSIOLOGY, "readiness"), "main"),
     Pair("alcohol", "energy_next", "main"),
     *pairs_for("alcohol", ("mood_next", "stress_next"), "exploratory"),
     *pairs_for("caffeine", PHYSIOLOGY, "main"),
@@ -151,8 +135,7 @@ PAIRS = (
       for pair in pairs_for(item, MORNING_FEELINGS, "main", lag_days=0,
                             alignment="morning_after_sleep")),
     *pairs_for("worked_late", (*PHYSIOLOGY, "readiness", *NEXT_FEELINGS), "exploratory"),
-    *(Pair("travel", outcome, "exploratory", sensitivity_lags=(2,))
-      for outcome in (*PHYSIOLOGY, "readiness", *NEXT_FEELINGS)),
+    *pairs_for("travel", (*PHYSIOLOGY, "readiness", *NEXT_FEELINGS), "exploratory"),
     *pairs_for("night_shift", (*PHYSIOLOGY, "readiness"), "exploratory", alignment="shift_day"),
     *pairs_for("screen_in_bed", (*SLEEP, *NEXT_FEELINGS), "exploratory"),
     *pairs_for("sleep_mask", SLEEP, "exploratory"),
@@ -171,35 +154,7 @@ PAIRS = (
     *pairs_for("steps", SLEEP, "exploratory"),
 )
 
-FORMULA_INPUTS = (
-    "training_load", "hard_training", "workout_duration", "longest_session",
-    "workout_end_before_bed", "workout_type_strength", "steps",
-    "last_night_sleep_minutes", "last_night_sleep_efficiency",
-)
-
-BLOCKED = (
-    *(BlockedPair(item, "readiness", "in_formula") for item in FORMULA_INPUTS),
-    *(BlockedPair(item.id, "sleep_score", "never_tested") for item in INPUTS),
-    *(BlockedPair(item, outcome, "recorded_after_outcome", scope="night_before_answer")
-      for item in ("mood", "stress", "energy") for outcome in PHYSIOLOGY),
-    *(BlockedPair(item, outcome.id, "marks_illness")
-      for item in ("feeling_unwell", "fever") for outcome in OUTCOMES),
-    *(BlockedPair("daily_note", outcome.id, "not_statistical") for outcome in OUTCOMES),
-    *(BlockedPair(first, second, "same_measurement")
-      for first in ("last_night_sleep_minutes", "last_night_sleep_efficiency")
-      for second in SLEEP),
-)
-
 BEHAVIOUR_MAP_V1 = BehaviourMap(
     version=MAP_VERSION, catalogue_version=CATALOGUE_VERSION, outcomes=OUTCOMES,
-    inputs=INPUTS, pairs=PAIRS, blocked=BLOCKED,
+    inputs=INPUTS, pairs=PAIRS,
 )
-
-
-def unmapped_journal_inputs(mapping: BehaviourMap = BEHAVIOUR_MAP_V1) -> set[str]:
-    mapped = {item.id for item in mapping.inputs}
-    return set(STATISTICAL_BEHAVIOURS) - mapped
-
-
-def tested_pairs(mapping: BehaviourMap = BEHAVIOUR_MAP_V1) -> tuple[Pair, ...]:
-    return tuple(pair for pair in mapping.pairs if not mapping.input(pair.input_id).description_only)

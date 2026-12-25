@@ -20,7 +20,7 @@ struct StepsDetailView: View {
             )
             GoalSummaryPanel(
                 eyebrow: "Movement",
-                accent: HealthTheme.steps,
+                accent: HealthTheme.color(for: .activity),
                 goal: goal,
                 isMissing: detail.summary.dataQuality == "missing" && !goal.isMet,
                 dailyAverage: detail.summary.primaryValue,
@@ -59,7 +59,7 @@ struct StepsDetailView: View {
             dailyBars: MetricBarStyle(
                 yAxisWidth: 38,
                 barWidth: 5...16,
-                goal: MetricBarGoal(value: dailyGoal, tolerance: 900),
+                goal: MetricBarGoal(value: dailyGoal),
                 color: { _, _ in barColor },
                 defaultReadout: \.latest,
                 text: wholeNumberText,

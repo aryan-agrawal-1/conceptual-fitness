@@ -23,7 +23,7 @@ struct RestingHeartRateDetailView: View {
             unit: "bpm",
             spokenUnit: "beats per minute",
             eyebrow: "Your recovery",
-            accent: HealthTheme.heartRate,
+            accent: HealthTheme.color(for: .heart),
             headline: {
                 metricRelationText(
                     $0,
@@ -41,16 +41,10 @@ struct RestingHeartRateDetailView: View {
                     value: detail.summary.recordedText("days") ?? "--"
                 )
             },
-            chartTitle: { timeframe in
-                switch timeframe {
-                case .day: return "Resting HR"
-                case .week, .month: return "Daily resting HR"
-                case .year: return "Monthly resting HR"
-                }
-            },
+            chartTitle: { $0 == .year ? "Monthly resting HR" : "Daily resting HR" },
             line: MetricLineStyle(
                 color: .red,
-                band: MetricLineBand(color: .teal),
+                band: .teal,
                 bounds: { $0.paddedBounds(minimumSpan: 8, padding: 0.18).roundedOutward(to: 2) },
                 text: \.clean
             ),

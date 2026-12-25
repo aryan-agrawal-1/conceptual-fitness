@@ -4,11 +4,6 @@ enum DataSourceDevice: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    init?(provider: String?) {
-        guard let provider, let device = DataSourceDevice(rawValue: provider) else { return nil }
-        self = device
-    }
-
     var title: String {
         switch self {
         case .appleWatch: "Apple Watch"

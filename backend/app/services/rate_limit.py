@@ -35,8 +35,7 @@ def client_ip(request: Request) -> str:
 
 def enforce_rate_limit(request: Request, limit: RateLimit, *parts: str | None) -> None:
     settings = get_settings()
-    key_parts = [part for part in parts if part]
-    identity = ":".join(key_parts) if key_parts else client_ip(request)
+    identity = ":".join(part for part in parts if part)
     key = f"rate-limit:{limit.name}:{identity}"
     try:
         redis = Redis.from_url(settings.redis_url, decode_responses=True)
@@ -45,8 +44,6 @@ def enforce_rate_limit(request: Request, limit: RateLimit, *parts: str | None) -
             redis.expire(key, limit.window_seconds)
         if count > limit.limit:
             raise HTTPException(status_code=429, detail="Too many requests")
-    except HTTPException:
-        raise
     except RedisError as exc:
         if settings.app_env == "production":
             raise HTTPException(status_code=503, detail="Rate limiting unavailable") from exc

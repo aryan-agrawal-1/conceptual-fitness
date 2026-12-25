@@ -49,9 +49,9 @@ struct DailyBriefCard: View {
             }
 
             HStack(alignment: .top, spacing: 12) {
-                ScoreRingView(item: .readiness(from: data.snapshot), size: 86)
-                ScoreRingView(item: .sleep(from: data.snapshot), size: 86)
-                ScoreRingView(item: .strain(from: data.snapshot), size: 86)
+                ScoreRingView(item: .readiness(from: data.snapshot))
+                ScoreRingView(item: .sleep(from: data.snapshot))
+                ScoreRingView(item: .strain(from: data.snapshot))
             }
 
             if !isSyncing, let score = [data.snapshot.scores.readiness, data.snapshot.scores.sleep]
@@ -157,7 +157,6 @@ struct ScoreRingItem {
 
 struct ScoreRingView: View {
     let item: ScoreRingItem
-    let size: CGFloat
 
     var body: some View {
         NavigationLink(value: AppRoute.metric(item.routeMetric)) {
@@ -176,7 +175,7 @@ struct ScoreRingView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(width: size, height: size)
+            .frame(width: 86, height: 86)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
@@ -204,7 +203,7 @@ struct RecentWorkoutsSection: View {
             } else {
                 ForEach(workouts.prefix(3)) { workout in
                     NavigationLink(value: AppRoute.workout(workout.id)) {
-                        WorkoutSummaryRow(workout: workout, presentation: .card)
+                        WorkoutSummaryRow(workout: workout, isCard: true)
                             .padding(14)
                             .frame(maxWidth: .infinity)
                             .panelSurface(cornerRadius: 20)
@@ -217,17 +216,10 @@ struct RecentWorkoutsSection: View {
     }
 }
 
-enum WorkoutSummaryRowPresentation {
-    case card
-    case compact
-}
-
 struct WorkoutSummaryRow: View {
     @Environment(\.profileUnits) private var units
     let workout: WorkoutSummary
-    let presentation: WorkoutSummaryRowPresentation
-
-    private var isCard: Bool { presentation == .card }
+    var isCard = false
 
     var body: some View {
         HStack(spacing: isCard ? 14 : 12) {
@@ -259,13 +251,13 @@ struct WorkoutSummaryRow: View {
     @ViewBuilder
     private var icon: some View {
         let style = workout.presentation
-        let symbol = Image(systemName: style.symbolName).foregroundStyle(style.activityAccent)
+        let symbol = Image(systemName: style.family.symbolName).foregroundStyle(style.family.accent)
         if isCard {
             ZStack(alignment: .bottomTrailing) {
                 symbol
                     .font(.system(size: 24, weight: .semibold))
                     .frame(width: 48, height: 48)
-                    .background(style.activityAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(style.family.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                 Circle()
                     .fill(style.strainAccent)
@@ -277,7 +269,7 @@ struct WorkoutSummaryRow: View {
             symbol
                 .font(.headline)
                 .frame(width: 30, height: 30)
-                .background(style.activityAccent.opacity(0.13), in: Circle())
+                .background(style.family.accent.opacity(0.13), in: Circle())
         }
     }
 
@@ -379,7 +371,7 @@ struct MetricCardItem: Identifiable {
     let tint: Color
     let statusColor: Color
     let drawsBars: Bool
-    let weekPoints: [MiniMetricChartPoint]
+    let weekPoints: [BaselineMetricChartPoint]
 
     static func items(from data: DashboardData, units: ProfileUnits = .metric) -> [MetricCardItem] {
         let metrics = data.snapshot.metrics
@@ -399,15 +391,6 @@ struct MetricCardItem: Identifiable {
         return fallbackValues.map { key, fallbackValue in
             let summary = data.metricSummaries[key]
             let value = summary?.current?.value ?? fallbackValue
-            if key == "vo2_max" {
-                return item(
-                    key,
-                    value: data.vo2Max?.current?.value ?? value,
-                    quality: data.vo2Max?.dataQuality ?? summary?.dataQuality,
-                    summary: summary,
-                    units: units
-                )
-            }
             return item(key, value: value, quality: summary?.dataQuality ?? metrics?.dataQuality, summary: summary, units: units)
         }
     }
@@ -431,7 +414,7 @@ struct MetricCardItem: Identifiable {
             systemImage: presentation.systemImage,
             tint: presentation.tint,
             statusColor: HealthTheme.color(for: status.tone),
-            drawsBars: presentation.chartKind == .bars || presentation.chartKind == .sleepStages,
+            drawsBars: presentation.drawsBars,
             weekPoints: summary?.weekPoints ?? []
         )
     }
@@ -448,8 +431,7 @@ struct MetricCardItem: Identifiable {
         case "sleep":
             return (DashboardFormatters.hoursAndMinutes(Int(value.rounded())), "")
         case "distance":
-            let kilometers = value / 1000
-            let parts = units.distanceText(kilometers * 1000).split(separator: " ", maxSplits: 1).map(String.init)
+            let parts = units.distanceText(value).split(separator: " ", maxSplits: 1).map(String.init)
             return (parts.first ?? "--", parts.count > 1 ? parts[1] : "")
         case "skin_temperature_variation":
             return (units.temperatureVariationText(value) ?? "--", units.temperatureSymbol)
@@ -484,15 +466,7 @@ struct MetricCardItem: Identifiable {
 
 extension WorkoutSummary {
     var presentation: WorkoutPresentation {
-        WorkoutPresentationFactory.make(type: workoutType, intensity: intensity, strainLoadPoints: strainLoadPoints)
-    }
-
-    var summaryIconName: String {
-        presentation.symbolName
-    }
-
-    var summaryTint: Color {
-        presentation.activityAccent
+        WorkoutPresentation(type: workoutType, intensity: intensity, strainLoadPoints: strainLoadPoints)
     }
 
     func summarySubtitle(units: ProfileUnits) -> String {
@@ -533,11 +507,4 @@ extension Double {
             .padding()
     }
     .background(AppBackground())
-}
-
-extension String {
-    var nonEmptyDashboardText: String? {
-        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
 }

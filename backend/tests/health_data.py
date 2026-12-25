@@ -13,7 +13,7 @@ from app.models import (
     User,
     UserProfile,
 )
-from app.services.scores import BASELINE_VERSION
+from app.services.score_data import BASELINE_VERSION
 
 
 def moment(day: date, hour: int, minute: int = 0) -> datetime:
@@ -72,6 +72,7 @@ def add_sample(
     value: float,
     metric: str = "heart_rate",
     unit: str = "bpm",
+    **fields,
 ) -> None:
     session.add(
         MetricSample(
@@ -81,8 +82,10 @@ def add_sample(
             civil_date=observed_at.date(),
             value=value,
             unit=unit,
+            **fields,
         )
     )
+    session.flush()
 
 
 def add_minute(

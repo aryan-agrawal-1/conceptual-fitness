@@ -1,5 +1,10 @@
 import SwiftUI
 
+func sceneNoise(_ index: Int, _ salt: Double) -> Double {
+    let value = sin(Double(index) * 12.9898 + salt * 78.233) * 43758.5453
+    return value - value.rounded(.down)
+}
+
 extension Path {
     init(center: CGPoint, radius: CGFloat) {
         self.init(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))

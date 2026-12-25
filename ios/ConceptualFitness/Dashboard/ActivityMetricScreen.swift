@@ -171,9 +171,7 @@ private struct ActivityChartPanel: View {
                 }
             } else {
                 Text("No \(presentation.dataName) data was detected for this timeframe.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 160, alignment: .center)
+                    .chartEmptyMessage(minHeight: 160)
             }
         }
     }
@@ -363,8 +361,7 @@ struct GoalSummaryPanel: View {
 
 func wholeNumberText(_ value: Double?) -> String {
     guard let value else { return "--" }
-    let whole = Int(value.rounded())
-    return wholeNumberFormatter.string(from: NSNumber(value: whole)) ?? "\(whole)"
+    return Int(value.rounded()).formatted()
 }
 
 func compactNumberText(_ value: Double) -> String {
@@ -380,10 +377,3 @@ func compactNumberText(_ value: Double) -> String {
     }
     return "\(Int(value.rounded()))"
 }
-
-private let wholeNumberFormatter: NumberFormatter = {
-    let formatter = NumberFormatter()
-    formatter.numberStyle = .decimal
-    formatter.maximumFractionDigits = 0
-    return formatter
-}()

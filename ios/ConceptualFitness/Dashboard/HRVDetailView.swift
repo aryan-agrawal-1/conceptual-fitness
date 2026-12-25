@@ -24,7 +24,7 @@ struct HRVDetailView: View {
             unit: "ms",
             spokenUnit: "milliseconds",
             eyebrow: "Your recovery",
-            accent: HealthTheme.hrv,
+            accent: HealthTheme.color(for: .recovery),
             headline: {
                 metricRelationText(
                     $0,
@@ -52,7 +52,7 @@ struct HRVDetailView: View {
             },
             line: MetricLineStyle(
                 color: recovery,
-                band: MetricLineBand(color: recovery),
+                band: recovery,
                 bounds: { $0.paddedBounds(minimumSpan: 8, padding: 0.18).roundedOutward(to: 5) },
                 text: \.clean
             ),
@@ -64,7 +64,6 @@ struct HRVDetailView: View {
                 MetricStatus(title: "Above", color: relations.above.color),
                 .missing
             ],
-            showsDayPattern: true,
             explanation: MetricExplanationPanel(
                 title: "What HRV Means",
                 systemImage: "waveform.path.ecg",

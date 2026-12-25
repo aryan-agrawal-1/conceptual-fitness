@@ -29,24 +29,13 @@ os.environ.update(
             serialization.NoEncryption(),
         ).decode(),
         "APP_ENV": "test",
-        "APP_BASE_URL": "http://localhost:8000",
         "IOS_DEEP_LINK_REDIRECT": "healthapp://auth/callback",
-        "APP_HOST": "0.0.0.0",
-        "APP_PORT": "8000",
-        "API_PORT": "8000",
-        "UVICORN_RELOAD_FLAG": "--reload",
-        "POSTGRES_DB": "health",
-        "POSTGRES_USER": "health",
-        "POSTGRES_PASSWORD": "health",
-        "POSTGRES_PORT": "5432",
         "DATABASE_URL": f"sqlite:///{TEST_DATABASE}",
         "REDIS_URL": "redis://localhost:6379/15",
-        "REDIS_PORT": "6379",
         "GOOGLE_HEALTH_CLIENT_ID": "test-client-id.apps.googleusercontent.com",
         "GOOGLE_HEALTH_CLIENT_SECRET": "test-client-secret",
         "GOOGLE_HEALTH_REDIRECT_URI": "http://localhost:8000/auth/google/callback",
         "GOOGLE_HEALTH_API_TIMEOUT_SECONDS": "30",
-        "GOOGLE_HEALTH_PAGE_SIZE": "500",
         "TOKEN_ENCRYPTION_KEY": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=",
         "JOURNAL_ENCRYPTION_KEY": "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI=",
         "SESSION_SECRET_KEY": "test-session-secret",
@@ -64,7 +53,7 @@ from app.core.security import generate_app_token, token_digest, utcnow  # noqa: 
 from app.db.session import Base, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import SensitiveActionGrant, SignInIdentity, User, UserProfile  # noqa: E402
-from app.services.app_auth import create_app_auth_code, device_id_digest, exchange_auth_code  # noqa: E402
+from app.services.app_auth import create_app_auth_code, exchange_auth_code  # noqa: E402
 
 
 @dataclass
@@ -124,6 +113,18 @@ def session() -> Generator:
 
 
 @pytest.fixture
+def executed_statements() -> Generator[list[str], None, None]:
+    statements = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, "after_cursor_execute", record)
+    yield statements
+    event.remove(engine, "after_cursor_execute", record)
+
+
+@pytest.fixture
 def device_key() -> TestDeviceKey:
     return TestDeviceKey(ec.generate_private_key(ec.SECP256R1()))
 
@@ -134,7 +135,7 @@ def auth_headers(session):
         code = create_app_auth_code(
             session,
             user_id=user.id,
-            device_id_hash=device_id_digest(device_id),
+            device_id_hash=token_digest(device_id),
         )
         token_pair = exchange_auth_code(session, code=code, device_id=device_id)
         return {"Authorization": f"Bearer {token_pair.access_token}"}
@@ -189,7 +190,7 @@ def verified_grant(session):
         session.add(
             SensitiveActionGrant(
                 user_id=user.id,
-                device_id_hash=device_id_digest(device_id),
+                device_id_hash=token_digest(device_id),
                 session_id=session_id,
                 purpose=purpose,
                 token_hash=token_digest(token),

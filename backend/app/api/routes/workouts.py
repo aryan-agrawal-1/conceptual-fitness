@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Collection, Iterable
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter
 
 from app.api.deps import CurrentUser, DbSession
 from app.api.routes.fitness import _user_workout, _workout_payload
@@ -13,11 +12,10 @@ from app.models import UserProfile, Workout
 from app.services.detail_payloads import attributes, band, rounded, to_float
 from app.services.detail_workouts import (
     HeartRateStats,
-    activity_totals_by_workout,
-    completed_workouts,
     heart_rate_samples_by_workout,
     heart_rate_stats,
     heart_rate_stats_by_workout,
+    minute_totals_by_workout,
     overlap_seconds,
     resting_heart_rates_by_date,
     strain_loads_by_workout,
@@ -83,18 +81,6 @@ ZONE_DURATION_KEYS = {
 }
 
 
-@router.get("/workouts")
-def workouts(
-    session: DbSession,
-    user: CurrentUser,
-    start: date = Query(...),
-    end: date = Query(...),
-) -> list[dict[str, object]]:
-    items = completed_workouts(session, user.id, start, end)[::-1]
-    profile = get_or_create_profile(session, user.id)
-    return workout_summary_payloads(session, profile, items)
-
-
 @router.get("/workouts/{workout_id}")
 def workout_detail(
     session: DbSession,
@@ -111,22 +97,14 @@ def workout_detail(
     strength_session = _workout_payload(session, workout)
     has_structure = bool(strength_session["exercises"])
     missing_structure = "pending" if workout.awaiting_wearable else "unavailable"
-    sources = strength_session["sources"]
     return {
         **payload,
         "heart_rate_samples": [
-            attributes(sample, "observed_at", "value", "unit", "source_platform", "source_device")
+            attributes(sample, "observed_at", "value")
             for sample in samples
         ],
-        "raw_summary": workout.raw_summary,
         "session_structure_status": "available" if has_structure else missing_structure,
         "strength_session": strength_session if has_structure else None,
-        "provenance": {
-            "original_source": sources[0]["provider"] if sources else workout.origin,
-            "current_origin": workout.origin,
-            "is_user_edited": workout.is_user_edited,
-            "last_edited_at": workout.updated_at if workout.is_user_edited else None,
-        },
     }
 
 
@@ -152,25 +130,22 @@ def workout_summary_payloads(
         fields = _numeric_fields(workout.raw_summary, WORKOUT_TOTAL_KEYS)
         distances[workout.id] = _workout_distance_from_raw(fields)
         calories[workout.id] = _first_numeric(fields, WORKOUT_CALORIE_KEYS)
-    for totals, metric in ((distances, "distance"), (calories, "active_calories")):
-        unmatched = [workout for workout in workouts if totals[workout.id] is None]
-        totals.update(activity_totals_by_workout(session, user_id, unmatched, metric))
+    unmatched = [workout for workout in workouts if distances[workout.id] is None]
+    distances.update(minute_totals_by_workout(session, user_id, unmatched, "distance"))
     strain_loads = strain_loads_by_workout(
         session, user_id, [workout for workout in workouts if workout.id not in known_strain_loads]
     )
     payloads = []
     for workout in workouts:
         heart_rate = stats.get(workout.id, HeartRateStats())
-        workout_zones, zone_source = zones.get(workout.id) or (_empty_zone_payloads(), "missing")
+        workout_zones, zone_source = zones.get(workout.id) or (_zone_payloads([]), "missing")
         payload = {
             "id": workout.id,
             "workout_type": workout.workout_type,
             "start_time": workout.start_time,
             "end_time": workout.end_time,
             "date": workout.civil_date,
-            **attributes(
-                workout, "duration_seconds", "title", "status", "origin", "awaiting_wearable"
-            ),
+            **attributes(workout, "duration_seconds", "title"),
             "distance_meters": rounded(distances[workout.id]),
             "active_calories": rounded(calories[workout.id]),
             "heart_rate": {
@@ -190,14 +165,12 @@ def workout_summary_payloads(
 
 
 def period_zone_payloads(workouts: list[dict[str, Any]]) -> list[dict[str, object]]:
-    sources = {workout["zone_source"] for workout in workouts} - {"missing"}
     entries = [
-        (zone["zone"], zone["seconds"], zone["source_zones"])
+        (zone["zone"], zone["seconds"])
         for workout in workouts
         for zone in workout["heart_rate_zones"]
     ]
-    source = "mixed_workouts" if len(sources) > 1 else next(iter(sources), "missing")
-    return _zone_payloads(entries, source) or _empty_zone_payloads()
+    return _zone_payloads(entries)
 
 
 def _workout_zones(
@@ -208,10 +181,9 @@ def _workout_zones(
 ) -> dict[str, tuple[list[dict[str, object]], str]]:
     zones = {}
 
-    def add_zones(workout: Workout, entries: list[Any], source: str) -> None:
-        payloads = _zone_payloads(entries, source)
-        if payloads:
-            zones[workout.id] = payloads, source
+    def add_zones(workout: Workout, entries: list[tuple[str, float]], source: str) -> None:
+        if any(seconds for _, seconds in entries):
+            zones[workout.id] = _zone_payloads(entries), source
 
     for workout in workouts:
         add_zones(workout, _provider_zones(workout.raw_summary), "provider_workout_summary")
@@ -243,7 +215,7 @@ def _workout_zones(
     return zones
 
 
-def _provider_zones(raw_summary: Any) -> list[tuple[str, float, list[str]]]:
+def _provider_zones(raw_summary: Any) -> list[tuple[str, float]]:
     entries = []
     for index, zone in enumerate(_extract_zone_summaries(raw_summary), start=1):
         seconds = _zone_seconds(zone)
@@ -251,24 +223,21 @@ def _provider_zones(raw_summary: Any) -> list[tuple[str, float, list[str]]]:
             continue
         source_zone = _source_zone_name(zone) or f"zone_{index}"
         app_zone = _app_zone_from_source(source_zone) or f"zone_{min(index, 4)}"
-        entries.append((app_zone, seconds, [source_zone]))
+        entries.append((app_zone, seconds))
     return entries
 
 
-def _interval_zones(
-    workout: Workout, intervals: list[Any]
-) -> list[tuple[str, float, list[str]]]:
+def _interval_zones(workout: Workout, intervals: list[Any]) -> list[tuple[str, float]]:
     entries = []
     for interval in intervals:
         if not isinstance(interval.zone, dict):
             continue
-        source_zone = str(interval.zone.get("heartRateZoneType") or "")
-        app_zone = _app_zone_from_source(source_zone)
+        app_zone = _app_zone_from_source(str(interval.zone.get("heartRateZoneType") or ""))
         overlap = overlap_seconds(
             interval.start_time, interval.end_time, workout.start_time, workout.end_time
         )
         if app_zone is not None and overlap > 0:
-            entries.append((app_zone, overlap, [source_zone]))
+            entries.append((app_zone, overlap))
     return entries
 
 
@@ -278,7 +247,7 @@ def _inferred_zone_payloads(
     samples: list[Any],
     resting_hr: float | None,
 ) -> list[dict[str, object]]:
-    max_hr, max_hr_source = estimated_max_heart_rate(profile, workout.civil_date or date.today())
+    max_hr, _ = estimated_max_heart_rate(profile, workout.civil_date or date.today())
     if resting_hr is None or max_hr is None or max_hr <= resting_hr:
         return []
 
@@ -287,9 +256,9 @@ def _inferred_zone_payloads(
     for current, following in zip(samples, samples[1:]):
         seconds = (following.observed_at - current.observed_at).total_seconds()
         zone = band((current.value - resting_hr) / reserve, RESERVE_ZONE_FLOORS, "zone_1")
-        entries.append((zone, min(120.0, max(0.0, seconds)), []))
+        entries.append((zone, min(120.0, max(0.0, seconds))))
 
-    payloads = _zone_payloads(entries, "heart_rate_reserve_inferred")
+    payloads = _zone_payloads(entries)
     if not any(payload["seconds"] for payload in payloads):
         return []
     floors = {zone: rounded(resting_hr + reserve * floor) for floor, zone in RESERVE_ZONE_FLOORS}
@@ -302,42 +271,16 @@ def _inferred_zone_payloads(
                 "zone_3": {"min_bpm": floors["zone_3"], "max_bpm": floors["zone_4"]},
                 "zone_4": {"min_bpm": floors["zone_4"], "max_bpm": None},
             },
-            "max_heart_rate": rounded(max_hr),
-            "max_heart_rate_source": max_hr_source,
-            "resting_heart_rate": rounded(resting_hr),
         }
         for payload in payloads
     ]
 
 
-def _zone_payloads(
-    entries: Iterable[tuple[str, float, list[str]]],
-    source: str,
-) -> list[dict[str, object]]:
+def _zone_payloads(entries: list[tuple[str, float]]) -> list[dict[str, object]]:
     totals = dict.fromkeys(ZONE_INTENSITIES, 0.0)
-    source_zones: dict[str, set[str]] = defaultdict(set)
-    for zone, seconds, names in entries:
+    for zone, seconds in entries:
         totals[zone] += seconds
-        source_zones[zone].update(names)
-    if not any(totals.values()):
-        return []
-    return [
-        {
-            "zone": zone,
-            "seconds": int(round(seconds)),
-            "minutes": rounded(seconds / 60),
-            "source": source,
-            "source_zones": sorted(source_zones[zone]),
-        }
-        for zone, seconds in totals.items()
-    ]
-
-
-def _empty_zone_payloads() -> list[dict[str, object]]:
-    return [
-        {"zone": zone, "seconds": 0, "minutes": 0.0, "source": "missing", "source_zones": []}
-        for zone in ZONE_INTENSITIES
-    ]
+    return [{"zone": zone, "seconds": int(round(seconds))} for zone, seconds in totals.items()]
 
 
 def _workout_intensity(zones: list[dict[str, Any]]) -> str:

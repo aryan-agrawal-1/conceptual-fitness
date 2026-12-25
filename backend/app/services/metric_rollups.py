@@ -8,6 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.security import utcnow
+from app.google_health.data_types import DATA_TYPE_SPECS
 from app.models import (
     DailyBaseline,
     HealthConnection,
@@ -30,19 +31,10 @@ HIGH_VOLUME_DATA_TYPES = {
     "steps",
     "distance",
 }
-HIGH_VOLUME_METRICS = {
-    "heart_rate",
-    "time_in_heart_rate_zone",
-    "active_calories",
-    "total_calories",
-    "oxygen_saturation",
-    "steps",
-    "distance",
-}
+HIGH_VOLUME_METRICS = {DATA_TYPE_SPECS[data_type].metric for data_type in HIGH_VOLUME_DATA_TYPES}
 MOVEMENT_MINUTE_METRICS = {"steps", "distance"}
 MINUTE_ROLLUP_METRICS = {"heart_rate"} | MOVEMENT_MINUTE_METRICS
 HOURLY_ROLLUP_METRICS = {"distance", "steps", "total_calories"}
-SUM_METRICS = {"time_in_heart_rate_zone", "active_calories", "total_calories", "steps", "distance"}
 SOURCE_PLATFORM_PRIORITY = {
     "FITBIT": 0,
     "HEALTH_KIT": 1,
@@ -62,26 +54,15 @@ HOUR = timedelta(hours=1)
 
 @dataclass(frozen=True)
 class HighVolumeRecord:
-    data_type: str
     metric: str
     value: float
     unit: str
     source_platform: str | None
     source_device: str | None
-    civil_date: date | None
+    civil_date: date
     observed_at: datetime | None = None
     start_time: datetime | None = None
     end_time: datetime | None = None
-
-
-@dataclass(frozen=True)
-class RollupPoint:
-    observed_at: datetime
-    civil_date: date | None
-    value: float
-    unit: str
-    source_platform: str | None = None
-    source_device: str | None = None
 
 
 @dataclass
@@ -99,9 +80,7 @@ class _Aggregate:
     max_value: float | None = None
 
     @property
-    def avg_value(self) -> float | None:
-        if self.sample_count <= 0:
-            return None
+    def avg_value(self) -> float:
         return self.sum_value / self.sample_count
 
     def add(
@@ -134,7 +113,7 @@ def replace_high_volume_rollups(
     bucket_start = _floor(range_start, MINUTE, zone)
     bucket_end = _ceil(range_end, MINUTE, zone)
     affected_dates = _dates_in_range(range_start, range_end)
-    affected_dates.update(record.civil_date for record in records if record.civil_date is not None)
+    affected_dates.update(record.civil_date for record in records)
 
     _delete_buckets(session, MetricMinuteRollup, user_id, metric, bucket_start, bucket_end)
     if metric in MINUTE_ROLLUP_METRICS:
@@ -147,50 +126,13 @@ def replace_high_volume_rollups(
         _delete_buckets(session, MetricHourlyRollup, user_id, metric, first_overlap, hour_end)
         _insert_buckets(session, MetricHourlyRollup, _hourly_aggregates(user_id, records, zone))
 
-    if metric in HOURLY_ROLLUP_METRICS:
-        daily = _daily_aggregates_from_buckets(
-            session, MetricHourlyRollup, user_id, metric, affected_dates
-        )
-    elif metric in MINUTE_ROLLUP_METRICS:
-        daily = _daily_aggregates_from_buckets(
-            session, MetricMinuteRollup, user_id, metric, affected_dates
-        )
+    if metric in HOURLY_ROLLUP_METRICS | MINUTE_ROLLUP_METRICS:
+        model = MetricHourlyRollup if metric in HOURLY_ROLLUP_METRICS else MetricMinuteRollup
+        daily = _daily_aggregates_from_buckets(session, model, user_id, metric, affected_dates)
     else:
         daily = _daily_aggregates(user_id, records)
     _replace_daily_rollups(session, user_id, metric, affected_dates, daily)
     return len(records)
-
-
-def rollup_points_for_metric(
-    session: Session,
-    *,
-    user_id: str,
-    metric: str,
-    start: date,
-    end: date,
-) -> list[RollupPoint]:
-    rows = session.scalars(
-        select(MetricMinuteRollup)
-        .where(
-            MetricMinuteRollup.user_id == user_id,
-            MetricMinuteRollup.metric == metric,
-            MetricMinuteRollup.civil_date >= start,
-            MetricMinuteRollup.civil_date <= end,
-        )
-        .order_by(MetricMinuteRollup.bucket_start)
-    ).all()
-    return [
-        RollupPoint(
-            observed_at=row.bucket_start,
-            civil_date=row.civil_date,
-            value=float((row.sum_value if metric in SUM_METRICS else row.avg_value) or 0.0),
-            unit=row.unit,
-            source_platform=row.source_platform,
-            source_device=row.source_device,
-        )
-        for row in rows
-        if row.avg_value is not None
-    ]
 
 
 def cleanup_high_volume_storage(session: Session, *, today: date) -> dict[str, int]:
@@ -219,12 +161,10 @@ def cleanup_high_volume_storage(session: Session, *, today: date) -> dict[str, i
             RawHealthRecord.civil_date < raw_cutoff,
         ),
         "metric_minute_rollups": delete(MetricMinuteRollup).where(
-            MetricMinuteRollup.metric.not_in(MINUTE_ROLLUP_METRICS)
-            | (MetricMinuteRollup.civil_date < minute_cutoff)
+            MetricMinuteRollup.civil_date < minute_cutoff
         ),
         "metric_hourly_rollups": delete(MetricHourlyRollup).where(
-            MetricHourlyRollup.metric.not_in(HOURLY_ROLLUP_METRICS)
-            | (MetricHourlyRollup.civil_date < hourly_cutoff)
+            MetricHourlyRollup.civil_date < hourly_cutoff
         ),
         "daily_baselines": delete(DailyBaseline).where(
             DailyBaseline.baseline_date < baseline_cutoff
@@ -256,7 +196,9 @@ def _hourly_aggregates(
 
 def _daily_aggregates(user_id: str, records: list[HighVolumeRecord]) -> list[_Aggregate]:
     return _preferred_sources(
-        _aggregate_records(user_id, records, _day_values, split_sources=True)
+        _aggregate_records(
+            user_id, records, lambda record: [(record.civil_date, record.value)], split_sources=True
+        )
     )
 
 
@@ -273,15 +215,14 @@ def _aggregate_records(
             key = (bucket, record.source_platform if split_sources else None)
             aggregate = aggregates.get(key)
             if aggregate is None:
-                bucket_start = bucket if isinstance(bucket, datetime) else None
                 aggregate = aggregates[key] = _Aggregate(
                     user_id=user_id,
                     metric=record.metric,
-                    civil_date=record.civil_date or (bucket_start.date() if bucket_start else bucket),
+                    civil_date=record.civil_date,
                     unit=record.unit,
                     source_platform=record.source_platform,
                     source_device=record.source_device,
-                    bucket_start=bucket_start,
+                    bucket_start=bucket if isinstance(bucket, datetime) else None,
                 )
             aggregate.add(value, count=1, min_value=value, max_value=value)
     return list(aggregates.values())
@@ -305,12 +246,6 @@ def _source_sort_key(aggregate: _Aggregate) -> tuple[int, int, float, str]:
         -aggregate.sum_value,
         platform,
     )
-
-
-def _day_values(record: HighVolumeRecord) -> list[tuple[date, float]]:
-    instant = record.observed_at or record.start_time
-    day = record.civil_date or (instant.date() if instant else None)
-    return [(day, record.value)] if day else []
 
 
 def _bucket_values(

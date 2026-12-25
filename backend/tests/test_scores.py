@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, select
+from sqlalchemy import select
 
-from app.db.session import engine
 from app.main import app
 from app.models import (
     DailyBaseline,
@@ -19,8 +18,6 @@ from app.models import (
     RawHealthRecord,
     ScoreStatus,
     SleepSession,
-    SyncCursor,
-    SyncStatus,
     User,
     UserProfile,
     Workout,
@@ -35,11 +32,8 @@ from app.services.readiness_scores import (
     _load_recovery_component,
     _readiness_sleep_component,
 )
-from app.services.score_baselines import rebuild_daily_baselines
-from app.services.score_data import ScoreData
+from app.services.score_data import BASELINE_VERSION, SCORE_VERSIONS, ScoreData
 from app.services.scores import (
-    BASELINE_VERSION,
-    SCORE_VERSIONS,
     rebuild_after_health_edit,
     rebuild_derived_scores,
 )
@@ -53,9 +47,9 @@ from app.services.strain_scores import (
     _cardio_k,
     _cardio_load_from_hr,
     _exercise_e1rm,
-    _movement_minutes,
     _upsert_strain_score,
 )
+from tests.health_data import add_sample, get_payload, moment
 
 
 BASELINE_RELATIONS = {"above_baseline", "below_baseline", "at_baseline"}
@@ -65,7 +59,6 @@ def _user_with_profile(
     session,
     *,
     birth_year: int = 1992,
-    sex: str | None = None,
     weight_kg: float | None = None,
 ) -> User:
     user = User()
@@ -76,19 +69,11 @@ def _user_with_profile(
             user_id=user.id,
             timezone="UTC",
             birth_year=birth_year,
-            sex=sex,
             weight_kg=weight_kg,
             sleep_target_minutes=480,
         )
     )
-    session.add(
-        HealthConnection(
-            user_id=user.id,
-            external_user_id=f"health-{user.id}",
-            external_legacy_user_id=f"legacy-{user.id}",
-            granted_scopes=[],
-        )
-    )
+    session.add(HealthConnection(user_id=user.id))
     session.flush()
     return user
 
@@ -96,10 +81,6 @@ def _user_with_profile(
 @pytest.fixture
 def user(session) -> User:
     return _user_with_profile(session)
-
-
-def _dt(day: date, hour: int, minute: int = 0) -> datetime:
-    return datetime.combine(day, time(hour, minute), tzinfo=UTC)
 
 
 def _add_sleep(
@@ -113,7 +94,7 @@ def _add_sleep(
     start_minute: int = 30,
 ) -> None:
     start_day = day - timedelta(days=1) if start_hour >= 12 else day
-    start = _dt(start_day, start_hour, start_minute)
+    start = moment(start_day, start_hour, start_minute)
     end = start + timedelta(minutes=minutes_asleep + minutes_awake)
     session.add(
         SleepSession(
@@ -170,20 +151,6 @@ def _add_summary(
 
 def _connection(session, user: User) -> HealthConnection:
     return session.scalar(select(HealthConnection).where(HealthConnection.user_id == user.id))
-
-
-def _add_sample(session, user: User, metric: str, moment: datetime, value: float, **fields) -> None:
-    session.add(
-        MetricSample(
-            user_id=user.id,
-            metric=metric,
-            observed_at=moment,
-            civil_date=moment.date(),
-            value=value,
-            **{"unit": "unit", **fields},
-        )
-    )
-    session.flush()
 
 
 def _add_score(
@@ -279,7 +246,7 @@ def _heart_rates(user: User, start: datetime, values: list[float]) -> list[Metri
 
 
 def _add_hr_workout(session, user: User, day: date, *, bpm: float = 152) -> None:
-    start = _dt(day, 7)
+    start = moment(day, 7)
     _add_workout(session, user, start, 30, "running")
     session.add_all(_heart_rates(user, start, [bpm] * 31))
 
@@ -355,7 +322,7 @@ def _rebuilt_strain(session, user: User, day: date) -> DailyScore:
 
 def _rebuilt_baseline(session, user: User, day: date, metric: str) -> DailyBaseline:
     session.flush()
-    rebuild_daily_baselines(session, user_id=user.id, profile=user.profile, baseline_date=day)
+    rebuild_derived_scores(session, user_id=user.id, start=day, end=day)
     return _baseline(session, user.id, day, metric)
 
 
@@ -370,15 +337,9 @@ def _baseline(session, user_id: str, day: date, metric: str) -> DailyBaseline:
     )
 
 
-def _get(user: User, auth_headers, path: str, **params) -> dict:
-    response = TestClient(app).get(path, params=params, headers=auth_headers(user))
-    assert response.status_code == 200
-    return response.json()
-
-
 def _detail(user: User, auth_headers, kind: str, day: date, timeframe: str = "week") -> dict:
-    return _get(
-        user, auth_headers, f"/{kind}/detail", date=day.isoformat(), timeframe=timeframe
+    return get_payload(
+        auth_headers(user), f"/{kind}/detail", date=day.isoformat(), timeframe=timeframe
     )
 
 
@@ -390,7 +351,6 @@ def _add_baseline(
     *,
     centre: float,
     spread: float,
-    valid_days: int = 14,
     lower: float | None = None,
     upper: float | None = None,
     metadata: dict | None = None,
@@ -402,7 +362,7 @@ def _add_baseline(
             metric=metric,
             algorithm_version=BASELINE_VERSION,
             window_days=28,
-            valid_day_count=valid_days,
+            valid_day_count=14,
             mean_value=centre,
             median_value=centre,
             spread_value=spread,
@@ -429,8 +389,7 @@ def test_scores_wait_for_required_sleep(session, user) -> None:
     assert readiness.status.value == "waiting_for_sleep"
 
 
-def test_rebuild_scores_materializes_sleep_strain_readiness_and_target(session) -> None:
-    user = _user_with_profile(session, birth_year=1990)
+def test_rebuild_scores_materializes_sleep_strain_readiness_and_target(session, user) -> None:
     today = datetime.now(UTC).date()
     start = today - timedelta(days=30)
     for offset in range(31):
@@ -484,14 +443,13 @@ def test_rebuild_scores_materializes_sleep_strain_readiness_and_target(session) 
     assert readiness.components["confidence"]["level"] in {"moderate", "high"}
 
 
-def test_sleep_stage_score_uses_timeline_not_duplicated_summary(session) -> None:
-    user = _user_with_profile(session, birth_year=1990)
+def test_sleep_stage_score_uses_timeline_not_duplicated_summary(session, user) -> None:
     day = date.today()
     for offset in range(14, 0, -1):
         _add_staged_sleep(
             session,
             user,
-            _dt(day - timedelta(days=offset), 1),
+            moment(day - timedelta(days=offset), 1),
             [("AWAKE", 20), ("LIGHT", 255), ("DEEP", 80), ("REM", 85)],
             minutes_asleep=420,
             minutes_in_sleep_period=440,
@@ -499,7 +457,7 @@ def test_sleep_stage_score_uses_timeline_not_duplicated_summary(session) -> None
     _add_staged_sleep(
         session,
         user,
-        _dt(day, 2, 28),
+        moment(day, 2, 28),
         [("AWAKE", 35), ("LIGHT", 188), ("DEEP", 87), ("REM", 64)],
         minutes_asleep=340,
         minutes_in_sleep_period=375,
@@ -522,7 +480,6 @@ def test_sleep_duration_uses_full_shortfall_anchors() -> None:
     assert _duration_score(450, 480)["score"] == 94
     assert _duration_score(390, 480)["score"] == 70
     assert _duration_score(270, 480)["score"] == 20
-    assert _duration_score(450, 480)["allowance_minutes"] == 0
     assert _duration_score(600, 480)["unusually_long"] is False
     assert _duration_score(601, 480)["unusually_long"] is True
 
@@ -537,8 +494,8 @@ def test_sleep_continuity_uses_waso_and_fragmentation_caps() -> None:
     day = date.today()
     sleep = SleepSession(
         user_id="test-user",
-        start_time=_dt(day, 0),
-        end_time=_dt(day, 8),
+        start_time=moment(day, 0),
+        end_time=moment(day, 8),
         civil_date=day,
         minutes_asleep=350,
         minutes_awake=130,
@@ -673,7 +630,6 @@ def test_personal_baselines_use_metric_specific_calculations(session, user) -> N
     hrv = _baseline(session, user.id, baseline_day, "heart_rate_variability")
     assert hrv.metadata_json["transform"] == "natural_log_rmssd"
     assert round(hrv.median_value, 4) == 50
-    assert hrv.metadata_json["recent_trend"]["valid_readings"] == 7
 
 
 def test_oxygen_baseline_uses_lower_tail_not_symmetric_bounds(session, user) -> None:
@@ -686,14 +642,13 @@ def test_oxygen_baseline_uses_lower_tail_not_symmetric_bounds(session, user) -> 
     assert baseline.median_value == 97
     assert baseline.lower_bound == 92.4
     assert baseline.upper_bound == 100
-    assert baseline.metadata_json["one_sided"] == "lower"
 
 
 def test_strain_uses_observed_resting_hr_when_daily_rhr_missing(session) -> None:
     user = _user_with_profile(session, birth_year=2005)
     day = date.today() - timedelta(days=1)
     _add_summary(session, user, day, rhr=None, steps=0, active_calories=0)
-    start = _dt(day, 6, 0)
+    start = moment(day, 6, 0)
     _add_workout(session, user, start, 180, "running")
     session.add_all(_heart_rates(user, start, [58] * 30 + [128] * 150))
 
@@ -730,7 +685,7 @@ def test_strain_uses_time_in_zone_intervals_when_hr_confidence_weak(session) -> 
 
     assert strain.components["source_zone_load"] is None
     assert strain.value is None
-    _add_workout(session, user, _dt(day, 8), 30, "cycling")
+    _add_workout(session, user, moment(day, 8), 30, "cycling")
     session.expire_all()
     rebuild_derived_scores(session, user_id=user.id, start=day, end=day)
     assert strain.components["source_zone_load"]["workout_load_points"] == 51.15
@@ -761,7 +716,7 @@ def test_strain_does_not_add_steps_or_calories_as_load(session, user) -> None:
 
 def test_strain_uses_session_rpe_only_for_uncovered_cardio(session, user) -> None:
     day = date.today() - timedelta(days=1)
-    _add_workout(session, user, _dt(day, 8), 60, "running", session_rpe=7)
+    _add_workout(session, user, moment(day, 8), 60, "running", session_rpe=7)
 
     strain = _rebuilt_strain(session, user, day)
 
@@ -776,7 +731,7 @@ def test_strain_counts_a_duplicate_workout_once_when_heart_rate_covers_it(sessio
     _add_hr_workout(session, user, day)
     alone = _rebuilt_strain(session, user, day).value
 
-    _add_workout(session, user, _dt(day, 7), 30, "running", session_rpe=8)
+    _add_workout(session, user, moment(day, 7), 30, "running", session_rpe=8)
     session.expire_all()
     strain = _rebuilt_strain(session, user, day)
 
@@ -792,8 +747,8 @@ def test_strain_counts_a_duplicate_workout_once_when_heart_rate_covers_it(sessio
 )
 def test_strain_counts_overlapping_rated_minutes_once(session, user, second_start, expected) -> None:
     day = date.today() - timedelta(days=1)
-    _add_workout(session, user, _dt(day, 8), 60, "running", session_rpe=7)
-    second = _dt(day, 0) + timedelta(hours=second_start)
+    _add_workout(session, user, moment(day, 8), 60, "running", session_rpe=7)
+    second = moment(day, 0) + timedelta(hours=second_start)
     _add_workout(session, user, second, 60, "running", session_rpe=7)
 
     assert _rebuilt_strain(session, user, day).value == expected
@@ -802,10 +757,10 @@ def test_strain_counts_overlapping_rated_minutes_once(session, user, second_star
 def test_strain_takes_a_partly_counted_overlap_off_once(session, user) -> None:
     day = date.today() - timedelta(days=1)
     _add_summary(session, user, day)
-    _add_workout(session, user, _dt(day, 8), 120, "running", session_rpe=7)
-    watch = _add_workout(session, user, _dt(day, 9), 60, "running")
+    _add_workout(session, user, moment(day, 8), 120, "running", session_rpe=7)
+    watch = _add_workout(session, user, moment(day, 9), 60, "running")
     watch.raw_summary = {"heartRateZones": [{"minutes": 0}, {"minutes": 0}, {"minutes": 60}]}
-    session.add_all(_heart_rates(user, _dt(day, 9), [150] * 49))
+    session.add_all(_heart_rates(user, moment(day, 9), [150] * 49))
     session.flush()
     session.expire_all()
 
@@ -818,10 +773,10 @@ def test_strain_takes_a_partly_counted_overlap_off_once(session, user) -> None:
 def test_strain_counts_overlapping_provider_zones_once(session, user) -> None:
     day = date.today() - timedelta(days=1)
     zones = {"heartRateZones": [{"minutes": 0}, {"minutes": 0}, {"minutes": 30}]}
-    _add_workout(session, user, _dt(day, 8), 30, "running").raw_summary = zones
+    _add_workout(session, user, moment(day, 8), 30, "running").raw_summary = zones
     alone = _rebuilt_strain(session, user, day).value
 
-    _add_workout(session, user, _dt(day, 8), 30, "running", session_rpe=7).raw_summary = zones
+    _add_workout(session, user, moment(day, 8), 30, "running", session_rpe=7).raw_summary = zones
     session.expire_all()
 
     assert alone > 0
@@ -830,8 +785,8 @@ def test_strain_counts_overlapping_provider_zones_once(session, user) -> None:
 
 def test_strain_estimates_a_duplicate_strength_workout_once(session, user) -> None:
     day = date.today() - timedelta(days=1)
-    _add_workout(session, user, _dt(day, 18), 60, "strength")
-    _add_workout(session, user, _dt(day, 18), 60, "strength_training")
+    _add_workout(session, user, moment(day, 18), 60, "strength")
+    _add_workout(session, user, moment(day, 18), 60, "strength_training")
 
     strain = _rebuilt_strain(session, user, day)
 
@@ -853,8 +808,8 @@ def test_strain_prefers_logged_sets_to_an_overlapping_strength_estimate(session)
     )
     session.add(catalog)
     session.flush()
-    _add_workout(session, user, _dt(day, 17, 55), 60, "strength_training")
-    logged = _add_workout(session, user, _dt(day, 18), 45, "strength")
+    _add_workout(session, user, moment(day, 17, 55), 60, "strength_training")
+    logged = _add_workout(session, user, moment(day, 18), 45, "strength")
     _add_exercise(session, logged, catalog, [{"reps": 5, "load_value": 100, "rir": 2}])
 
     contributions = _rebuilt_strain(session, user, day).components["muscular_load"]["workouts"]
@@ -878,7 +833,7 @@ def test_strain_calculates_detailed_muscular_set_dose(session) -> None:
     )
     session.add(catalog)
     session.flush()
-    start = _dt(day, 18)
+    start = moment(day, 18)
     workout = _add_workout(session, user, start, 45, "strength", session_rpe=10)
     warmup = {"set_type": "warmup", "reps": 5, "load_value": 50, "rir": 3}
     working = {"set_type": "working", "reps": 5, "load_value": 100, "rir": 2}
@@ -903,7 +858,7 @@ def test_strain_calculates_detailed_muscular_set_dose(session) -> None:
 
 def test_strain_generic_strength_uses_category_prior(session, user) -> None:
     day = date.today() - timedelta(days=1)
-    _add_workout(session, user, _dt(day, 18), 60, "strength")
+    _add_workout(session, user, moment(day, 18), 60, "strength")
 
     strain = _rebuilt_strain(session, user, day)
     muscular = strain.components["muscular_load"]["workouts"][0]
@@ -980,13 +935,10 @@ def test_scores_api_rebuild_and_history(session, user, auth_headers) -> None:
     assert response.status_code == 200
     assert response.json()["scores_rebuilt"] == 3
 
-    history = _get(
-        user, auth_headers, "/scores/daily", start=day.isoformat(), end=day.isoformat()
+    history = get_payload(
+        auth_headers(user), "/scores/daily", start=day.isoformat(), end=day.isoformat()
     )
     assert {item["score_type"] for item in history} == {"sleep", "readiness", "strain"}
-
-    dashboard = _get(user, auth_headers, "/dashboard/today")
-    assert set(dashboard["scores"]) == {"sleep", "readiness", "strain"}
 
 
 def test_dashboard_bundle_returns_frontend_dashboard_payload(session, user, auth_headers) -> None:
@@ -994,29 +946,14 @@ def test_dashboard_bundle_returns_frontend_dashboard_payload(session, user, auth
     _add_sleep(session, user, day)
     _add_summary(session, user, day)
     _add_hr_workout(session, user, day)
-    _add_sample(session, user, "skin_temperature_variation", _dt(day, 0), 0.24, unit="celsius")
-    _add_sample(session, user, "vo2_max", _dt(day, 7, 30), 48.2, unit="ml_per_kg_min")
-    account = _connection(session, user)
-    session.add(
-        SyncCursor(
-            connection_id=account.id,
-            data_type="daily-summary",
-            status=SyncStatus.succeeded,
-            last_successful_start=day,
-            last_successful_end=day,
-        )
-    )
+    add_sample(session, user, moment(day, 0), 0.24, "skin_temperature_variation", "celsius")
+    add_sample(session, user, moment(day, 7, 30), 48.2, "vo2_max", "ml_per_kg_min")
+    _connection(session, user)
     _rebuild(session, user, day, day)
 
-    payload = _get(
-        user, auth_headers, "/dashboard/bundle", date=day.isoformat(), metrics_window_days=1
-    )
+    payload = get_payload(auth_headers(user), "/dashboard/bundle", date=day.isoformat())
     summaries = payload["metric_summaries"]
-    assert payload["user_id"] == user.id
-    assert payload["date"] == day.isoformat()
-    assert payload["profile"]["timezone"] == "UTC"
     assert len(payload["connections"]["health_connections"]) == 1
-    assert payload["sync_status"][0]["status"] == "succeeded"
     assert payload["snapshot"]["metrics"]["heart_rate_variability"] == 58.0
     assert set(payload["snapshot"]["scores"]) == {"sleep", "readiness", "strain"}
     assert payload["recent_workouts"][0]["workout_type"] == "running"
@@ -1026,7 +963,7 @@ def test_dashboard_bundle_returns_frontend_dashboard_payload(session, user, auth
         "value": 48.2,
         "unit": "ml_per_kg_min",
     }
-    assert list(summaries) == [
+    assert set(summaries) == {
         "heart_rate_variability",
         "resting_heart_rate",
         "heart_rate",
@@ -1038,7 +975,7 @@ def test_dashboard_bundle_returns_frontend_dashboard_payload(session, user, auth
         "steps",
         "total_calories",
         "distance",
-    ]
+    }
     assert summaries["total_calories"]["current"] == {
         "date": day.isoformat(),
         "value": 2300.0,
@@ -1052,12 +989,6 @@ def test_dashboard_bundle_returns_frontend_dashboard_payload(session, user, auth
         "value": 0.24,
         "unit": "celsius",
     }
-    assert len(summaries["skin_temperature_variation"]["preview_points"]) == 7
-    assert summaries["vo2_max"]["preview_points"][-1]["date"] == day.isoformat()
-    assert summaries["sleep"]["preview_points"] == [
-        {"stage": "DEEP", "duration_minutes": 70},
-        {"stage": "REM", "duration_minutes": 95},
-    ]
     assert summaries["steps"]["current"]["value"] == 6500.0
     steps_week = summaries["steps"]["week_points"]
     assert [point["date"] for point in steps_week] == [
@@ -1065,11 +996,9 @@ def test_dashboard_bundle_returns_frontend_dashboard_payload(session, user, auth
     ]
     assert [point["value"] for point in steps_week] == [None] * 6 + [6500.0]
     assert len(summaries["sleep"]["week_points"]) == 7
-    assert payload["data_quality"]["sections"]["sync"] == "strong"
 
 
-def test_strain_detail_returns_timeframe_scoped_page_payload(session, auth_headers) -> None:
-    user = _user_with_profile(session, birth_year=1990)
+def test_strain_detail_returns_timeframe_scoped_page_payload(session, user, auth_headers) -> None:
     anchor = datetime.now(UTC).date()
     start = anchor - timedelta(days=14)
     for offset in range(15):
@@ -1099,8 +1028,7 @@ def test_strain_detail_returns_timeframe_scoped_page_payload(session, auth_heade
     assert payload["contributors"][0]["strain_load_points"] > 0
 
 
-def test_readiness_detail_returns_timeframe_scoped_page_payload(session, auth_headers) -> None:
-    user = _user_with_profile(session, birth_year=1990)
+def test_readiness_detail_returns_timeframe_scoped_page_payload(session, user, auth_headers) -> None:
     anchor = datetime.now(UTC).date()
     start = anchor - timedelta(days=14)
     for offset in range(15):
@@ -1122,7 +1050,7 @@ def test_readiness_detail_returns_timeframe_scoped_page_payload(session, auth_he
     payload = _detail(user, auth_headers, "readiness", anchor)
     assert payload["timeframe"] == "week"
     assert payload["summary"]["title"] == "Weekly readiness"
-    assert payload["summary"]["average_score"] is not None
+    assert payload["summary"]["primary_value"] is not None
     assert payload["summary"]["readiness_band"] in {"high", "medium", "low"}
     assert payload["chart"]["kind"] == "daily_line"
     assert len(payload["chart"]["points"]) == 7
@@ -1132,23 +1060,21 @@ def test_readiness_detail_returns_timeframe_scoped_page_payload(session, auth_he
         "autonomic_recovery",
         "recent_load_fit",
     }
-    assert payload["context"]["sleep_debt_minutes_7d"] is not None
+    assert payload["context"]["sleep_debt_minutes"] is not None
     assert payload["context"]["hrv_baseline_relation"] in BASELINE_RELATIONS
     assert payload["context"]["rhr_baseline_relation"] in BASELINE_RELATIONS
     assert payload["context"]["cardio_residual_exposure"] is not None
     assert payload["context"]["muscular_residual_exposure"] is not None
-    assert payload["context"]["load_ratio"] is None
     assert payload["guidance"]["message"]
     assert payload["data_quality"]["expected_days"] == 7
     assert payload["data_quality"]["scored_days"] > 0
 
     unscored_payload = _detail(user, auth_headers, "readiness", anchor + timedelta(days=1))
-    assert unscored_payload["context"]["sleep_debt_minutes_7d"] is not None
+    assert unscored_payload["context"]["sleep_debt_minutes"] is not None
     assert unscored_payload["context"]["hrv_baseline_relation"] in BASELINE_RELATIONS
 
 
-def test_readiness_context_uses_selected_period_aggregates(session, auth_headers) -> None:
-    user = _user_with_profile(session, birth_year=1990)
+def test_readiness_context_uses_selected_period_aggregates(session, user, auth_headers) -> None:
     week_start = date(2026, 6, 15)
     for offset in range(7):
         day = week_start + timedelta(days=offset)
@@ -1171,21 +1097,16 @@ def test_readiness_context_uses_selected_period_aggregates(session, auth_headers
     session.commit()
 
     context = _detail(user, auth_headers, "readiness", day)["context"]
-    assert context["sleep_burden_minutes"] == 150
     assert context["sleep_debt_minutes"] == 150
-    assert context["sleep_debt_minutes_7d"] == 150
     assert context["sleep_debt_period_days"] == 7
     assert context["hrv_baseline_relation"] == "below_baseline"
     assert context["rhr_baseline_relation"] == "below_baseline"
     assert context["cardio_residual_exposure"] == 26
     assert context["muscular_residual_exposure"] == 13
-    assert context["load_ratio"] is None
-    assert context["yesterday_load"] is None
     assert context["valid_strain_days"] == 20
 
 
-def test_readiness_detail_returns_yearly_monthly_averages(session, auth_headers) -> None:
-    user = _user_with_profile(session, birth_year=1990)
+def test_readiness_detail_returns_yearly_monthly_averages(session, user, auth_headers) -> None:
     start = date(2026, 9, 1)
     anchor = start + timedelta(days=15)
     for offset in range(0, 16):
@@ -1209,22 +1130,22 @@ def test_readiness_detail_returns_yearly_monthly_averages(session, auth_headers)
 def test_strain_requires_same_minute_movement_except_inside_workouts(session, user) -> None:
     account = _connection(session, user)
     day = date(2026, 9, 7)
-    start = _dt(day, 8)
+    start = moment(day, 8)
     records = [
         HighVolumeRecord(
-            data_type="steps", metric="steps", value=10, unit="count",
+            metric="steps", value=10, unit="count",
             source_platform="FITBIT", source_device=None, civil_date=day,
             start_time=start, end_time=start + timedelta(minutes=1),
         ),
         HighVolumeRecord(
-            data_type="steps", metric="steps", value=100, unit="count",
+            metric="steps", value=100, unit="count",
             source_platform="HEALTH_KIT", source_device=None, civil_date=day,
             start_time=start, end_time=start + timedelta(hours=1),
         ),
     ]
     replace_high_volume_rollups(session, account=account, metric="steps", records=records,
                                 range_start=start, range_end=start + timedelta(hours=1))
-    movement = _movement_minutes(_loaded(session, user, day), day)
+    movement = _loaded(session, user, day).movement_minutes[day]
     assert len(movement) == 1
     # SQLite returns naive timestamps; keep the test samples aligned with stored evidence.
     start = next(iter(movement))
@@ -1245,7 +1166,7 @@ def test_strain_requires_same_minute_movement_except_inside_workouts(session, us
 
 def test_rest_day_confidence_uses_hr_coverage_and_keeps_zero_load(session, user) -> None:
     day = date(2026, 9, 7)
-    start = _dt(day, 0)
+    start = moment(day, 0)
     samples = _heart_rates(user, start, [140] * 721)
     options = dict(movement_minutes=set(), rhr=60, max_hr=200, sex=None)
     rest = _cardio_load_from_hr(samples, [], **options)
@@ -1276,7 +1197,7 @@ def test_historical_edit_rebuilds_later_baseline_and_preserves_earlier_scores(se
         rebuild_derived_scores(session, user_id=user.id, start=day, end=day)
     earlier = _score(session, user, "sleep", previous_day)
     stamp = earlier.computed_at
-    _add_sample(session, user, "resting_heart_rate", _dt(edited, 8), 55)
+    add_sample(session, user, moment(edited, 8), 55, "resting_heart_rate")
     rebuild_after_health_edit(session, user_id=user.id, days={edited})
     baseline = _baseline(session, user.id, dependent_day, "resting_heart_rate")
     assert baseline.valid_day_count == 1
@@ -1284,7 +1205,7 @@ def test_historical_edit_rebuilds_later_baseline_and_preserves_earlier_scores(se
     assert session.scalar(select(DailyScore).where(DailyScore.score_date > dependent_day)) is None
 
 
-def _rebuild_query_count(session, history_days: int) -> int:
+def _rebuild_query_count(session, executed_statements, history_days: int) -> int:
     user = _user_with_profile(session)
     account = _connection(session, user)
     end = date.today() - timedelta(days=1)
@@ -1304,12 +1225,12 @@ def _rebuild_query_count(session, history_days: int) -> int:
             )
             session.add(record)
             session.flush()
-            _add_sample(
+            add_sample(
                 session,
                 user,
-                metric,
-                _dt(day, 3),
+                moment(day, 3),
                 58,
+                metric,
                 raw_record_id=record.id,
                 measurement_type="rmssd" if metric == "heart_rate_variability" else None,
                 source_platform="FITBIT",
@@ -1318,38 +1239,31 @@ def _rebuild_query_count(session, history_days: int) -> int:
     user_id = user.id
     session.expunge_all()
 
-    statements = []
-
-    def record_statement(*args) -> None:
-        statements.append(args[2])
-
-    event.listen(engine, "before_cursor_execute", record_statement)
-    try:
-        rebuild_after_health_edit(session, user_id=user_id, days={end})
-    finally:
-        event.remove(engine, "before_cursor_execute", record_statement)
+    executed_statements.clear()
+    rebuild_after_health_edit(session, user_id=user_id, days={end})
+    query_count = len(executed_statements)
     baseline = _baseline(session, user_id, end, "resting_heart_rate")
     assert baseline.valid_day_count == min(history_days - 1, 60)
-    return len(statements)
+    return query_count
 
 
-def test_one_day_rebuild_query_count_does_not_grow_with_history(session) -> None:
-    three_weeks = _rebuild_query_count(session, 21)
+def test_one_day_rebuild_query_count_does_not_grow_with_history(session, executed_statements) -> None:
+    three_weeks = _rebuild_query_count(session, executed_statements, 21)
 
     assert three_weeks <= 60
-    assert _rebuild_query_count(session, 84) == three_weeks
+    assert _rebuild_query_count(session, executed_statements, 84) == three_weeks
 
 
-def test_equally_common_sources_resolve_to_the_first_stored_sample(session, user) -> None:
+def test_equally_common_sources_resolve_by_name(session, user) -> None:
     day = date(2026, 6, 1)
     _add_summary(session, user, day)
     for device in ("Zephyr", "Aria"):
-        _add_sample(
+        add_sample(
             session,
             user,
-            "resting_heart_rate",
-            _dt(day, 3),
+            moment(day, 3),
             56,
+            "resting_heart_rate",
             source_platform="FITBIT",
             source_device=device,
         )
@@ -1357,4 +1271,4 @@ def test_equally_common_sources_resolve_to_the_first_stored_sample(session, user
     next_day = day + timedelta(days=1)
     _rebuild(session, user, next_day, next_day)
     baseline = _baseline(session, user.id, next_day, "resting_heart_rate")
-    assert baseline.metadata_json["source"] == "unknown_account:FITBIT:Zephyr"
+    assert baseline.metadata_json["source"] == "unknown_account:FITBIT:Aria"

@@ -259,7 +259,6 @@ def _apply_record(
     item.mechanic = raw.get("mechanic")
     item.equipment = raw.get("equipment")
     item.category = raw.get("category")
-    item.movement_pattern = _movement_pattern(item.name)
     item.primary_muscles = raw.get("primaryMuscles") or []
     item.secondary_muscles = raw.get("secondaryMuscles") or []
     item.measurement_schema = _measurement_schema(raw)
@@ -289,25 +288,6 @@ def _default_rest_seconds(raw: dict[str, Any]) -> int | None:
     if raw.get("mechanic") == "compound":
         return 150
     return 75
-
-
-def _movement_pattern(name: str) -> str | None:
-    value = name.lower()
-    patterns = (
-        ("squat", ("squat", "leg press")),
-        ("hinge", ("deadlift", "good morning", "hip thrust", "bridge")),
-        ("lunge", ("lunge", "split squat", "step-up")),
-        ("horizontal_push", ("bench press", "push-up", "fly")),
-        ("vertical_push", ("shoulder press", "military press", "overhead press")),
-        ("horizontal_pull", ("row",)),
-        ("vertical_pull", ("pull-up", "chin-up", "pulldown")),
-        ("carry", ("carry", "farmer", "walk")),
-        ("core", ("plank", "crunch", "sit-up", "twist")),
-    )
-    for pattern, terms in patterns:
-        if any(term in value for term in terms):
-            return pattern
-    return "isolation"
 
 
 if __name__ == "__main__":

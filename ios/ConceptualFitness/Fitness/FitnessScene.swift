@@ -102,11 +102,7 @@ struct FitnessHero: View {
     }
 
     private var sessionsText: String {
-        switch week.sessions {
-        case 0: "No sessions yet"
-        case 1: "1 session so far"
-        default: "\(week.sessions) sessions so far"
-        }
+        week.sessions == 0 ? "No sessions yet" : "\(FitnessNumber.counted(week.sessions, "session")) so far"
     }
 
     private var accessibilitySummary: String {
@@ -124,14 +120,7 @@ struct FitnessHero: View {
                 }
                 .foregroundStyle(day.isToday ? Color(hex: 0x123B45) : .white)
                 .frame(maxWidth: .infinity, minHeight: 48)
-                .background {
-                    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    if day.isToday {
-                        shape.fill(.white)
-                    } else {
-                        shape.fill(.white.opacity(0.2))
-                    }
-                }
+                .background(.white.opacity(day.isToday ? 1 : 0.2), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
@@ -164,7 +153,7 @@ struct FitnessScene: View {
                 sky(palette, size: size)
                 if colorScheme == .dark { stars(size: size) }
                 light(palette, size: size)
-                FitnessRidge(profile: FitnessRidge.far)
+                FitnessRidge()
                     .fill(palette.farRidge)
                     .frame(height: 130)
                 Rectangle()
@@ -390,9 +379,7 @@ private struct FitnessBackPeak: View {
 }
 
 private struct FitnessRidge: Shape {
-    let profile: [(CGFloat, CGFloat)]
-
-    static let far: [(CGFloat, CGFloat)] = [
+    private static let profile: [(CGFloat, CGFloat)] = [
         (0, 80), (0.10, 104), (0.20, 90), (0.31, 118), (0.42, 94),
         (0.54, 122), (0.67, 96), (0.78, 114), (0.90, 94), (1, 108)
     ]
@@ -400,7 +387,7 @@ private struct FitnessRidge: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
         path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-        for point in profile {
+        for point in Self.profile {
             path.addLine(to: CGPoint(x: rect.minX + rect.width * point.0, y: rect.maxY - point.1))
         }
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))

@@ -86,19 +86,11 @@ struct MetricExplanationPanel: View {
 
     var body: some View {
         DetailSection(title: title, systemImage: systemImage, spacing: 10) {
-            ExplanationParagraphs(paragraphs: paragraphs)
-        }
-    }
-}
-
-struct ExplanationParagraphs: View {
-    let paragraphs: [String]
-
-    var body: some View {
-        ForEach(paragraphs, id: \.self) { paragraph in
-            Text(paragraph)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            ForEach(paragraphs, id: \.self) { paragraph in
+                Text(paragraph)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

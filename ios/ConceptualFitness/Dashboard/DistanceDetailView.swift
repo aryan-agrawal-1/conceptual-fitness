@@ -32,15 +32,12 @@ struct DistanceDetailView: View {
             dailyBars: barStyle(defaultReadout: \.latest),
             timelineTitle: "Movement Timeline",
             patternColor: patternColor,
-            legend: MetricLegend(
-                items: [
-                    MetricStatus(title: "Long", color: .green),
-                    MetricStatus(title: "Typical", color: .mint),
-                    MetricStatus(title: "Light", color: lightColor),
-                    .missing
-                ],
-                spacing: 10
-            ),
+            legend: MetricLegend(items: [
+                MetricStatus(title: "Long", color: .green),
+                MetricStatus(title: "Typical", color: .mint),
+                MetricStatus(title: "Light", color: lightColor),
+                .missing
+            ]),
             consistency: ActivityConsistency(
                 title: "Distance & Consistency",
                 totalTitle: { $0 == .year ? "Year total" : "Total distance" },
@@ -59,8 +56,6 @@ struct DistanceDetailView: View {
                 guard value > 0 else { return MetricStatus.missing.color }
                 return isMarked ? .green : .mint
             },
-            highlightsMarkedBar: true,
-            groupsAxisWithGrid: true,
             defaultReadout: defaultReadout,
             defaultMarker: \.latest,
             text: units.distanceText,
@@ -115,7 +110,7 @@ private struct DistanceSummaryPanel: View {
             value: primaryText,
             unit: "",
             caption: primaryLabel,
-            accent: HealthTheme.distance,
+            accent: HealthTheme.color(for: .activity),
             stats: [
                 MetricHeroStat(
                     title: isDay ? "Today" : "Period total",

@@ -69,12 +69,7 @@ extension Array where Element == MetricBarPoint {
 
 struct MetricBarGoal {
     let value: Double
-    let tolerance: Double
     var rule = ChartGridRule()
-
-    func isCrowded(at maximum: Double) -> Bool {
-        abs(maximum - value) < max(tolerance, maximum * 0.12)
-    }
 }
 
 struct MetricBarStyle {
@@ -83,8 +78,6 @@ struct MetricBarStyle {
     var emptyBarHeight: CGFloat = 0
     var goal: MetricBarGoal?
     let color: (_ value: Double, _ isMarked: Bool) -> Color
-    var highlightsMarkedBar = false
-    var groupsAxisWithGrid = false
     let defaultReadout: [MetricBarPoint].Selection
     var defaultMarker: [MetricBarPoint].Selection?
     let text: (Double?) -> String
@@ -92,13 +85,13 @@ struct MetricBarStyle {
 
     func maximum(for points: [MetricBarPoint]) -> Double {
         let highest = max(points.compactMap(\.value).max() ?? 0, goal?.value ?? 0, 100)
-        guard let goal, goal.isCrowded(at: highest) else { return highest }
+        guard let goal, highest - goal.value < highest * 0.12 else { return highest }
         return highest * 1.18
     }
 
     func ticks(maximum: Double) -> [Double] {
         guard let goal else { return [maximum, maximum / 2, 0] }
-        return goal.isCrowded(at: maximum) ? [maximum, 0] : [maximum, goal.value, 0]
+        return [maximum, goal.value, 0]
     }
 
     func rule(for tick: Double) -> ChartGridRule? {
@@ -127,7 +120,7 @@ struct MetricBarChart: View {
                 timeframe: timeframe,
                 style: style,
                 plot: plot,
-                markedID: style.highlightsMarkedBar ? marked?.id : nil
+                markedID: marked?.id
             )
 
             if let marked, let index = points.firstIndex(where: { $0.id == marked.id }) {
@@ -158,14 +151,7 @@ private struct MetricBars: View {
         let barWidth = max(style.barWidth.lowerBound, min(widestBar, step * 0.62))
 
         ZStack(alignment: .topLeading) {
-            if style.groupsAxisWithGrid {
-                ZStack(alignment: .topLeading) {
-                    MetricBarGrid(style: style, plot: plot, maximum: maximum)
-                    MetricBarAxis(points: points, timeframe: timeframe, plot: plot)
-                }
-            } else {
-                MetricBarGrid(style: style, plot: plot, maximum: maximum)
-            }
+            MetricBarGrid(style: style, plot: plot, maximum: maximum)
 
             ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
                 let value = point.value ?? 0
@@ -189,9 +175,7 @@ private struct MetricBars: View {
                 )
             }
 
-            if !style.groupsAxisWithGrid {
-                MetricBarAxis(points: points, timeframe: timeframe, plot: plot)
-            }
+            MetricBarAxis(points: points, timeframe: timeframe, plot: plot)
         }
     }
 }

@@ -6,17 +6,12 @@ struct ExperimentResponse: Decodable, Equatable {
 
 struct Experiment: Decodable, Equatable, Identifiable {
     let id: String
-    let behaviourId: String
     let inputId: String
-    let pairId: String
     let stratum: String
-    let outcomeId: String
     let outcomeLabel: String
     let title: String
-    let changeText: String
     let status: String
     let startDate: String
-    let endDate: String
     let resultDate: String
     let today: ExperimentDay?
     let days: [ExperimentDay]
@@ -43,7 +38,7 @@ struct Experiment: Decodable, Equatable, Identifiable {
     }
 }
 
-struct ExperimentDay: Decodable, Equatable, Identifiable {
+struct ExperimentDay: Decodable, Equatable {
     let date: String
     let dayNumber: Int
     let week: Int
@@ -51,13 +46,11 @@ struct ExperimentDay: Decodable, Equatable, Identifiable {
     let washout: Bool
     let plan: String
 
-    var id: String { date }
     var isChange: Bool { kind == "change" }
 }
 
 struct ExperimentAdherence: Decodable, Equatable {
     let changeDays: Int
-    let loggedDays: Int
     let followedDays: Int
 }
 
@@ -66,7 +59,6 @@ struct ExperimentResult: Decodable, Equatable {
     let changeDays: Int
     let usualDays: Int
     let difference: Double?
-    let unit: String
     let benefit: String?
     let summary: String
     let adherenceText: String?
@@ -76,7 +68,6 @@ struct ExperimentResult: Decodable, Equatable {
 }
 
 struct ExperimentOffTrack: Decodable, Equatable {
-    let date: String?
     let summary: String
     let restartText: String
 }
@@ -92,14 +83,10 @@ struct ExperimentSetupResponse: Decodable, Equatable {
 }
 
 struct ExperimentSetup: Decodable, Equatable {
-    let pairId: String
-    let stratum: String
-    let inputId: String
     let outcomeLabel: String
     let usual: ExperimentUsual
     let options: [ExperimentOption]
     let startDate: String
-    let endDate: String
     let resultDate: String
     let weeks: Int
     let washoutDays: Int
@@ -107,7 +94,6 @@ struct ExperimentSetup: Decodable, Equatable {
 }
 
 struct ExperimentUsual: Decodable, Equatable {
-    let loggedDays: Int
     let lines: [String]
     let basis: String?
 }
@@ -115,7 +101,6 @@ struct ExperimentUsual: Decodable, Equatable {
 struct ExperimentOption: Decodable, Equatable, Identifiable {
     let id: String
     let title: String
-    let changeText: String
     let detail: String
 }
 

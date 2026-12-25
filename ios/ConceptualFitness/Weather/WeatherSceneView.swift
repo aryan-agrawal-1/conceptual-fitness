@@ -175,7 +175,6 @@ enum WeatherSceneBuilder {
             moon(in: group, size: size, spec: spec)
             return
         }
-        guard spec.sunVisibility > 0.05 else { return }
         let unit = size.width / 402
         let center = WeatherRenderState.celestialPoint(progress: spec.sunProgress, golden: spec.golden, isNight: false, in: size)
         let warm = RGBColor(1.0, 0.95, 0.80).blended(with: RGBColor(1.0, 0.58, 0.28), amount: spec.golden)
@@ -257,7 +256,7 @@ enum WeatherSceneBuilder {
     private static func moon(in group: CALayer, size: CGSize, spec: WeatherSceneSpec) {
         let center = WeatherRenderState.celestialPoint(progress: spec.sunProgress, golden: 0, isNight: true, in: size)
         let base = min(size.width, size.height)
-        group.opacity = Float(0.25 + spec.sunVisibility.clamped(to: 0...1) * 0.75)
+        group.opacity = Float(0.25 + spec.sunVisibility * 0.75)
         let glow = RGBColor(0.74, 0.84, 0.98)
         group.addSublayer(radial(
             colors: [(glow, 0.22), (glow, 0.06), (glow, 0)], locations: [0, 0.4, 1], center: center, radius: base * 0.36

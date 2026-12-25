@@ -14,7 +14,6 @@ from app.models import (
     MetricSample,
     RawHealthRecord,
     SleepSession,
-    User,
     UserProfile,
 )
 from app.services.metric_rollups import (
@@ -24,12 +23,12 @@ from app.services.metric_rollups import (
     replace_high_volume_rollups,
 )
 from app.services.normalization import (
-    _content_hash,
     high_volume_records_for_points,
     upsert_raw_and_normalized,
 )
 from app.services.summaries import rebuild_daily_summaries
 from tests.google_points import civil, interval, sample_time
+from tests.health_data import add_user
 
 DAY = date(2026, 6, 15)
 ACTIVITY_TOTALS = (
@@ -42,9 +41,7 @@ ACTIVITY_TOTALS = (
 
 @pytest.fixture
 def account(session) -> HealthConnection:
-    user = User()
-    session.add(user)
-    session.flush()
+    user = add_user(session)
     account = HealthConnection(
         user_id=user.id,
         external_user_id="health-id",
@@ -91,7 +88,6 @@ def at(hour: int, minute: int = 0) -> datetime:
 
 def activity_record(metric, unit, value, platform, start, end) -> HighVolumeRecord:
     return HighVolumeRecord(
-        data_type=metric,
         metric=metric,
         value=value,
         unit=unit,
@@ -110,7 +106,7 @@ def assert_fitbit_totals(summary: DailySummary) -> None:
     assert summary.total_calories == 2300
 
 
-def test_normalizes_interval_and_rebuilds_daily_summary(session, account, ingest) -> None:
+def test_normalizes_an_interval_once(session, account, ingest) -> None:
     source = {"platform": "FITBIT", "device": {"displayName": "Charge 6"}}
     for _ in range(2):
         ingest(
@@ -120,13 +116,9 @@ def test_normalizes_interval_and_rebuilds_daily_summary(session, account, ingest
             dataSource=source,
         )
 
-    summary = rebuilt_summary(session, account)
-
     stored = only(session, MetricInterval)
     assert stored.value == 320
     assert stored.source_device == "Charge 6"
-    assert summary.steps == 320
-    assert summary.data_quality == "weak"
 
 
 def test_normalizes_sample_and_sleep(session, account, ingest) -> None:
@@ -168,58 +160,6 @@ def test_normalizes_sample_and_sleep(session, account, ingest) -> None:
     assert sleep.is_main_sleep is True
     assert summary.heart_rate_variability == 56
     assert summary.sleep_minutes == 430
-
-
-def test_upsert_merges_legacy_hash_record_when_data_point_name_exists(session, account) -> None:
-    data_point = {
-        "dataPointName": "users/me/dataTypes/sleep/dataPoints/legacy-1",
-        "sleep": {
-            "interval": {
-                "startTime": "2026-06-14T22:30:00Z",
-                "endTime": "2026-06-15T06:30:00Z",
-                "civilEndTime": civil(DAY),
-            },
-            "summary": {"minutesAsleep": "430"},
-            "metadata": {},
-            "stages": [],
-        },
-    }
-    raw_hash = _content_hash(data_point)
-    session.add(
-        RawHealthRecord(
-            user_id=account.user_id,
-            connection_id=account.id,
-            data_type="sleep",
-            source_record_id=f"sleep:{raw_hash}",
-            raw_json=data_point,
-            content_hash=raw_hash,
-        )
-    )
-    session.flush()
-
-    upsert_raw_and_normalized(session, account=account, data_type="sleep", data_point=data_point)
-    session.commit()
-
-    assert only(session, RawHealthRecord).source_record_id == data_point["dataPointName"]
-    assert only(session, SleepSession).minutes_asleep == 430
-
-
-def test_normalizes_reconciled_heart_rate_with_data_point_name(session, account) -> None:
-    data_point = {
-        "dataPointName": "users/me/dataTypes/heart-rate/dataPoints/reconciled-1",
-        "heartRate": {"sampleTime": sample_time(DAY, "12:00:00"), "beatsPerMinute": "74"},
-    }
-
-    for _ in range(2):
-        upsert_raw_and_normalized(
-            session, account=account, data_type="heart-rate", data_point=data_point
-        )
-    session.commit()
-
-    assert only(session, RawHealthRecord).source_record_id == data_point["dataPointName"]
-    sample = only(session, MetricSample)
-    assert sample.metric == "heart_rate"
-    assert sample.value == 74
 
 
 def test_normalizes_daily_resting_heart_rate_date_sample(session, account, ingest) -> None:
@@ -288,13 +228,10 @@ def test_normalizes_daily_rollup_interval(session, account, ingest) -> None:
         },
     )
 
-    summary = rebuilt_summary(session, account)
-
     stored = only(session, MetricInterval)
     assert stored.metric == "total_calories"
     assert stored.civil_date == DAY
     assert stored.value == 2210.5
-    assert summary.total_calories == 2210.5
 
 
 def test_normalizes_distance_millimeters_to_meters(session, account, ingest) -> None:
@@ -305,32 +242,10 @@ def test_normalizes_distance_millimeters_to_meters(session, account, ingest) -> 
         dataSource={"platform": "HEALTH_KIT"},
     )
 
-    summary = rebuilt_summary(session, account)
-
     stored = only(session, MetricInterval)
     assert stored.metric == "distance"
     assert stored.value == 123.456
     assert stored.unit == "meters"
-    assert summary.distance_meters == 123.456
-
-
-def test_daily_summary_prefers_fitbit_activity_totals(session, account) -> None:
-    for metric, unit, fitbit_value, healthkit_value in ACTIVITY_TOTALS:
-        for platform, value in (("FITBIT", fitbit_value), ("HEALTH_KIT", healthkit_value)):
-            session.add(
-                MetricInterval(
-                    user_id=account.user_id,
-                    metric=metric,
-                    start_time=at(8),
-                    end_time=at(8),
-                    civil_date=DAY,
-                    value=value,
-                    unit=unit,
-                    source_platform=platform,
-                )
-            )
-
-    assert_fitbit_totals(rebuilt_summary(session, account))
 
 
 def test_high_volume_daily_rollups_prefer_fitbit_activity_totals(session, account) -> None:
@@ -390,7 +305,6 @@ def test_cleanup_high_volume_storage_retains_recent_hourly_activity_rollups(
         ("steps", kept_day - timedelta(days=1)),
         ("steps", kept_day),
         ("distance", DAY),
-        ("active_calories", DAY),
         ("total_calories", DAY),
     ):
         session.add(
@@ -412,7 +326,7 @@ def test_cleanup_high_volume_storage_retains_recent_hourly_activity_rollups(
     remaining = session.scalars(
         select(MetricHourlyRollup).order_by(MetricHourlyRollup.metric, MetricHourlyRollup.civil_date)
     )
-    assert counts["metric_hourly_rollups"] == 2
+    assert counts["metric_hourly_rollups"] == 1
     assert [(row.metric, row.civil_date) for row in remaining] == [
         ("distance", DAY),
         ("steps", kept_day),

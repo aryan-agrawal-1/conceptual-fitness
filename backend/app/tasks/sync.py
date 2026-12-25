@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, date
+from datetime import date
 
 from sqlalchemy import select
 
-from app.core.security import utcnow
+from app.core.security import aware, utcnow
 from app.db.session import SessionLocal
 from app.models import ConnectionStatus, HealthConnection, HistoricalBackfill, SyncStatus
 from app.services.apple_health_mapping import rebuild_apple_health_derived
@@ -19,7 +19,6 @@ from app.services.sync import (
     account_has_running_sync,
     is_account_sync_fresh,
     prepare_historical_backfill,
-    run_initial_backfill,
     run_historical_backfill,
     sync_google_health_range,
     sync_window_from_cursors,
@@ -33,7 +32,8 @@ def enqueue_initial_backfill(account_id: str) -> bool:
     try:
         initial_backfill.delay(account_id)
         return True
-    except Exception:
+    except Exception as exc:
+        logger.warning("Initial backfill could not be queued (%s)", type(exc).__name__)
         return False
 
 
@@ -59,7 +59,7 @@ def enqueue_historical_backfill(account_id: str, data_type: str | None = None) -
             rows = [row for row in rows if row.data_type == data_type]
         if existing and any(
             row.status in {SyncStatus.pending, SyncStatus.running}
-            and row.updated_at.replace(tzinfo=row.updated_at.tzinfo or UTC) > utcnow() - SYNC_LEASE
+            and aware(row.updated_at) > utcnow() - SYNC_LEASE
             for row in rows
         ):
             return True
@@ -91,7 +91,10 @@ def initial_backfill(account_id: str) -> dict[str, object]:
         account = session.get(HealthConnection, account_id)
         if account is None:
             return {"status": "missing_account", "account_id": account_id}
-        result = asyncio.run(run_initial_backfill(session, account=account))
+        window = sync_window_from_cursors(session, account=account)
+        result = asyncio.run(
+            sync_google_health_range(session, account=account, start=window.start, end=window.end)
+        )
         backfills = asyncio.run(run_historical_backfill(session, account=account))
         cleanup_counts = cleanup_high_volume_storage(session, today=date.today())
         session.commit()
@@ -147,11 +150,11 @@ def sync_all_connected_accounts() -> dict[str, object]:
         ).all()
         for account in accounts:
             try:
-                if is_account_sync_fresh(account, session=session):
+                if is_account_sync_fresh(session, account):
                     skipped[account.id] = "fresh"
                     enqueue_historical_backfill(account.id)
                     continue
-                if account_has_running_sync(session, account):
+                if account_has_running_sync(account):
                     skipped[account.id] = "already_running"
                     continue
                 window = sync_window_from_cursors(session, account=account)
@@ -168,7 +171,6 @@ def sync_all_connected_accounts() -> dict[str, object]:
                 ranges[account.id] = {
                     "start": window.start.isoformat(),
                     "end": window.end.isoformat(),
-                    "is_initial_backfill": window.is_initial_backfill,
                 }
             except Exception as exc:
                 logger.error("Google Health sync failed for account %s: %s", account.id, type(exc).__name__)

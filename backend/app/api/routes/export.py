@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.api.deps import CurrentUser, DbSession
 from app.api.routes.session_auth import consume_reauthentication
-from app.services.account_export import EXPORT_CATEGORIES, build_account_export
+from app.services.account_export import build_account_export
 from app.services.journal_storage import CompletionMutation, EntryMutation, PreferenceMutation
 
 
@@ -46,8 +46,6 @@ class ExportRequest(BaseModel):
     def unique_categories(self):
         if len(self.categories) != len(set(self.categories)):
             raise ValueError("Export categories must be unique")
-        if not set(self.categories) <= EXPORT_CATEGORIES:
-            raise ValueError("Unsupported export category")
         return self
 
 

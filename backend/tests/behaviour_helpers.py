@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, time, timedelta
 from uuid import uuid4
 
+import numpy as np
+
 from app.models import DailySummary, JournalEntry, JournalPreference, SleepSession, User
 
 
@@ -66,3 +68,28 @@ def night(
             hrv_rmssd=hrv,
         ),
     ]
+
+
+def seed(session, user: User, days: int = 45) -> None:
+    rng = np.random.default_rng(0)
+    first = TODAY - timedelta(days=days)
+    for offset in range(days + 2):
+        day = first + timedelta(days=offset)
+        drank = bool(rng.random() < 0.5)
+        if day < TODAY:
+            session.add(entry(user, day, "alcohol", drank, drinks(4) if drank else {}))
+            session.add(entry(user, day, "usual_medication", bool(rng.random() < 0.6)))
+        minutes_asleep = int(420 + rng.normal(0, 30))
+        resting_heart_rate = 55 + rng.normal(0, 1.5) + (3 if drank else 0)
+        session.add_all(
+            night(
+                user,
+                day,
+                resting_heart_rate=resting_heart_rate,
+                hrv=60 + rng.normal(0, 5),
+                minutes_asleep=minutes_asleep,
+            )
+        )
+    session.add(preference(user, "opt_in:substances"))
+    session.add(preference(user, "opt_in:medication_supplements"))
+    session.commit()

@@ -84,7 +84,7 @@ private struct SkyLayer: View {
     }
 
     private var meshPoints: [SIMD2<Float>] {
-        let t = state.motionTime(date, scale: 0.010)
+        let t = date.timeIntervalSinceReferenceDate * 0.010 * state.movementScale
         let drift = Float(sin(t) * 0.018)
         let lift = Float(cos(t * 0.72) * 0.016)
         return [
@@ -103,7 +103,6 @@ private struct LightningLayer: View {
 
     var body: some View {
         Canvas(opaque: false) { context, size in
-            guard state.stormIntensity > 0.05, !state.reduceMotion else { return }
             let time = date.timeIntervalSinceReferenceDate
             let currentSlot = (time / Self.slotLength).rounded(.down)
             draw(slot: currentSlot - 1, time: time, in: context, size: size)
@@ -262,15 +261,10 @@ struct WeatherRenderState {
         movementScale = reduceMotion ? 0.08 : debugOptions.animationSpeedMultiplier.clamped(to: 0...12)
     }
 
-    func motionTime(_ date: Date, scale: Double) -> Double {
-        date.timeIntervalSinceReferenceDate * scale * movementScale
-    }
-
     static func celestialPoint(progress: Double, golden: Double, isNight: Bool, in size: CGSize) -> CGPoint {
-        let p = progress.clamped(to: 0...1)
-        let x = size.width * (isNight ? 0.20 + p * 0.60 : 0.14 + p * 0.72)
+        let x = size.width * (isNight ? 0.20 + progress * 0.60 : 0.14 + progress * 0.72)
         let underIsland = exp(-pow((x / max(size.width, 1) - 0.5) / 0.16, 2))
-        let arc = 1 - sin(p * .pi)
+        let arc = 1 - sin(progress * .pi)
         let y: Double
         if isNight {
             y = 92 + arc * 40 + underIsland * 40

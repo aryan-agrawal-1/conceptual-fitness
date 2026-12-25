@@ -316,10 +316,7 @@ private struct FitnessHomeView: View {
 
     private func recentGroup(_ title: String, workouts: [FitnessWorkout]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .secondaryInk(.footnote.weight(.semibold))
-                .padding(.horizontal, 4)
-                .padding(.top, 2)
+            SectionTitle(title: title, top: 2)
             VStack(spacing: 0) {
                 ForEach(Array(workouts.enumerated()), id: \.element.id) { index, workout in
                     if index > 0 { FitnessDivider(leading: 66) }
@@ -359,7 +356,7 @@ private struct FitnessHomeView: View {
     }
 
     private func dayTitle(_ value: String) -> String {
-        guard let date = FitnessDate.parse(value) else { return value }
+        guard let date = DashboardFormatters.parseBackendDateTime(value) else { return value }
         let calendar = Calendar.current
         if calendar.isDateInToday(date) { return "Today" }
         if calendar.isDateInYesterday(date) { return "Yesterday" }
@@ -368,14 +365,14 @@ private struct FitnessHomeView: View {
     }
 
     private func recentRow(_ workout: FitnessWorkout) -> some View {
-        let presentation = WorkoutPresentationFactory.make(
+        let presentation = WorkoutPresentation(
             type: workout.workoutType,
             intensity: nil,
             strainLoadPoints: nil
         )
         let extra = weekStore.week.workouts[workout.id]
         return HStack(spacing: 12) {
-            rowIcon(presentation.symbolName, tint: presentation.activityAccent)
+            rowIcon(presentation.family.symbolName, tint: presentation.family.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text(rowTitle(workout))
                     .font(.body.weight(.semibold))
@@ -415,10 +412,10 @@ private struct FitnessHomeView: View {
 
     private func recentSummary(_ workout: FitnessWorkout, distanceMeters: Double?) -> String {
         var parts: [String] = []
-        if let date = FitnessDate.parse(workout.startTime) {
+        if let date = DashboardFormatters.parseBackendDateTime(workout.startTime) {
             parts.append(date.formatted(date: .omitted, time: .shortened))
         }
-        parts.append(duration(workout.durationSeconds))
+        parts.append(DashboardFormatters.hoursAndMinutes(seconds: workout.durationSeconds, minimumMinutes: 1))
         if workout.summary.completedSetCount > 0 {
             parts.append(FitnessNumber.counted(workout.summary.completedSetCount, "set"))
         } else if let distanceMeters, distanceMeters > 0 {
@@ -443,21 +440,12 @@ private struct FitnessHomeView: View {
     }
 
     private func elapsed(from start: Date, to end: Date) -> String {
-        duration(max(0, Int(end.timeIntervalSince(start))))
-    }
-
-    private func duration(_ seconds: Int) -> String {
-        let hours = seconds / 3600
-        let minutes = (seconds % 3600) / 60
-        return hours > 0 ? "\(hours)h \(minutes)m" : "\(max(1, minutes)) min"
+        DashboardFormatters.hoursAndMinutes(seconds: Int(end.timeIntervalSince(start)), minimumMinutes: 1)
     }
 
     private func weekdaySummary(_ weekdays: [Int]) -> String {
         let symbols = Calendar.current.shortWeekdaySymbols
-        return weekdays.compactMap { day in
-            let index = day == 7 ? 0 : day
-            return symbols.indices.contains(index) ? symbols[index] : nil
-        }.joined(separator: ", ")
+        return weekdays.map { symbols[$0 % 7] }.joined(separator: ", ")
     }
 }
 

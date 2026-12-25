@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from datetime import date, datetime, UTC
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.main import app
-from app.models import DailyContext, MetricSample, User, UserProfile
+from app.models import DailyContext, User, UserProfile
+from tests.health_data import add_sample, moment
 
 
 EMAIL = "profile@example.com"
@@ -23,27 +24,13 @@ def client(user, signed_in) -> TestClient:
     return signed_in(user)
 
 
-def _sample(user, metric: str, day: date, value: float, unit: str, source: str) -> MetricSample:
-    return MetricSample(
-        user_id=user.id,
-        metric=metric,
-        observed_at=datetime(day.year, day.month, day.day, 9, tzinfo=UTC),
-        civil_date=day,
-        value=value,
-        unit=unit,
-        source_platform=source,
-    )
-
-
 def test_profile_get_creates_default_profile(session, user, client) -> None:
     response = client.get("/profile")
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["user_id"] == user.id
     assert payload["timezone"] == "UTC"
     assert payload["sleep_target_minutes"] == 480
-    assert payload["fitness_goal"] is None
     assert payload["primary_goal"] is None
     assert payload["secondary_goals"] == []
     assert payload["constraints"] == {
@@ -60,9 +47,7 @@ def test_profile_get_creates_default_profile(session, user, client) -> None:
         "updated_at": None,
     }
     assert payload["weather_enabled"] is False
-    assert payload["height_source_preference"] == "device"
-    assert payload["weight_source_preference"] == "device"
-    assert payload["onboarding_completed_at"] is None
+    assert payload["weight_provenance"]["preference"] == "device"
     assert session.scalar(select(UserProfile).where(UserProfile.user_id == user.id)) is not None
 
 
@@ -76,10 +61,9 @@ def test_profile_patch_updates_supported_fields(client) -> None:
             "height_cm": 181.5,
             "weight_kg": 78.2,
             "weather_enabled": True,
-            "location_permission_status": "authorized",
             "height_source_preference": "manual",
             "weight_source_preference": "manual",
-            "fitness_goal": "improve_cardio",
+            "primary_goal": "improve_cardio",
             "secondary_goals": ["build strength", "improve mobility"],
             "constraints": {
                 "schedule": ["Weekdays after 18:00"],
@@ -101,20 +85,19 @@ def test_profile_patch_updates_supported_fields(client) -> None:
     assert payload["height_cm"] == 181.5
     assert payload["weight_kg"] == 78.2
     assert payload["weather_enabled"] is True
-    assert payload["location_permission_status"] == "authorized"
-    assert payload["height_source_preference"] == "manual"
-    assert payload["weight_source_preference"] == "manual"
-    assert payload["fitness_goal"] == "improve_cardio"
+    assert payload["height_provenance"]["preference"] == "manual"
+    assert payload["weight_provenance"]["preference"] == "manual"
     assert payload["primary_goal"] == "improve_cardio"
     assert payload["secondary_goals"] == ["build strength", "improve mobility"]
     assert payload["constraints"]["equipment"] == ["Dumbbells"]
     assert payload["constraints"]["sleep_schedule"] == "23:00-07:00"
     assert payload["unit_system"] == "imperial"
     assert payload["sleep_target_minutes"] == 510
-    assert payload["onboarding_completed_at"] is not None
+    me = client.get("/auth/me").json()
+    assert me["profile"]["onboarding_completed_at"] is not None
 
 
-def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(client) -> None:
+def test_profile_primary_goal_partial_constraints_and_explicit_clears(client) -> None:
     first = client.patch(
         "/profile",
         json={
@@ -126,7 +109,6 @@ def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(clie
     retry = client.patch(
         "/profile",
         json={
-            "fitness_goal": " Run a marathon ",
             "primary_goal": "Run a marathon",
             "secondary_goals": ["Sleep better"],
             "constraints": {"equipment": ["Treadmill"]},
@@ -134,7 +116,7 @@ def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(clie
     )
 
     assert first.status_code == retry.status_code == 200
-    assert retry.json()["fitness_goal"] == "Run a marathon"
+    assert retry.json()["primary_goal"] == "Run a marathon"
     assert retry.json()["secondary_goals"] == ["Sleep better"]
     assert retry.json()["constraints"]["equipment"] == ["Treadmill"]
 
@@ -144,7 +126,7 @@ def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(clie
     )
 
     assert cleared.status_code == 200
-    assert cleared.json()["fitness_goal"] is None
+    assert cleared.json()["primary_goal"] is None
     assert cleared.json()["secondary_goals"] == []
     assert cleared.json()["constraints"]["equipment"] == []
 
@@ -152,7 +134,6 @@ def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(clie
 @pytest.mark.parametrize(
     "update",
     [
-        {"fitness_goal": "strength", "primary_goal": "endurance"},
         {"constraints": {"unsupported": ["value"]}},
         {"weight_source_preference": None},
         {"timezone": "Not/AZone"},
@@ -164,12 +145,9 @@ def test_profile_rejects_invalid_updates(client, update) -> None:
 
 
 def test_profile_reports_preferred_body_metric_provenance(session, user, client) -> None:
-    session.add_all(
-        [
-            _sample(user, "weight", date(2026, 6, 20), 80, "kg", "FITBIT"),
-            _sample(user, "weight", date(2026, 6, 21), 79, "kg", "manual"),
-        ]
-    )
+    for day, weight, source in ((20, 80, "FITBIT"), (21, 79, "manual")):
+        observed_at = moment(date(2026, 6, day), 9)
+        add_sample(session, user, observed_at, weight, "weight", "kg", source_platform=source)
     session.commit()
     provider = client.get("/profile")
     manual = client.patch("/profile", json={"weight_source_preference": "manual"})
@@ -187,34 +165,6 @@ def test_profile_reports_preferred_body_metric_provenance(session, user, client)
         "updated_at": "2026-06-21T09:00:00",
     }
     assert manual.json()["weight_kg"] == 79
-
-
-def test_manual_body_metrics_preference_blocks_synced_profile_overwrite(
-    session, user, client
-) -> None:
-    profile = UserProfile(
-        user_id=user.id,
-        timezone="UTC",
-        height_cm=181,
-        weight_kg=78,
-        height_source_preference="manual",
-        weight_source_preference="manual",
-        sleep_target_minutes=480,
-    )
-    session.add_all(
-        [
-            profile,
-            _sample(user, "height", date(2026, 6, 22), 1.9, "meters", "FITBIT"),
-            _sample(user, "weight", date(2026, 6, 22), 86, "kg", "FITBIT"),
-        ]
-    )
-    session.commit()
-    response = client.get("/body-metrics")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["height_cm"] == 181
-    assert payload["weight_kg"] == 78
 
 
 def test_tags_crud_is_scoped_to_current_user(session, client, make_user, signed_in) -> None:

@@ -7,14 +7,15 @@ from typing import Any
 
 from app.models import DailyScore, ScoreStatus, SleepSession
 from app.services.hrv import HRV_METRIC
+from app.services.health_dates import date_range
 from app.services.score_data import SKIN_TEMPERATURE, ScoreData, cached_during_rebuild
+from app.services.score_baselines import _mean_skin_temperature
 from app.services.score_helpers import (
     RESIDUAL_LOAD_WEIGHTS,
     _apply_caps,
     _cap,
     _clamp,
     _core_sleep_need_minutes,
-    _date_range,
     _days_before,
     _interpolate_anchors,
     _reason,
@@ -225,7 +226,7 @@ def _readiness_sleep_component(data: ScoreData, day: date, sleep: SleepSession) 
 
 def _sleep_burden_state(data: ScoreData, day: date) -> tuple[float, float, int]:
     first_day, burden, latest_shortfall = data.sleep_burden or (data.first_sleep_day, 0.0, 0.0)
-    for current in _date_range(first_day, day):
+    for current in date_range(first_day, day):
         sleep = _scorable_main_sleep(data, current)
         if sleep is None:
             continue
@@ -236,7 +237,7 @@ def _sleep_burden_state(data: ScoreData, day: date) -> tuple[float, float, int]:
         burden = max(0.0, 0.90 * burden + latest_shortfall - 0.50 * extra_sleep)
     data.sleep_burden = (day + timedelta(days=1), burden, latest_shortfall)
 
-    recent_nights = _date_range(day - timedelta(days=6), day)
+    recent_nights = date_range(day - timedelta(days=6), day)
     missing_nights = sum(_scorable_main_sleep(data, night) is None for night in recent_nights)
     return burden, max(0.0, burden - latest_shortfall), missing_nights
 
@@ -496,7 +497,7 @@ def _anomaly_group(
 def _crossed_alert(data: ScoreData, day: date, metric: str, direction: str) -> bool | None:
     baseline = data.baselines.get((day, metric))
     if metric == SKIN_TEMPERATURE:
-        value = data.average_skin_temperatures.get(day)
+        value = _mean_skin_temperature(data, day)
     else:
         value = getattr(data.summaries.get(day), metric, None)
     if value is None or baseline is None or baseline.valid_day_count < 7:

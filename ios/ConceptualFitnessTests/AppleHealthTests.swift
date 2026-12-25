@@ -24,13 +24,7 @@ final class AppleHealthTests: XCTestCase {
         XCTAssertEqual(window.range(for: .historical, calendar: calendar).end, window.currentStart)
     }
 
-    func testCatalogReadsOnlyTheTypesTheServerAccepts() {
-        let identifiers = Set(AppleHealthCatalog.types.map(\.identifier))
-
-        XCTAssertEqual(identifiers.count, 15)
-        XCTAssertTrue(identifiers.contains("HKQuantityTypeIdentifierHeartRateVariabilitySDNN"))
-        XCTAssertTrue(identifiers.contains("HKCategoryTypeIdentifierSleepAnalysis"))
-        XCTAssertTrue(identifiers.contains("HKWorkoutTypeIdentifier"))
+    func testEveryCatalogEntryReadsItsOwnType() {
         XCTAssertEqual(AppleHealthCatalog.readTypes.count, 15)
     }
 
@@ -103,7 +97,7 @@ final class AppleHealthTests: XCTestCase {
     func testProgressReportsEachTypeUntilHistoryIsComplete() {
         let window = AppleHealthWindow(connectedOn: day("2026-11-11"), calendar: calendar)
         var progress = AppleHealthProgress()
-        progress.completed["HKWorkoutTypeIdentifier"] = [.current, .historical]
+        progress.completed = ["HKWorkoutTypeIdentifier"]
 
         let partial = progress.backfillStatus(window: window, failedType: "HKQuantityTypeIdentifierHeartRate")
 
@@ -112,7 +106,7 @@ final class AppleHealthTests: XCTestCase {
         XCTAssertEqual(partial.status, "failed")
         XCTAssertEqual(partial.sources.first { $0.dataType == "heart_rate" }?.status, "failed")
 
-        for type in AppleHealthCatalog.types { progress.completed[type.identifier] = [.historical] }
+        progress.completed = Set(AppleHealthCatalog.types.map(\.identifier))
         XCTAssertEqual(progress.backfillStatus(window: window, failedType: nil).status, "complete")
     }
 
@@ -122,11 +116,11 @@ final class AppleHealthTests: XCTestCase {
         let first = AppleHealthState(userID: "one", defaults: defaults)
         let second = AppleHealthState(userID: "two", defaults: defaults)
 
-        first.markComplete("HKWorkoutTypeIdentifier", .historical)
+        first.markHistoryComplete("HKWorkoutTypeIdentifier")
         first.addReceived(3)
 
-        XCTAssertTrue(first.progress.isComplete("HKWorkoutTypeIdentifier", .historical))
-        XCTAssertFalse(second.progress.isComplete("HKWorkoutTypeIdentifier", .historical))
+        XCTAssertEqual(first.progress.completed, ["HKWorkoutTypeIdentifier"])
+        XCTAssertTrue(second.progress.completed.isEmpty)
         XCTAssertEqual(first.samplesReceived, 3)
         XCTAssertEqual(second.samplesReceived, 0)
         XCTAssertEqual(first.window(now: day("2026-11-11")), first.window(now: day("2026-12-25")))

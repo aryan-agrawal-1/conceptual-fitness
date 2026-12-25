@@ -36,24 +36,15 @@ enum WorkoutActivityFamily {
 
 struct WorkoutPresentation {
     let displayName: String
-    let symbolName: String
     let family: WorkoutActivityFamily
-    let activityAccent: Color
     let strainAccent: Color
     let intensityLabel: String?
-}
 
-enum WorkoutPresentationFactory {
-    static func make(type: String?, intensity: String?, strainLoadPoints: Double?) -> WorkoutPresentation {
-        let family = activityFamily(for: type)
-        return WorkoutPresentation(
-            displayName: normalizedName(type),
-            symbolName: family.symbolName,
-            family: family,
-            activityAccent: family.accent,
-            strainAccent: strainAccent(for: intensity, strainLoadPoints: strainLoadPoints),
-            intensityLabel: normalizedIntensity(intensity)
-        )
+    init(type: String?, intensity: String?, strainLoadPoints: Double?) {
+        displayName = Self.normalizedName(type)
+        family = Self.activityFamily(for: type)
+        strainAccent = Self.strainAccent(for: intensity, strainLoadPoints: strainLoadPoints)
+        intensityLabel = Self.normalizedIntensity(intensity)
     }
 
     private static func normalizedName(_ type: String?) -> String {
@@ -63,11 +54,7 @@ enum WorkoutPresentationFactory {
             .replacingOccurrences(of: "-", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return "Workout" }
-        return normalized
-            .lowercased()
-            .split(separator: " ")
-            .map { word in word.prefix(1).uppercased() + word.dropFirst() }
-            .joined(separator: " ")
+        return normalized.capitalized
     }
 
     private static func normalizedIntensity(_ intensity: String?) -> String? {

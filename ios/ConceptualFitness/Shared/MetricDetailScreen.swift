@@ -26,7 +26,6 @@ private final class MetricDetailMemory<Entry>: ObservableObject {
 struct MetricDetailScreen<Detail: Decodable, Prepared, Content: View>: View {
     let title: String
     let metricName: String
-    let errorTitle: String
     let timeframeAccessibilityLabel: String
     let timeframes: [ScoreTimeframe]
     let client: DashboardAPIClient
@@ -45,7 +44,6 @@ struct MetricDetailScreen<Detail: Decodable, Prepared, Content: View>: View {
     init(
         title: String,
         metricName: String,
-        errorTitle: String? = nil,
         timeframeAccessibilityLabel: String,
         timeframes: [ScoreTimeframe],
         initialTimeframe: ScoreTimeframe,
@@ -58,7 +56,6 @@ struct MetricDetailScreen<Detail: Decodable, Prepared, Content: View>: View {
     ) {
         self.title = title
         self.metricName = metricName
-        self.errorTitle = errorTitle ?? "Could not load \(title)"
         self.timeframeAccessibilityLabel = timeframeAccessibilityLabel
         self.timeframes = timeframes
         self.client = client
@@ -145,7 +142,7 @@ struct MetricDetailScreen<Detail: Decodable, Prepared, Content: View>: View {
     private var content: some View {
         if failedKey == loadKey {
             DetailErrorPanel(
-                title: errorTitle,
+                title: "Could not load \(title)",
                 message: "The backend was unavailable at \(client.baseURL.absoluteString)."
             ) {
                 Task { await loadDetail() }

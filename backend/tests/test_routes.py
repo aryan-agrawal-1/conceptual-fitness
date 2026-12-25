@@ -18,17 +18,6 @@ def test_healthz() -> None:
     assert response.json() == {"status": "ok"}
 
 
-def test_oauth_diagnostics_does_not_return_secrets() -> None:
-    client = TestClient(app)
-    response = client.get("/auth/google/diagnostics")
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["configured"] is True
-    assert payload["client_id_present"] is True
-    assert payload["client_secret_present"] is True
-    assert "test-client-secret" not in response.text
-
-
 @pytest.mark.parametrize(
     ("model", "field", "offset"),
     [
@@ -40,11 +29,9 @@ def test_oauth_diagnostics_does_not_return_secrets() -> None:
     ],
 )
 def test_every_request_checks_token_session_and_account_state(
-    session, auth_headers, model, field, offset
+    session, make_user, auth_headers, model, field, offset
 ) -> None:
-    user = User()
-    session.add(user)
-    session.commit()
+    user = make_user()
     headers = auth_headers(user)
     client = TestClient(app)
     assert client.get("/profile", headers=headers).status_code == 200
@@ -55,10 +42,8 @@ def test_every_request_checks_token_session_and_account_state(
     assert client.get("/profile", headers=headers).status_code == 401
 
 
-def test_session_last_used_time_is_refreshed_at_most_once_a_minute(session, auth_headers) -> None:
-    user = User()
-    session.add(user)
-    session.commit()
+def test_session_last_used_time_is_refreshed_at_most_once_a_minute(session, make_user, auth_headers) -> None:
+    user = make_user()
     headers = auth_headers(user)
     client = TestClient(app)
     app_session = session.scalar(select(AppSession))

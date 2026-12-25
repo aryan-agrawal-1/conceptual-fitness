@@ -3,7 +3,6 @@ import os
 
 struct JournalCatalogueData: Codable {
     let version: Int
-    let schemaVersion: Int
     let categories: [JournalCategoryData]
     let behaviours: [JournalBehaviourData]
     let units: [JournalUnitData]
@@ -18,7 +17,6 @@ struct JournalCategoryData: Codable, Identifiable {
 struct JournalUnitData: Codable {
     let id: String
     let label: String
-    let canonicalUnit: String
     let multiplier: Double
 }
 
@@ -41,7 +39,6 @@ struct JournalBehaviourData: Codable, Identifiable {
     let details: [JournalFieldData]
     let presentation: String
     let discreetLabel: String
-    let statisticalInput: Bool
     var displayLabel: String { presentation == "discreet" ? discreetLabel : label }
 }
 
@@ -86,7 +83,6 @@ struct JournalResponseData: Codable {
     var journalDate: String
     var timezone: String
     var recordedAt: String
-    var observedAt: String?
     var behaviourId: String
     var answer: JournalAnswerData?
     var details: [String: JournalAnswerData] = [:]
@@ -100,7 +96,7 @@ extension JournalResponseData {
         let keptDetails = answer?.value == .boolean(false) ? [:] : details
         return JournalResponseData(
             catalogueVersion: catalogueVersion, journalDate: day, timezone: existing?.timezone ?? timezone,
-            recordedAt: existing?.recordedAt ?? JournalCoding.timestamp(), observedAt: existing?.observedAt,
+            recordedAt: existing?.recordedAt ?? JournalCoding.timestamp(),
             behaviourId: behaviourId, answer: answer, details: answer == nil ? [:] : keptDetails,
             missingReason: answer == nil ? missingReason : nil)
     }
@@ -118,26 +114,22 @@ extension JournalEdit {
     }
 }
 
-struct JournalEntryData: JournalEdit, Codable, Identifiable {
+struct JournalEntryData: JournalEdit, Codable {
     var journalDate: String
     var behaviourId: String
     var editedAt: String
     var mutationId: String
     var deleted: Bool
     var response: JournalResponseData?
-    var revision: Int = 0
     var pending = false
-    var id: String { "\(journalDate)/\(behaviourId)" }
 }
 
-struct JournalSettingData: JournalEdit, Codable, Identifiable {
+struct JournalSettingData: JournalEdit, Codable {
     var key: String
     var value: Bool
     var editedAt: String
     var mutationId: String
-    var revision: Int = 0
     var pending = false
-    var id: String { key }
 }
 
 struct JournalCompletionData: JournalEdit, Codable, Identifiable {
@@ -147,7 +139,6 @@ struct JournalCompletionData: JournalEdit, Codable, Identifiable {
     var timezone: String
     var editedAt: String
     var mutationId: String
-    var revision: Int = 0
     var pending = false
     var id: String { journalDate }
 }
@@ -227,9 +218,7 @@ struct JournalPage: Decodable {
     let cursor: Int
     let hasMore: Bool
     let timezone: String
-    let today: String
     let goals: [String]
-    let analysisRevision: Int
     let catalogueVersion: Int?
 }
 
@@ -245,24 +234,6 @@ struct JournalSnapshot: Codable {
     var preferences: [JournalSettingData] = []
     var completions: [JournalCompletionData] = []
     var cursor = 0
-    var analysisRevision = 0
-}
-
-extension JournalSnapshot {
-    enum CodingKeys: String, CodingKey {
-        case catalogue, timezone, goals, entries, preferences, completions, cursor, analysisRevision
-    }
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        catalogue = try values.decodeIfPresent(JournalCatalogueData.self, forKey: .catalogue)
-        timezone = try values.decodeIfPresent(String.self, forKey: .timezone)
-        goals = try values.decode([String].self, forKey: .goals)
-        entries = try values.decode([JournalEntryData].self, forKey: .entries)
-        preferences = try values.decode([JournalSettingData].self, forKey: .preferences)
-        completions = try values.decodeIfPresent([JournalCompletionData].self, forKey: .completions) ?? []
-        cursor = try values.decode(Int.self, forKey: .cursor)
-        analysisRevision = try values.decode(Int.self, forKey: .analysisRevision)
-    }
 }
 
 extension JournalSnapshot {
@@ -339,8 +310,6 @@ extension JournalSnapshot {
 }
 
 enum JournalCoding {
-    static let fractionalSeconds = DashboardFormatters.fractionalInternetDateTime
-    static let wholeSeconds = DashboardFormatters.internetDateTime
     private static let zones = OSAllocatedUnfairLock(initialState: [String: TimeZone]())
     private static let quickRange = 0.0..<4_102_444_800.0
 
@@ -357,10 +326,9 @@ enum JournalCoding {
     @concurrent static func decodeInBackground<Value: Decodable & Sendable>(_ type: Value.Type, from data: Data) async throws -> Value {
         try decoder().decode(type, from: data)
     }
-    static func timestamp(_ date: Date = Date()) -> String { fractionalSeconds.string(from: date) }
+    static func timestamp(_ date: Date = Date()) -> String { DashboardFormatters.fractionalInternetDateTime.string(from: date) }
     static func instant(_ value: String) -> Date {
-        if let date = value.utf8.withContiguousStorageIfAvailable(quickInstant) ?? nil { return date }
-        return fractionalSeconds.date(from: value) ?? wholeSeconds.date(from: value) ?? .distantPast
+        DashboardFormatters.parseBackendDateTime(value) ?? .distantPast
     }
     static func newer(_ stamp: String, _ token: String, than otherStamp: String, _ otherToken: String) -> Bool {
         let first = instant(stamp), second = instant(otherStamp)
@@ -390,33 +358,11 @@ enum JournalCoding {
             return zone
         }
     }
-
-    private static func quickInstant(_ bytes: UnsafeBufferPointer<UInt8>) -> Date? {
-        guard bytes.count >= 20, bytes[10] == UInt8(ascii: "T"), bytes[13] == UInt8(ascii: ":"),
-              bytes[16] == UInt8(ascii: ":"),
-              let day = JournalDay.number(UnsafeBufferPointer(rebasing: bytes[..<10])),
-              let hour = JournalDay.digits(bytes[11..<13]), hour < 24,
-              let minute = JournalDay.digits(bytes[14..<16]), minute < 60,
-              let second = JournalDay.digits(bytes[17..<19]), second < 60 else { return nil }
-        var index = 19
-        var milliseconds = 0
-        if bytes[index] == UInt8(ascii: ".") {
-            let start = index + 1
-            index = bytes[start...].firstIndex { !(UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) } ?? bytes.count
-            guard (1...9).contains(index - start) else { return nil }
-            for place in 0..<3 {
-                milliseconds = milliseconds * 10 + (start + place < index ? Int(bytes[start + place] - UInt8(ascii: "0")) : 0)
-            }
-        }
-        guard bytes[index...].elementsEqual("Z".utf8) || bytes[index...].elementsEqual("+00:00".utf8) else { return nil }
-        let seconds = day * 86400 + hour * 3600 + minute * 60 + second
-        return Date(timeIntervalSince1970: Double(seconds * 1000 + milliseconds) / 1000)
-    }
 }
 
 extension JournalEntryData {
     enum CodingKeys: String, CodingKey {
-        case journalDate, behaviourId, editedAt, mutationId, deleted, response, revision, pending
+        case journalDate, behaviourId, editedAt, mutationId, deleted, response, pending
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -426,14 +372,13 @@ extension JournalEntryData {
         mutationId = try values.decode(String.self, forKey: .mutationId)
         deleted = try values.decode(Bool.self, forKey: .deleted)
         response = try values.decodeIfPresent(JournalResponseData.self, forKey: .response)
-        revision = try values.decodeIfPresent(Int.self, forKey: .revision) ?? 0
         pending = try values.decodeIfPresent(Bool.self, forKey: .pending) ?? false
     }
 }
 
 extension JournalCompletionData {
     enum CodingKeys: String, CodingKey {
-        case journalDate, completed, firstCompletedAt, timezone, editedAt, mutationId, revision, pending
+        case journalDate, completed, firstCompletedAt, timezone, editedAt, mutationId, pending
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -443,20 +388,18 @@ extension JournalCompletionData {
         timezone = try values.decode(String.self, forKey: .timezone)
         editedAt = try values.decode(String.self, forKey: .editedAt)
         mutationId = try values.decode(String.self, forKey: .mutationId)
-        revision = try values.decodeIfPresent(Int.self, forKey: .revision) ?? 0
         pending = try values.decodeIfPresent(Bool.self, forKey: .pending) ?? false
     }
 }
 
 extension JournalSettingData {
-    enum CodingKeys: String, CodingKey { case key, value, editedAt, mutationId, revision, pending }
+    enum CodingKeys: String, CodingKey { case key, value, editedAt, mutationId, pending }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         key = try values.decode(String.self, forKey: .key)
         value = try values.decode(Bool.self, forKey: .value)
         editedAt = try values.decode(String.self, forKey: .editedAt)
         mutationId = try values.decode(String.self, forKey: .mutationId)
-        revision = try values.decodeIfPresent(Int.self, forKey: .revision) ?? 0
         pending = try values.decodeIfPresent(Bool.self, forKey: .pending) ?? false
     }
 }
@@ -467,14 +410,13 @@ private struct JournalFileHeader: Encodable {
     let goals: [String]
     let preferences: [JournalSettingData]
     let cursor: Int
-    let analysisRevision: Int
 }
 
 enum JournalFile {
     static func encode(_ snapshot: JournalSnapshot) throws -> Data {
         let header = try JournalCoding.encoder().encode(JournalFileHeader(
             catalogue: snapshot.catalogue, timezone: snapshot.timezone, goals: snapshot.goals,
-            preferences: snapshot.preferences, cursor: snapshot.cursor, analysisRevision: snapshot.analysisRevision))
+            preferences: snapshot.preferences, cursor: snapshot.cursor))
         var writer = JournalFileWriter(capacity: header.count + 640 * snapshot.entries.count + 320 * snapshot.completions.count)
         writer.append(header.dropLast())
         writer.literal(#","entries":["#)
@@ -522,7 +464,6 @@ private struct JournalFileWriter {
             try append(response)
             literal("}")
         }
-        integer(#","revision":"#, entry.revision)
         flag(#","pending":"#, entry.pending)
         literal("}")
     }
@@ -534,7 +475,6 @@ private struct JournalFileWriter {
         text(#","timezone":"#, completion.timezone)
         text(#","edited_at":"#, completion.editedAt)
         text(#","mutation_id":"#, completion.mutationId)
-        integer(#","revision":"#, completion.revision)
         flag(#","pending":"#, completion.pending)
         literal("}")
     }
@@ -546,7 +486,6 @@ private struct JournalFileWriter {
         text(#","journal_date":"#, response.journalDate)
         text(#","timezone":"#, response.timezone)
         text(#","recorded_at":"#, response.recordedAt)
-        if let observedAt = response.observedAt { text(#","observed_at":"#, observedAt) }
         text(#","behaviour_id":"#, response.behaviourId)
         if let answer = response.answer {
             literal(#","answer":"#)
@@ -673,7 +612,6 @@ private struct JournalFileReader {
         var journalDate: String?, behaviourId: String?, editedAt: String?, mutationId: String?
         var deleted: Bool?
         var response: JournalResponseData?
-        var revision = 0
         var pending = false
         try object { reader, key in
             switch key {
@@ -683,21 +621,18 @@ private struct JournalFileReader {
             case "mutation_id": mutationId = try reader.string()
             case "deleted": deleted = try reader.flag()
             case "response": response = try reader.response()
-            case "revision": revision = try reader.integer()
             case "pending": pending = try reader.flag()
             default: throw Unsupported()
             }
         }
         guard let journalDate, let behaviourId, let editedAt, let mutationId, let deleted else { throw Unsupported() }
         return JournalEntryData(journalDate: journalDate, behaviourId: behaviourId, editedAt: editedAt,
-                                mutationId: mutationId, deleted: deleted, response: response, revision: revision,
-                                pending: pending)
+                                mutationId: mutationId, deleted: deleted, response: response, pending: pending)
     }
 
     private mutating func completion() throws -> JournalCompletionData {
         var journalDate: String?, firstCompletedAt: String?, timezone: String?, editedAt: String?, mutationId: String?
         var completed: Bool?
-        var revision = 0
         var pending = false
         try object { reader, key in
             switch key {
@@ -707,7 +642,6 @@ private struct JournalFileReader {
             case "timezone": timezone = try reader.string()
             case "edited_at": editedAt = try reader.string()
             case "mutation_id": mutationId = try reader.string()
-            case "revision": revision = try reader.integer()
             case "pending": pending = try reader.flag()
             default: throw Unsupported()
             }
@@ -715,14 +649,13 @@ private struct JournalFileReader {
         guard let journalDate, let completed, let firstCompletedAt, let timezone, let editedAt, let mutationId
         else { throw Unsupported() }
         return JournalCompletionData(journalDate: journalDate, completed: completed, firstCompletedAt: firstCompletedAt,
-                                     timezone: timezone, editedAt: editedAt, mutationId: mutationId, revision: revision,
-                                     pending: pending)
+                                     timezone: timezone, editedAt: editedAt, mutationId: mutationId, pending: pending)
     }
 
     private mutating func response() throws -> JournalResponseData {
         var schemaVersion: Int?, catalogueVersion: Int?
         var kind: String?, journalDate: String?, timezone: String?, recordedAt: String?, behaviourId: String?
-        var observedAt: String?, missingReason: String?
+        var missingReason: String?
         var answer: JournalAnswerData?
         var details: [String: JournalAnswerData]?
         try object { reader, key in
@@ -733,7 +666,6 @@ private struct JournalFileReader {
             case "journal_date": journalDate = try reader.string()
             case "timezone": timezone = try reader.string()
             case "recorded_at": recordedAt = try reader.string()
-            case "observed_at": observedAt = try reader.string()
             case "behaviour_id": behaviourId = try reader.string()
             case "answer": answer = try reader.answer()
             case "details": details = try reader.details()
@@ -745,7 +677,7 @@ private struct JournalFileReader {
               let behaviourId, let details else { throw Unsupported() }
         return JournalResponseData(schemaVersion: schemaVersion, kind: kind, catalogueVersion: catalogueVersion,
                                    journalDate: journalDate, timezone: timezone, recordedAt: recordedAt,
-                                   observedAt: observedAt, behaviourId: behaviourId, answer: answer, details: details,
+                                   behaviourId: behaviourId, answer: answer, details: details,
                                    missingReason: missingReason)
     }
 

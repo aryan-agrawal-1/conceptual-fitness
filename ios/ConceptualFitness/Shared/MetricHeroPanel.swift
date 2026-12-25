@@ -165,8 +165,3 @@ func metricHeroSignedChangeText(_ change: Double?, unit: String) -> String {
     let prefix = change > 0 ? "+" : ""
     return "\(prefix)\(change.clean) \(unit)"
 }
-
-func metricHeroWholeRangeText(lower: Double?, upper: Double?, unit: String) -> String? {
-    guard let lower, let upper else { return nil }
-    return "\(Int(lower.rounded()))-\(Int(upper.rounded())) \(unit)"
-}

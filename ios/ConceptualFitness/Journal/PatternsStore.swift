@@ -91,10 +91,6 @@ final class PatternsStore: ObservableObject {
         }
     }
 
-    func markSeen(_ story: PatternStory) async {
-        await markSeen(story.findings)
-    }
-
     func markSeen(_ findings: [PatternFinding]) async {
         let keys = findings.filter { $0.unseen && $0.state.isFinding && isUnreported($0) }.map(PatternSeenKey.init)
         guard !keys.isEmpty, connection.isCurrent else { return }

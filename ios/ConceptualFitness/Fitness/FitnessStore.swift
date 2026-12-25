@@ -39,7 +39,7 @@ final class FitnessStore: ObservableObject {
     @Published private(set) var previousSets: [String: [FitnessWorkoutSet]] = [:]
 
     let client: FitnessAPIClient
-    private let persistenceURL: URL?
+    private let persistenceURL: URL
     private var syncTask: Task<Void, Never>?
     private var uploadTask: Task<Void, Never>?
     private var completionTask: Task<Void, Error>?
@@ -109,12 +109,11 @@ final class FitnessStore: ObservableObject {
         await load()
     }
 
-    @discardableResult
     func startWorkout(at date: Date = Date(), retrospective: Bool = false) -> Bool {
         guard draft == nil else { return false }
         draft = LocalWorkoutDraft(startTime: date, retrospective: retrospective)
         persist()
-        scheduleSync()
+        if !retrospective { scheduleSync() }
         return true
     }
 
@@ -304,7 +303,7 @@ final class FitnessStore: ObservableObject {
         value.isSynced = false
         draft = value
         persist()
-        if !value.isEditingExistingWorkout {
+        if !value.isRetrospective {
             scheduleSync()
         }
     }
@@ -340,7 +339,7 @@ final class FitnessStore: ObservableObject {
         guard !Task.isCancelled,
               let current = draft,
               !current.pendingCompletion,
-              !current.isEditingExistingWorkout else { return }
+              !current.isRetrospective else { return }
         let task = Task { await upload(current) }
         uploadTask = task
         await task.value
@@ -353,7 +352,7 @@ final class FitnessStore: ObservableObject {
             isSyncing = completionTask != nil
         }
         do {
-            let remote = try await client.saveWorkout(submitted, completed: submitted.isRetrospective)
+            let remote = try await client.saveWorkout(submitted, completed: false)
             guard var current = draft, current.clientID == submitted.clientID else { return }
             current.isSynced = current == submitted
             current.serverID = remote.id
@@ -436,7 +435,8 @@ final class FitnessStore: ObservableObject {
     func discardDraft() async -> Bool {
         syncTask?.cancel()
         await uploadTask?.value
-        if let draft, !draft.isEditingExistingWorkout, let serverID = draft.serverID {
+        // The server may have joined a past workout to one from a watch, so deleting it could delete that too.
+        if let draft, !draft.isRetrospective, let serverID = draft.serverID {
             do {
                 try await client.deleteWorkout(id: serverID)
             } catch {
@@ -487,7 +487,6 @@ final class FitnessStore: ObservableObject {
     }
 
     private func persist() {
-        guard let persistenceURL else { return }
         if let draft {
             guard let data = try? JSONEncoder().encode(draft) else { return }
             try? data.write(to: persistenceURL, options: .atomic)
@@ -496,18 +495,14 @@ final class FitnessStore: ObservableObject {
         }
     }
 
-    private static func persistenceURL(userID: String) -> URL? {
-        guard let directory = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first else { return nil }
-        let fitnessDirectory = directory.appending(path: "FitnessDrafts", directoryHint: .isDirectory)
+    private static func persistenceURL(userID: String) -> URL {
+        let fitnessDirectory = URL.applicationSupportDirectory.appending(path: "FitnessDrafts", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: fitnessDirectory, withIntermediateDirectories: true)
         return fitnessDirectory.appending(path: "\(userID).json")
     }
 
-    private static func loadDraft(from url: URL?) -> LocalWorkoutDraft? {
-        guard let url, let data = try? Data(contentsOf: url) else { return nil }
+    private static func loadDraft(from url: URL) -> LocalWorkoutDraft? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
         guard var draft = try? JSONDecoder().decode(LocalWorkoutDraft.self, from: data) else { return nil }
         draft.editorID = draft.editorID ?? UUID().uuidString.lowercased()
         return draft

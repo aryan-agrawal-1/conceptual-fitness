@@ -4,7 +4,6 @@ struct CaloriesBurnedDetailView: View {
     let client: DashboardAPIClient
 
     private let dailyGoal = 2_300.0
-    private let missing = MetricStatus(title: "Missing", color: .primary.opacity(0.2))
 
     var body: some View {
         ActivityMetricScreen(
@@ -16,7 +15,7 @@ struct CaloriesBurnedDetailView: View {
             let goalDays = isDay ? 1 : max(detail.summary.periodDays ?? data.dailyValues.count, 1)
             GoalSummaryPanel(
                 eyebrow: "Energy burn",
-                accent: HealthTheme.calories,
+                accent: HealthTheme.color(for: .energy),
                 goal: GoalProgress(
                     total: isDay
                         ? detail.summary.latestValue ?? data.dailyValues.first
@@ -63,7 +62,6 @@ struct CaloriesBurnedDetailView: View {
                 barWidth: 5...16,
                 goal: MetricBarGoal(
                     value: dailyGoal,
-                    tolerance: 180,
                     rule: ChartGridRule(color: .green.opacity(0.3), height: 1.5)
                 ),
                 color: { value, _ in value >= dailyGoal ? .green : .orange },
@@ -74,13 +72,13 @@ struct CaloriesBurnedDetailView: View {
             ),
             timelineTitle: "Burn Timeline",
             patternColor: { value, _ in
-                guard let value else { return missing.color }
+                guard let value else { return MetricStatus.missing.color }
                 return value >= dailyGoal ? .green : .orange
             },
             legend: MetricLegend(items: [
                 MetricStatus(title: "Goal met", color: .green),
                 MetricStatus(title: "Below goal", color: .orange),
-                missing
+                .missing
             ]),
             consistency: ActivityConsistency(
                 title: "Goal & Consistency",

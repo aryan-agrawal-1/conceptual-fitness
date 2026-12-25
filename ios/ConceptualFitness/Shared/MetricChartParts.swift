@@ -162,6 +162,12 @@ extension Text {
             .lineLimit(1)
             .minimumScaleFactor(0.7)
     }
+
+    func chartEmptyMessage(minHeight: CGFloat) -> some View {
+        font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: minHeight)
+    }
 }
 
 extension View {

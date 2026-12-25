@@ -29,16 +29,10 @@ enum DashboardFormatters {
     static func parseBackendDateTime(_ value: String?) -> Date? {
         guard let value else { return nil }
         return FixedFormatDateParser.timestamp(value)
-            ?? internetDateTime.date(from: value)
-            ?? fractionalInternetDateTime.date(from: value)
-            ?? localDateTime.date(from: value)
-            ?? fractionalLocalDateTime.date(from: value)
     }
 
     static let internetDateTime = internetFormatter([.withInternetDateTime])
     static let fractionalInternetDateTime = internetFormatter([.withInternetDateTime, .withFractionalSeconds])
-    private static let localDateTime = localFormatter("yyyy-MM-dd'T'HH:mm:ss")
-    private static let fractionalLocalDateTime = localFormatter("yyyy-MM-dd'T'HH:mm:ss.SSSSSS")
 
     private static func formatter(date: DateFormatter.Style, time: DateFormatter.Style) -> DateFormatter {
         let formatter = DateFormatter()
@@ -50,15 +44,6 @@ enum DashboardFormatters {
     private static func internetFormatter(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = options
-        return formatter
-    }
-
-    private static func localFormatter(_ format: String) -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = format
         return formatter
     }
 }

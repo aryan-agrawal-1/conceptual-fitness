@@ -84,12 +84,9 @@ struct PatternsBanner: View {
                 Text("From your latest check of how your inputs line up with sleep and recovery.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            .insightCard(padding: 14)
         }
         .buttonStyle(.plain)
-        .panelSurface(cornerRadius: 22)
         .accessibilityHint("Opens Patterns")
         .accessibilityIdentifier("journal.patternsBanner")
     }
@@ -208,7 +205,7 @@ struct PatternsView: View {
             if shownCards < board.cards.count {
                 ShowsMoreEachFrame { shownCards += 2 }
             } else if !board.neutral.isEmpty {
-                JournalSectionTitle(title: "No clear link")
+                SectionTitle(title: "No clear link")
                 VStack(spacing: 0) {
                     ForEach(Array(board.neutral.enumerated()), id: \.element.id) { index, card in
                         if index > 0 { Divider().padding(.leading, 16) }
@@ -259,12 +256,9 @@ struct PatternsView: View {
                 Text(parts.isEmpty ? "Every input and where it stands" : parts.joined(separator: " · "))
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            .insightCard(padding: 14)
         }
         .buttonStyle(.plain)
-        .panelSurface(cornerRadius: 22)
         .padding(.top, 8)
         .accessibilityIdentifier("patterns.library")
     }
@@ -508,7 +502,7 @@ struct PatternsLibraryView: View {
 
     @ViewBuilder private func stories(_ title: String, _ stories: [PatternStory]) -> some View {
         if !stories.isEmpty {
-            JournalSectionTitle(title: title)
+            SectionTitle(title: title)
             ForEach(stories) { link($0) }
         }
     }
@@ -682,8 +676,8 @@ struct PatternStoryView: View {
 
     private var subtitle: String {
         var parts: [String] = []
-        if let caption = lead.impact?.caption { parts.append(caption.capitalizedFirstLetter) }
-        if lead.state.isFinding, let state = lead.state.shortLabel { parts.append(state) }
+        if let caption = lead.impact?.caption { parts.append(caption.sentenceCased) }
+        if lead.state.isFinding { parts.append(lead.state.shortLabel) }
         if story.tier == "exploratory" { parts.append("Exploratory") }
         return parts.joined(separator: " · ")
     }
@@ -755,7 +749,7 @@ struct PatternDetailRow: View {
                 if let impact = finding.impact {
                     Text(impact.percentText).font(.headline).monospacedDigit().foregroundStyle(impact.tint)
                 } else {
-                    Text(finding.state.shortLabel ?? finding.stateLabel)
+                    Text(finding.state.shortLabel)
                         .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                 }
             }
@@ -776,8 +770,8 @@ struct PatternDetailRow: View {
             let change: String = impact.isNeutral ? "No clear change" : effect.shortText
             let range: String = effect.rangeShortText
             var text: String = change + " (likely " + range + ")"
-            if !impact.isNeutral, finding.state != headline, let state = finding.state.shortLabel {
-                text += " · \(state)"
+            if !impact.isNeutral, finding.state != headline {
+                text += " · \(finding.state.shortLabel)"
             }
             return text
         }
@@ -824,7 +818,7 @@ struct PatternMethod: View {
             if let compared { item("Days compared", compared) }
             if let window = measured.first?.window { item("Window", PatternDates.range(window)) }
             let adjustments = unique(measured.flatMap(\.adjustments))
-            if !adjustments.isEmpty { item("Accounted for", adjustments.joined(separator: ", ").capitalizedFirstLetter) }
+            if !adjustments.isEmpty { item("Accounted for", adjustments.joined(separator: ", ").sentenceCased) }
             if let leftOut { item("Left out", leftOut) }
             let limitations = unique(story.findings.flatMap(\.limitations))
             if !limitations.isEmpty {
@@ -861,7 +855,7 @@ struct PatternMethod: View {
 }
 
 extension PatternState {
-    var shortLabel: String? {
+    var shortLabel: String {
         switch self {
         case .consistent: "Consistent"
         case .possible: "Possible"

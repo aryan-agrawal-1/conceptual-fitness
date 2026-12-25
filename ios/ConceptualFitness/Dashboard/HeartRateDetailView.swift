@@ -47,7 +47,7 @@ private struct HeartRateSummaryPanel: View {
             value: detail.summary.primaryValue?.clean,
             unit: "bpm",
             caption: timeframe == .day ? "daily avg" : timeframe == .year ? "year avg" : "period avg",
-            accent: HealthTheme.heartRate,
+            accent: HealthTheme.color(for: .heart),
             stats: [
                 MetricHeroStat(title: "Range", value: rangeText ?? "--"),
                 MetricHeroStat(title: "Trend", value: metricHeroTrendText(detail.summary.trend)),
@@ -88,7 +88,7 @@ private struct HeartRateChartData {
             : nil
     }
 
-    private static func intradayPlot(from points: [HeartRateIntradayPoint]) -> HeartRatePlot {
+    private static func intradayPlot(from points: [WorkoutHeartRateSample]) -> HeartRatePlot {
         let samples = points.compactMap { point -> (date: Date, value: Double)? in
             guard let value = point.value,
                   let date = DashboardFormatters.parseBackendDateTime(point.observedAt)
@@ -118,7 +118,7 @@ private struct HeartRateChartData {
 }
 
 private struct HeartRateChartPanel: View {
-    let intraday: MetricIntraday<HeartRateIntradayPoint>
+    let intraday: MetricIntraday<WorkoutHeartRateSample>
     let chartData: HeartRateChartData
     let timeframe: ScoreTimeframe
     @State private var selectedDailyID: String?
@@ -165,9 +165,7 @@ private struct HeartRateChartPanel: View {
                 }
             } else {
                 Text("No heart-rate data was detected for this timeframe.")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 160, alignment: .center)
+                    .chartEmptyMessage(minHeight: 160)
             }
         }
         .paddedPanel()
@@ -300,7 +298,7 @@ private struct HeartRateRangeGrid: View {
                 )
                 .placed(in: plot)
 
-            ForEach(axisIndexes, id: \.self) { index in
+            ForEach(SharedChartGeometry.axisIndexes(count: points.count, timeframe: timeframe), id: \.self) { index in
                 Text(points[index].axisLabel(for: timeframe))
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.secondary)
@@ -314,18 +312,6 @@ private struct HeartRateRangeGrid: View {
                         y: plot.maxY + 18
                     )
             }
-        }
-    }
-
-    private var axisIndexes: [Int] {
-        switch timeframe {
-        case .day:
-            return Array(points.indices.prefix(1))
-        case .month:
-            let stride = max(1, points.count / 4)
-            return points.indices.filter { $0 % stride == 0 || $0 == points.count - 1 }
-        case .week, .year:
-            return Array(points.indices)
         }
     }
 
@@ -347,7 +333,7 @@ private struct HeartRateZonesPanel: View {
                 Text("Heart Rate Zones")
                     .font(.headline)
                 Spacer()
-                Text(zoneSourceText)
+                Text("Workouts")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
@@ -355,24 +341,12 @@ private struct HeartRateZonesPanel: View {
             HeartRateZoneBreakdown(
                 zones: zones.items,
                 emptyMessage: "Zone time will appear when workouts in this range include provider or inferred zone data.",
-                title: \.hrZoneDisplayTitle,
-                threshold: \.hrThresholdText,
-                duration: { durationText(minutes: $0 / 60) }
+                title: \.zone.displayTitle,
+                threshold: { _ in nil },
+                duration: { DashboardFormatters.hoursAndMinutes($0 / 60) }
             )
         }
         .paddedPanel()
-    }
-
-    private var zoneSourceText: String {
-        switch zones.source {
-        case "provider_workout_summary": return "Provider workouts"
-        case "time_in_heart_rate_zone": return "Time-in-zone data"
-        case "heart_rate_reserve_inferred": return "Estimated workouts"
-        case "mixed_workouts": return "Mixed workout data"
-        case "workouts": return "Workouts"
-        case .some(let value): return value.displayTitle
-        case .none: return "Workouts"
-        }
     }
 }
 
@@ -398,7 +372,7 @@ private struct HeartRateDriversPanel: View {
                 } else {
                     ForEach(detail.drivers.workouts.prefix(5)) { workout in
                         NavigationLink(value: AppRoute.workout(workout.id)) {
-                            WorkoutSummaryRow(workout: workout, presentation: .compact)
+                            WorkoutSummaryRow(workout: workout)
                         }
                         .buttonStyle(.plain)
                     }
@@ -447,7 +421,7 @@ private struct HeartRateSleepDriverCard: View {
     }
 
     private func sleepText(_ minutes: Double?) -> String {
-        minutes.map { durationText(minutes: max(0, Int($0.rounded()))) } ?? "--"
+        minutes.map { DashboardFormatters.hoursAndMinutes(max(0, Int($0.rounded()))) } ?? "--"
     }
 }
 
@@ -548,27 +522,6 @@ private struct HeartRateDisplayPoint: Identifiable {
     }
 }
 
-private extension WorkoutHeartRateZone {
-    var hrZoneDisplayTitle: String {
-        switch zone {
-        case "zone_1": return "Zone 1"
-        case "zone_2": return "Zone 2"
-        case "zone_3": return "Zone 3"
-        case "zone_4": return "Zone 4"
-        default: return zone.displayTitle
-        }
-    }
-
-    var hrThresholdText: String? {
-        guard let thresholds, let threshold = thresholds[zone] else { return nil }
-        switch (threshold.minBPM, threshold.maxBPM) {
-        case (.some(let min), .none): return "\(min.clean)+ bpm"
-        case (.none, .some(let max)): return "<\(max.clean) bpm"
-        default: return heartRateRangeText(min: threshold.minBPM, max: threshold.maxBPM)
-        }
-    }
-}
-
 private func heartRateRangeText(min: Double?, max: Double?) -> String? {
     guard let min, let max else { return nil }
     return "\(min.clean)-\(max.clean) bpm"
@@ -579,9 +532,4 @@ private func heartRateBounds(_ values: [Double]) -> ClosedRange<Double> {
     let lower = max(35, minValue - 8)
     let upper = max(maxValue + 8, lower + 20)
     return lower...upper
-}
-
-private func durationText(minutes: Int) -> String {
-    let hours = minutes / 60
-    return hours > 0 ? "\(hours)h \(minutes % 60)m" : "\(minutes)m"
 }

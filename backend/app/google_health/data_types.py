@@ -26,13 +26,11 @@ class DataTypeSpec:
     filter_time_path: str
     prefer_reconcile: bool = False
     prefer_rollup: bool = False
-    rollup_window_seconds: int = 3600
     chunk_days: int | None = None
     page_size: int = 10000
     fail_sync_on_error: bool = True
     resume_page_tokens: bool = True
     use_timestamp_cursor: bool = False
-    timestamp_overlap_minutes: int = 60
 
 
 def _spec(
@@ -53,14 +51,7 @@ def _spec(
 SPECS = (
     _spec("steps", "steps", "interval", "count", CIVIL_START),
     _spec("distance", "distance", "interval", "meters", CIVIL_START),
-    _spec(
-        "active-energy-burned",
-        "active_calories",
-        "interval",
-        "kcal",
-        CIVIL_START,
-        use_timestamp_cursor=True,
-    ),
+    _spec("active-energy-burned", "active_calories", "interval", "kcal", CIVIL_START),
     _spec(
         "total-calories",
         "total_calories",
@@ -100,7 +91,6 @@ SPECS = (
         "seconds",
         CIVIL_START,
         fail_sync_on_error=False,
-        use_timestamp_cursor=True,
     ),
     _spec("oxygen-saturation", "oxygen_saturation", "sample", "percent", PHYSICAL_TIME),
     _spec("daily-oxygen-saturation", "oxygen_saturation", "sample", "percent", DATE),

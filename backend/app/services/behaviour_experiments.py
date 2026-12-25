@@ -96,7 +96,6 @@ def mark_testable(presented):
     for story in presented["stories"]:
         for finding in story["findings"]:
             finding["testable"] = finding_testable(finding)
-        story["testable"] = any(finding["testable"] for finding in story["findings"])
     return presented
 
 
@@ -121,13 +120,7 @@ def plan_text(experiment, kind):
 
 
 def clock(value):
-    if not isinstance(value, str) or ":" not in value:
-        return None
-    try:
-        hour, minute = (int(part) for part in value.split(":")[:2])
-        return time(hour, minute)
-    except ValueError:
-        return None
+    return time.fromisoformat(value) if value else None
 
 
 def followed_change(behaviour, answer):
@@ -356,7 +349,6 @@ def collect(session, experiment, today):
         day = item["date"]
         if day > last:
             break
-        answer = data.answers.get((day, behaviour.input_id))
         if item["kind"] == "change":
             adherence["change_days"] += 1
             followed = followed_days.get(day)
@@ -364,7 +356,7 @@ def collect(session, experiment, today):
             adherence["followed_days"] += bool(followed)
         if item["washout"] or day in sick:
             continue
-        outcome = outcome_for(data, pair, day, pair.lag_days, answer.recorded_at if answer else None)
+        outcome = outcome_for(data, pair, day, pair.lag_days, None)
         if outcome is not None:
             values[item["kind"]].append(outcome)
     return values, adherence

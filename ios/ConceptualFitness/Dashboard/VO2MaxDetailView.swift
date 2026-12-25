@@ -2,15 +2,7 @@ import SwiftUI
 
 struct VO2MaxDetailView: View {
     let client: DashboardAPIClient
-
-    private let initialSelectedDate: Date
-    private let usesPreviewData: Bool
-
-    init(client: DashboardAPIClient, previewDetail: BaselineMetricDetail? = nil) {
-        self.client = client
-        self.usesPreviewData = previewDetail != nil
-        self.initialSelectedDate = previewDetail == nil ? Date() : VO2PreviewData.anchorDate
-    }
+    var usesPreviewData = false
 
     var body: some View {
         MetricDetailScreen(
@@ -19,7 +11,7 @@ struct VO2MaxDetailView: View {
             timeframeAccessibilityLabel: "VO2 Max timeframe",
             timeframes: [.week, .month, .year],
             initialTimeframe: .year,
-            initialSelectedDate: initialSelectedDate,
+            initialSelectedDate: usesPreviewData ? VO2PreviewData.anchorDate : Date(),
             client: client,
             resource: .vo2Max,
             previewDetail: usesPreviewData ? VO2PreviewData.detail : nil,
@@ -30,19 +22,14 @@ struct VO2MaxDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 VO2SummaryPanel(detail: detail, points: displayPoints, timeframe: timeframe)
                 VO2ChartPanel(points: displayPoints, timeframe: timeframe)
-                DetailSection(
+                MetricExplanationPanel(
                     title: "What VO2 Max Means",
                     systemImage: "lungs.fill",
-                    spacing: 12,
-                    cornerRadius: 18
-                ) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ExplanationParagraphs(paragraphs: [
-                            "VO2 Max estimates the maximum oxygen your body can use during hard exercise. Higher values generally reflect stronger cardiorespiratory fitness.",
-                            "Wearable estimates are best used as a long-term direction, not as a lab-grade measurement or a daily readiness signal."
-                        ])
-                    }
-                }
+                    paragraphs: [
+                        "VO2 Max estimates the maximum oxygen your body can use during hard exercise. Higher values generally reflect stronger cardiorespiratory fitness.",
+                        "Wearable estimates are best used as a long-term direction, not as a lab-grade measurement or a daily readiness signal."
+                    ]
+                )
                 VO2EstimateContextPanel(detail: detail, points: displayPoints, timeframe: timeframe)
                 VO2HowToPanel(hasEstimate: detail.latestEstimate != nil)
             }
@@ -68,7 +55,7 @@ private struct VO2SummaryPanel: View {
             value: latestText,
             unit: latestText == nil ? "" : "ml/kg/min",
             caption: "latest \(detail.latestEstimateDateText(in: points) ?? "estimate")",
-            accent: HealthTheme.vo2Max,
+            accent: HealthTheme.color(for: .activity),
             stats: [
                 MetricHeroStat(title: "Change", value: changeText),
                 MetricHeroStat(title: "Best", value: values.max()?.clean ?? "--"),
@@ -90,8 +77,7 @@ private struct VO2SummaryPanel: View {
 
     private var recordedText: String {
         switch timeframe {
-        case .day: return "\(values.count)"
-        case .week, .month: return "\(values.count) this \(timeframe.rawValue)"
+        case .day, .week, .month: return "\(values.count) this \(timeframe.rawValue)"
         case .year: return "\(values.count) months"
         }
     }
@@ -121,7 +107,7 @@ private struct VO2ChartPanel: View {
             return (minValue - padding)...(maxValue + padding)
         },
         text: \.clean,
-        showsDayAxisLabels: false
+        marksEveryPoint: true
     )
 
     var body: some View {
@@ -138,11 +124,13 @@ private struct VO2ChartPanel: View {
                 )
             }
         ) { selectedPoint, selectedID in
-            VO2EstimateChart(
+            MetricLineChart(
                 points: points,
                 selectedPoint: selectedPoint,
                 timeframe: timeframe,
                 style: style,
+                markColor: { _ in .green },
+                spokenValue: { "VO2 Max \($0.clean)" },
                 selectedID: selectedID
             )
         } emptyState: {
@@ -163,63 +151,9 @@ private struct VO2ChartPanel: View {
 
     private var title: String {
         switch timeframe {
-        case .day: return "VO2 Max"
-        case .week: return "This Week's Estimates"
+        case .day, .week: return "This Week's Estimates"
         case .month: return "Monthly Estimates"
         case .year: return "12-Month Trend"
-        }
-    }
-}
-
-private struct VO2EstimateChart: View {
-    let points: [MetricDisplayPoint]
-    let selectedPoint: MetricDisplayPoint?
-    let timeframe: ScoreTimeframe
-    let style: MetricLineStyle
-    @Binding var selectedID: String?
-
-    var body: some View {
-        let bounds = style.bounds(points)
-
-        InspectableChart(yAxisWidth: style.yAxisWidth) { x, plotWidth in
-            selectedID = points.nearestID(to: x, width: plotWidth)
-        } content: { plot in
-            MetricLineScale(
-                points: points,
-                timeframe: timeframe,
-                style: style,
-                plot: plot,
-                bounds: bounds
-            )
-
-            ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                if let value = point.value {
-                    let isSelected = point.id == selectedPoint?.id
-                    Circle()
-                        .fill(isSelected ? HealthTheme.card : Color.green)
-                        .frame(width: isSelected ? 13 : 8, height: isSelected ? 13 : 8)
-                        .overlay(
-                            Circle().stroke(Color.green, lineWidth: isSelected ? 3 : 0)
-                        )
-                        .position(SharedChartGeometry.location(
-                            index: index,
-                            count: points.count,
-                            value: value,
-                            bounds: bounds,
-                            in: plot
-                        ))
-                        .accessibilityLabel(
-                            "\(point.readoutLabel(for: timeframe)), VO2 Max \(value.clean)"
-                        )
-                }
-            }
-
-            if let selectedPoint, let index = points.index(of: selectedPoint) {
-                ChartSelectionRule(
-                    x: SharedChartGeometry.xPosition(index: index, count: points.count, in: plot),
-                    plot: plot
-                )
-            }
         }
     }
 }
@@ -234,12 +168,7 @@ private struct VO2EstimateContextPanel: View {
     }
 
     var body: some View {
-        DetailSection(
-            title: "Estimate context",
-            systemImage: "waveform.path.ecg.rectangle",
-            spacing: 12,
-            cornerRadius: 18
-        ) {
+        ScoreSection(title: "Estimate context", systemImage: "waveform.path.ecg.rectangle") {
             VStack(alignment: .leading, spacing: 12) {
                 Text(contextText)
                     .font(.subheadline)
@@ -262,9 +191,7 @@ private struct VO2EstimateContextPanel: View {
             return "VO2 Max is estimated from specific workouts, so missing days are normal. The useful signal is whether estimates appear over time and move directionally."
         }
         switch timeframe {
-        case .day:
-            return "VO2 Max is not usually a daily measurement."
-        case .week:
+        case .day, .week:
             return "A week view is mainly useful for checking whether a recent eligible workout produced an estimate."
         case .month:
             return "Month-to-month movement is more useful than day-to-day noise because VO2 Max usually changes slowly."
@@ -293,11 +220,9 @@ private struct VO2HowToPanel: View {
     let hasEstimate: Bool
 
     var body: some View {
-        DetailSection(
+        ScoreSection(
             title: hasEstimate ? "Keep Estimates Current" : "How To Get An Estimate",
-            systemImage: "figure.run",
-            spacing: 12,
-            cornerRadius: 18
+            systemImage: "figure.run"
         ) {
             VStack(spacing: 10) {
                 guidanceRow(
@@ -354,11 +279,7 @@ enum VO2PreviewData {
         let values: [String: Double]
         let previousPeriodValue: Double
         switch timeframe {
-        case .day:
-            range = (start: "2026-06-22", end: "2026-06-22")
-            values = ["2026-06-22": 48.2]
-            previousPeriodValue = 48.0
-        case .week:
+        case .day, .week:
             range = (start: "2026-06-22", end: "2026-06-28")
             values = ["2026-06-22": 48.2]
             previousPeriodValue = 48.0
@@ -442,9 +363,6 @@ enum VO2PreviewData {
 
 #Preview("VO2 Max detail") {
     NavigationStack {
-        VO2MaxDetailView(
-            client: DashboardAPIClient(),
-            previewDetail: VO2PreviewData.detail(for: .year)
-        )
+        VO2MaxDetailView(client: DashboardAPIClient(), usesPreviewData: true)
     }
 }

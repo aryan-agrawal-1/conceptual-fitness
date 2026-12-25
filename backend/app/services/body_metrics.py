@@ -39,18 +39,17 @@ class CurrentBody:
     height_cm: float | None
     weight_kg: float | None
 
-    @property
-    def bmi(self) -> float | None:
-        return body_mass_index(self.height_cm, self.weight_kg)
 
-
-def current_body(session: Session, profile: UserProfile) -> CurrentBody:
+def current_body(
+    session: Session, profile: UserProfile, *, end: date | None = None
+) -> CurrentBody:
     height, weight = (
         preferred_body_sample(
             session,
             user_id=profile.user_id,
             metric=metric,
             preference=getattr(profile, f"{metric}_source_preference"),
+            end=end,
         )
         for metric in ("height", "weight")
     )
@@ -60,10 +59,3 @@ def current_body(session: Session, profile: UserProfile) -> CurrentBody:
         height_cm=height.value * 100 if height is not None else profile.height_cm,
         weight_kg=weight.value if weight is not None else profile.weight_kg,
     )
-
-
-def body_mass_index(height_cm: float | None, weight_kg: float | None) -> float | None:
-    if height_cm is None or weight_kg is None or height_cm <= 0:
-        return None
-    height_m = height_cm / 100
-    return round(weight_kg / (height_m * height_m), 1)

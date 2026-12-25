@@ -1,17 +1,10 @@
 import SwiftUI
 
-struct MetricLineBand {
-    let color: Color
-    var fillOpacity = 0.14
-    var lineOpacity = 0.42
-    var lineWidth: CGFloat = 1.4
-}
-
 struct MetricLineStyle {
     var yAxisWidth: CGFloat = 38
     let color: Color
     var connectsGaps = false
-    var band: MetricLineBand?
+    var band: Color?
     let bounds: ([MetricDisplayPoint]) -> ClosedRange<Double>
     var ticks: (ClosedRange<Double>) -> [Double] = { bounds in
         [bounds.upperBound, (bounds.lowerBound + bounds.upperBound) / 2, bounds.lowerBound]
@@ -20,7 +13,7 @@ struct MetricLineStyle {
     var rule: (_ tick: Double) -> ChartGridRule = { _ in ChartGridRule() }
     var shadedBelow: (value: Double, color: Color)?
     var referenceValue: Double?
-    var showsDayAxisLabels = true
+    var marksEveryPoint = false
 }
 
 struct MetricLineChart: View {
@@ -63,7 +56,7 @@ struct MetricLineChart: View {
                 }
             }
 
-            if timeframe == .week {
+            if style.marksEveryPoint || timeframe == .week {
                 ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
                     if let value = point.value {
                         let diameter: CGFloat = point.id == selectedPoint?.id ? 9 : 6
@@ -126,7 +119,7 @@ struct MetricLineScale: View {
                     upperValues: points.map(\.baselineUpperBound),
                     bounds: bounds
                 )
-                .fill(band.color.opacity(band.fillOpacity))
+                .fill(band.opacity(0.14))
                 .placed(in: plot)
 
                 MetricLineShape(
@@ -135,8 +128,8 @@ struct MetricLineScale: View {
                     connectsGaps: true
                 )
                     .stroke(
-                        band.color.opacity(band.lineOpacity),
-                        style: StrokeStyle(lineWidth: band.lineWidth, dash: [5, 5])
+                        band.opacity(0.42),
+                        style: StrokeStyle(lineWidth: 1.4, dash: [5, 5])
                     )
                     .placed(in: plot)
             }
@@ -169,8 +162,7 @@ struct MetricLineScale: View {
     }
 
     private var axisIndexes: [Int] {
-        guard timeframe != .day || style.showsDayAxisLabels else { return [] }
-        return SharedChartGeometry.axisIndexes(count: points.count, timeframe: timeframe)
+        SharedChartGeometry.axisIndexes(count: points.count, timeframe: timeframe)
     }
 
     private func y(for value: Double) -> CGFloat {

@@ -66,7 +66,6 @@ struct PatternsSky: View {
             let total = height + Self.overscroll
             ZStack {
                 LinearGradient(stops: [
-                    .init(color: group.skyColors[0], location: 0),
                     .init(color: group.skyColors[0], location: Self.overscroll / total),
                     .init(color: group.skyColors[1], location: (Self.overscroll + height * 0.55) / total),
                     .init(color: group.skyColors[2], location: 1)
@@ -137,15 +136,15 @@ struct PatternsSkyArt: View {
 
     static let headroom: CGFloat = 120
     private static let stars = (0..<80).map { index in
-        Star(x: noise(index, 1), y: noise(index, 2) * 0.9, radius: 0.5 + noise(index, 3) * 1.3,
-             speed: 0.6 + noise(index, 4) * 1.6, phase: noise(index, 5) * 6.28, brightness: 0.7 * noise(index, 6))
+        Star(x: sceneNoise(index, 1), y: sceneNoise(index, 2) * 0.9, radius: 0.5 + sceneNoise(index, 3) * 1.3,
+             speed: 0.6 + sceneNoise(index, 4) * 1.6, phase: sceneNoise(index, 5) * 6.28, brightness: 0.7 * sceneNoise(index, 6))
     }
     private static let glints = (0..<14).map { index in
-        Glint(x: noise(index, 11), rise: 80 + noise(index, 14) * 50, speed: 0.8 + noise(index, 12),
-              phase: noise(index, 13) * 6.28)
+        Glint(x: sceneNoise(index, 11), rise: 80 + sceneNoise(index, 14) * 50, speed: 0.8 + sceneNoise(index, 12),
+              phase: sceneNoise(index, 13) * 6.28)
     }
     private static let motes = (0..<18).map { index in
-        Mote(x: noise(index, 9), speed: 4 + noise(index, 7) * 6, start: noise(index, 8), radius: 1 + noise(index, 10) * 1.5)
+        Mote(x: sceneNoise(index, 9), speed: 4 + sceneNoise(index, 7) * 6, start: sceneNoise(index, 8), radius: 1 + sceneNoise(index, 10) * 1.5)
     }
 
     private func anchor(_ size: CGSize) -> CGPoint {
@@ -164,11 +163,6 @@ struct PatternsSkyArt: View {
         }
         .id(group)
         .transition(.opacity)
-    }
-
-    private static func noise(_ index: Int, _ salt: Double) -> Double {
-        let value = sin(Double(index) * 12.9898 + salt * 78.233) * 43758.5453
-        return value - value.rounded(.down)
     }
 
     private func drawNight(time: Double, in context: inout GraphicsContext, size: CGSize) {

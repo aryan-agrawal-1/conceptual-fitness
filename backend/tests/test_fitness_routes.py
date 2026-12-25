@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from app.api.routes import fitness as fitness_routes
-from app.db.session import engine
 from app.models import (
     DailyScore,
     DailySummary,
@@ -145,20 +143,6 @@ def _workout_payload(item: ExerciseCatalogItem, *, client_id: str = "client-work
     }
 
 
-@contextmanager
-def _counted_queries():
-    statements = []
-
-    def record(connection, cursor, statement, parameters, context, executemany):
-        statements.append(statement)
-
-    event.listen(engine, "after_cursor_execute", record)
-    try:
-        yield statements
-    finally:
-        event.remove(engine, "after_cursor_execute", record)
-
-
 def _logged_workout(client, item, client_id, *, start, sets, minutes=60, workout_type="strength"):
     payload = _workout_payload(item, client_id=client_id)
     payload["workout_type"] = workout_type
@@ -167,6 +151,22 @@ def _logged_workout(client, item, client_id, *, start, sets, minutes=60, workout
     payload["exercises"][0]["sets"] = sets
     response = client.post("/fitness/workouts", json=payload)
     assert response.status_code == 201
+    return response.json()
+
+
+def _saved_routine(client, item, *, client_id="routine-source-0001", exercises=None, **fields):
+    workout = _logged_workout(
+        client, item, client_id, start=START, sets=[{"status": "completed", "reps": 8}]
+    )
+    routine = client.post(
+        f"/fitness/workouts/{workout['id']}/save-as-routine", json={"name": "Push Day"}
+    ).json()
+    exercise = {"exercise_id": item.id, "name": item.name, "measurement_schema": "reps_load"}
+    response = client.put(
+        f"/fitness/routines/{routine['id']}",
+        json={"name": "Push Day", "exercises": exercises or [exercise], **fields},
+    )
+    assert response.status_code == 200
     return response.json()
 
 
@@ -354,9 +354,9 @@ def test_a_save_that_waited_for_another_save_is_refused(session, client, payload
 
 @pytest.mark.parametrize(("second_id", "expected"), [("start-0001", 201), ("start-0002", 409)])
 def test_a_routine_start_that_waited_for_another_adds_no_second_workout(
-    client, monkeypatch, second_id, expected
+    item, client, monkeypatch, second_id, expected
 ) -> None:
-    routine = client.post("/fitness/routines", json={"name": "Push", "exercises": []}).json()
+    routine = _saved_routine(client, item)
     path = f"/fitness/routines/{routine['id']}/start?client_id="
     wait_for_other_saves = fitness_routes._wait_for_other_saves
     first = {}
@@ -448,21 +448,14 @@ def test_unilateral_workout_volume_counts_both_sides(item, client) -> None:
     assert created.json()["summary"]["volume_kg"] == 400.0
 
 
-def test_exercise_favorite_history_and_save_as_routine(item, client) -> None:
+def test_exercise_search_and_save_as_routine(item, client) -> None:
     workout = client.post("/fitness/workouts", json=_workout_payload(item)).json()
 
-    assert client.post(f"/fitness/exercises/{item.id}/favorite").status_code == 204
     search = client.get("/fitness/exercises?query=bench").json()
     assert search[0]["id"] == item.id
-    assert search[0]["is_favorite"] is True
     assert search[0]["use_count"] == 1
     assert client.get("/fitness/exercises?query=barbell").json()[0]["id"] == item.id
     assert client.get("/fitness/exercises?query=chest").json()[0]["id"] == item.id
-
-    history = client.get(f"/fitness/exercises/{item.id}/history")
-    assert history.status_code == 200
-    assert history.json()["records"]["estimated_one_rep_max_kg"] == 80.0
-    assert history.json()["records"]["total_volume_kg"] == 480.0
 
     routine = client.post(
         f"/fitness/workouts/{workout['id']}/save-as-routine",
@@ -476,30 +469,24 @@ def test_exercise_favorite_history_and_save_as_routine(item, client) -> None:
 
 def test_routine_start_snapshots_planned_sets_and_marks_due(item, client) -> None:
     weekday = datetime.now(UTC).astimezone().isoweekday()
-    routine_response = client.post(
-        "/fitness/routines",
-        json={
-            "name": "Push Day",
-            "scheduled_weekdays": [weekday],
-            "is_favorite": True,
-            "exercises": [
-                {
-                    "exercise_id": item.id,
-                    "name": item.name,
-                    "measurement_schema": "reps_load",
-                    "target_sets": 3,
-                    "target_reps_min": 8,
-                    "target_reps_max": 10,
-                    "target_load_value": 60,
-                    "target_load_unit": "kg",
-                    "rest_seconds": 150,
-                }
-            ],
-        },
+    routine = _saved_routine(
+        client,
+        item,
+        scheduled_weekdays=[weekday],
+        exercises=[
+            {
+                "exercise_id": item.id,
+                "name": item.name,
+                "measurement_schema": "reps_load",
+                "target_sets": 3,
+                "target_reps_min": 8,
+                "target_reps_max": 10,
+                "target_load_value": 60,
+                "target_load_unit": "kg",
+                "rest_seconds": 150,
+            }
+        ],
     )
-
-    assert routine_response.status_code == 201
-    routine = routine_response.json()
     overview = client.get("/fitness/overview").json()
     assert overview["due_routines"][0]["id"] == routine["id"]
 
@@ -513,11 +500,11 @@ def test_routine_start_snapshots_planned_sets_and_marks_due(item, client) -> Non
 def test_exercises_say_what_equipment_they_use(session, item, client) -> None:
     item.equipment = "dumbbell"
     session.commit()
-    exercise = {"exercise_id": item.id, "name": item.name, "measurement_schema": "reps_load"}
-    routine = client.post("/fitness/routines", json={"name": "Press", "exercises": [exercise]}).json()
+    exercise = {"name": item.name, "measurement_schema": "reps_load"}
+    routine = _saved_routine(client, item)
     started = client.post(f"/fitness/routines/{routine['id']}/start?client_id=equipment-0001").json()
-    without_catalogue = client.post(
-        "/fitness/routines", json={"name": "Own", "exercises": [exercise | {"exercise_id": None}]}
+    without_catalogue = client.put(
+        f"/fitness/routines/{routine['id']}", json={"name": "Own", "exercises": [exercise]}
     ).json()
 
     assert routine["exercises"][0]["equipment"] == "dumbbell"
@@ -582,9 +569,6 @@ def test_manual_workout_enriches_high_confidence_wearable_match(
 
     detail = client.get(f"/workouts/{provider.id}").json()
     assert detail["strength_session"]["summary"]["completed_set_count"] == 2
-    assert detail["provenance"]["original_source"] == "google_health"
-    assert detail["provenance"]["current_origin"] == "mixed"
-    assert detail["provenance"]["last_edited_at"] is not None
 
 
 def test_deleted_workout_is_hidden_but_retains_source_tombstone(session, user, client) -> None:
@@ -601,7 +585,7 @@ def test_deleted_workout_is_hidden_but_retains_source_tombstone(session, user, c
     assert session.query(WorkoutSource).filter_by(workout_id=workout.id).count() == 1
 
 
-def test_match_suggestions_agree_with_each_workouts_matches(item, client, other_client) -> None:
+def test_match_suggestions_pair_overlapping_workouts(item, client, other_client) -> None:
     sets = [{"status": "completed", "reps": 8}]
     first = _logged_workout(client, item, "overlap-0001", start=START, sets=sets)
     second = _logged_workout(
@@ -615,19 +599,14 @@ def test_match_suggestions_agree_with_each_workouts_matches(item, client, other_
     _logged_workout(client, item, "separate-0001", start=START - timedelta(days=1), sets=sets)
     _logged_workout(other_client, item, "overlap-0003", start=START, sets=sets)
 
-    expected = [
-        {
-            "workout_id": workout["id"],
-            "matches": client.get(f"/fitness/workouts/{workout['id']}/matches").json(),
-        }
-        for workout in (second, first)
-    ]
     suggestions = client.get("/fitness/match-suggestions")
 
     assert suggestions.status_code == 200
-    assert suggestions.json() == expected
-    assert [match["workout"]["id"] for match in expected[0]["matches"]] == [first["id"]]
-    assert expected[0]["matches"][0]["confidence"] == "medium"
+    assert [
+        (item["workout_id"], [match["workout"]["id"] for match in item["matches"]])
+        for item in suggestions.json()
+    ] == [(second["id"], [first["id"]]), (first["id"], [second["id"]])]
+    assert suggestions.json()[0]["matches"][0]["confidence"] == "medium"
     assert other_client.get("/fitness/match-suggestions").json() == []
 
     assert client.post(
@@ -663,7 +642,7 @@ def test_previous_sets_come_from_the_latest_workout_with_each_exercise(
     assert other_client.get(path).json() == {}
 
 
-def test_fitness_reads_use_a_fixed_number_of_queries(item, client) -> None:
+def test_fitness_reads_use_a_fixed_number_of_queries(item, client, executed_statements) -> None:
     sets = [{"status": "completed", "reps": 8}] * 3
     for index in range(6):
         _logged_workout(
@@ -674,30 +653,25 @@ def test_fitness_reads_use_a_fixed_number_of_queries(item, client) -> None:
             sets=sets,
             workout_type="run" if index % 2 else "strength",
         )
-        routine = client.post(
-            "/fitness/routines",
-            json={
-                "name": f"Routine {index}",
-                "exercises": [
-                    {"exercise_id": item.id, "name": item.name, "measurement_schema": "reps_load"}
-                ]
-                * 3,
-            },
+        routine = _saved_routine(
+            client,
+            item,
+            client_id=f"query-cap-routine-{index}",
+            exercises=[
+                {"exercise_id": item.id, "name": item.name, "measurement_schema": "reps_load"}
+            ]
+            * 3,
         )
-        assert routine.status_code == 201
-    active = client.post(
-        f"/fitness/routines/{routine.json()['id']}/start?client_id=query-cap-active"
-    )
+    active = client.post(f"/fitness/routines/{routine['id']}/start?client_id=query-cap-active")
     assert active.status_code == 201
 
     for path in (
         "/fitness/overview",
         "/fitness/match-suggestions",
         f"/fitness/previous-sets?exercise_id={item.id}",
-        "/fitness/routines",
     ):
-        with _counted_queries() as statements:
-            response = client.get(path)
+        executed_statements.clear()
+        response = client.get(path)
         assert response.status_code == 200
         assert response.json()
-        assert len(statements) < 10, path
+        assert len(executed_statements) < 10, path

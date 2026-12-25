@@ -7,21 +7,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import DailyScore, User
-from app.services.health_dates import get_or_create_profile, local_date_for_profile, local_week_start
+from app.services.health_dates import date_range, get_or_create_profile, local_date_for_profile, local_week_start
 from app.services.readiness_scores import _upsert_readiness_score
 from app.services.score_baselines import (
     _detect_timezone_shift_context,
     _upsert_daily_baselines,
 )
-from app.services.score_data import (
-    BASELINE_VERSION as BASELINE_VERSION,
-    READINESS_SCORE_VERSION as READINESS_SCORE_VERSION,
-    SCORE_VERSIONS as SCORE_VERSIONS,
-    SLEEP_SCORE_VERSION as SLEEP_SCORE_VERSION,
-    STRAIN_LOAD_VERSION as STRAIN_LOAD_VERSION,
-    ScoreData,
-)
-from app.services.score_helpers import _date_range
+from app.services.score_data import SCORE_VERSIONS, ScoreData
 from app.services.sleep_scores import _upsert_sleep_score
 from app.services.strain_scores import _upsert_strain_score, _upsert_strain_target
 from app.services.summaries import rebuild_daily_summaries
@@ -79,7 +71,7 @@ def rebuild_derived_scores(
         _upsert_readiness_score(data, day)
         day += timedelta(days=1)
 
-    rebuilt_days = _date_range(start, effective_end)
+    rebuilt_days = date_range(start, effective_end)
     week_starts = sorted({local_week_start(day) for day in rebuilt_days})
     for week_start in week_starts:
         _upsert_strain_target(data, week_start)

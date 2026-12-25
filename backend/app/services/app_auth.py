@@ -32,11 +32,6 @@ class TokenPair:
     refresh_token: str
     token_type: str
     expires_in: int
-    session_id: str
-
-
-def device_id_digest(device_id: str) -> str:
-    return token_digest(device_id)
 
 
 def create_app_auth_code(
@@ -160,17 +155,13 @@ def refresh_tokens(
     token.used_at = now
     token.revoked_at = now
     app_session.last_used_at = now
-    session.add(token)
-    session.add(app_session)
     token_pair = _issue_token_pair(session, app_session)
     session.commit()
     return token_pair
 
 
 def authenticate_access_token(session: Session, raw_token: str) -> User:
-    user, app_session = authenticate_access_token_with_session(session, raw_token)
-    del app_session
-    return user
+    return authenticate_access_token_with_session(session, raw_token)[0]
 
 
 def authenticate_access_token_with_session(
@@ -198,7 +189,6 @@ def authenticate_access_token_with_session(
         raise AppAuthError("Invalid or expired token")
     if app_session.last_used_at is None or now - aware(app_session.last_used_at) >= LAST_USED_RESOLUTION:
         app_session.last_used_at = now
-        session.add(app_session)
         session.commit()
     return user, app_session
 
@@ -231,7 +221,6 @@ def revoke_with_access_token(session: Session, *, access_token: str) -> None:
 def revoke_session(session: Session, app_session: AppSession) -> None:
     now = utcnow()
     app_session.revoked_at = app_session.revoked_at or now
-    session.add(app_session)
     for token in (AppAccessToken, AppRefreshToken):
         session.execute(
             update(token)
@@ -254,7 +243,7 @@ def create_session_for_device(
     token_pair = _open_session(
         session,
         user_id=user_id,
-        device_id_hash=device_id_digest(device_id),
+        device_id_hash=token_digest(device_id),
         device_public_key=device_public_key,
         user_agent=user_agent,
         now=utcnow(),
@@ -316,7 +305,6 @@ def _issue_token_pair(session: Session, app_session: AppSession) -> TokenPair:
         refresh_token=refresh_token,
         token_type="bearer",
         expires_in=settings.access_token_ttl_minutes * 60,
-        session_id=app_session.id,
     )
 
 

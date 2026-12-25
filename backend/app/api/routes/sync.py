@@ -45,8 +45,8 @@ def current_sync(session: DbSession, user: CurrentUser) -> dict[str, object]:
     _require_google_connection(account)
     cursors = _account_cursors(session, account.id)
     failed_types = tuple(cursor.data_type for cursor in cursors if _is_required_failure(cursor))
-    fresh = is_account_sync_fresh(account, session=session)
-    if account_has_running_sync(session, account):
+    fresh = is_account_sync_fresh(session, account)
+    if account_has_running_sync(account):
         return {**_current_status_payload(session, account, cursors), "status": "already_running"}
     if fresh and not failed_types:
         return {**_current_status_payload(session, account, cursors), "status": "skipped_fresh"}
@@ -76,7 +76,6 @@ def current_sync(session: DbSession, user: CurrentUser) -> dict[str, object]:
     return {
         **_current_status_payload(session, account, _account_cursors(session, account.id)),
         "status": "synced",
-        **_result_payload(result),
     }
 
 
@@ -246,8 +245,8 @@ def _current_status_payload(
             )
     return {
         "account_id": account.id,
-        "is_running": account_has_running_sync(session, account),
-        "is_fresh": is_account_sync_fresh(account, session=session),
+        "is_running": account_has_running_sync(account),
+        "is_fresh": is_account_sync_fresh(session, account),
         "has_failure": account.last_error is not None or any(map(_is_required_failure, cursors)),
         "last_sync_at": account.last_sync_at,
         "historical_backfill": historical_backfill,
@@ -257,7 +256,7 @@ def _current_status_payload(
             DailyScore.score_date <= today,
             DailyScore.value.is_not(None),
         ).limit(1)) is not None,
-        "cursors": [_cursor_payload(cursor) for cursor in cursors],
+        "cursors": [{"status": cursor.status.value} for cursor in cursors],
     }
 
 
@@ -289,7 +288,6 @@ def _historical_backfill_payload(rows: list[HistoricalBackfill]) -> dict[str, ob
         "completed_sources": completed,
         "total_sources": len(latest),
         "status": "running" if running else "failed" if counts["failed"] else "complete",
-        "calibration_state": "complete" if completed == len(latest) else "calibrating",
         "checkpoint_at": max((row.completed_at for row in latest if row.completed_at), default=None),
         "sources": [
             {
@@ -299,7 +297,6 @@ def _historical_backfill_payload(rows: list[HistoricalBackfill]) -> dict[str, ob
                 "coverage_start": row.range_start if row.last_successful_start else None,
                 "coverage_end": row.last_successful_end,
                 "page_in_progress": row.last_page_token is not None,
-                "completed_at": row.completed_at,
             }
             for row in latest
         ],

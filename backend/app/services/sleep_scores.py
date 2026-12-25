@@ -238,7 +238,6 @@ def _duration_score(minutes: int, target: int) -> dict[str, Any]:
         "score": round(_interpolate_anchors(shortfall, DURATION_SCORE_ANCHORS), 1),
         "minutes": minutes,
         "core_sleep_need_minutes": target,
-        "allowance_minutes": 0,
         "shortfall_minutes": shortfall,
         "unusually_long": minutes > target + 120,
     }
@@ -317,11 +316,8 @@ def _timing_score(
         _circular_midpoint(start_minute, end_minute),
         _circular_midpoint(reference["start_minute"], reference["end_minute"]),
     )
-    score = round(_interpolate_anchors(drift, TIMING_SCORE_ANCHORS), 1)
     return {
-        "score": score,
-        "sleep_latency_minutes": None,
-        "alignment_score": score,
+        "score": round(_interpolate_anchors(drift, TIMING_SCORE_ANCHORS), 1),
         "midsleep_alignment_drift_minutes": round(drift, 1),
         "reference_nights": reference["count"],
     }

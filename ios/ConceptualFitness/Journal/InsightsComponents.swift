@@ -77,9 +77,7 @@ struct SkyDetailScreen<Header: View, Content: View, Value: Equatable>: View {
 
 extension View {
     func insightCard(padding: CGFloat = 16) -> some View {
-        self.padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .panelSurface(cornerRadius: 22)
+        paddedPanel(padding, cornerRadius: 22)
     }
 
     func skyHeader(_ group: PatternGroup, top: CGFloat, fadeOverlap: CGFloat) -> some View {

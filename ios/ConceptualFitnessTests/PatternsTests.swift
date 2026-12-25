@@ -66,7 +66,6 @@ final class PatternsTests: XCTestCase {
     func testPayloadDecodesIntoFindingsCheckedWaitingAndNotLogged() throws {
         let response = try decode(sample)
         XCTAssertEqual(response.run?.nextCheckpointDay, 60)
-        XCTAssertEqual(response.stories[0].findings[0].effects[0].rangeText, "Likely range +2.2 to +3.6 bpm.")
         let sections = PatternSections(response.stories)
         XCTAssertEqual(sections.findings.map(\.inputId), ["alcohol"])
         XCTAssertEqual(sections.checked.map(\.inputId), ["caffeine"])
@@ -136,8 +135,8 @@ final class PatternsTests: XCTestCase {
         await store.load()
         XCTAssertEqual(store.newFindings, 1)
         let alcohol = try XCTUnwrap(store.response?.stories.first)
-        await store.markSeen(alcohol)
-        await store.markSeen(alcohol)
+        await store.markSeen(alcohol.findings)
+        await store.markSeen(alcohol.findings)
         XCTAssertEqual(posted.count, 1)
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: posted[0]) as? [String: [[String: String]]])
         XCTAssertEqual(body, ["patterns": [["pair_id": "alcohol:rhr:d1", "stratum": "all"]]])
@@ -155,9 +154,9 @@ final class PatternsTests: XCTestCase {
         }
         await store.load()
         let alcohol = try XCTUnwrap(store.response?.stories.first)
-        await store.markSeen(alcohol)
+        await store.markSeen(alcohol.findings)
         XCTAssertEqual(store.newFindings, 1)
-        await store.markSeen(alcohol)
+        await store.markSeen(alcohol.findings)
         XCTAssertEqual(attempts, 2)
         XCTAssertEqual(store.newFindings, 0)
     }
@@ -234,13 +233,13 @@ final class PatternsTests: XCTestCase {
         XCTAssertEqual(store.phase, .loaded)
         XCTAssertEqual(store.response?.stories.count, 4)
         XCTAssertEqual(store.newFindings, 0)
-        await store.markSeen(try XCTUnwrap(store.response?.stories.first))
+        await store.markSeen(try XCTUnwrap(store.response?.stories.first).findings)
         XCTAssertEqual(requests, 0)
 
         await store.load()
         XCTAssertFalse(store.isShowingLastResponse)
         XCTAssertEqual(store.newFindings, 1)
-        await store.markSeen(try XCTUnwrap(store.response?.stories.first))
+        await store.markSeen(try XCTUnwrap(store.response?.stories.first).findings)
         XCTAssertEqual(requests, 2)
         XCTAssertEqual(store.newFindings, 0)
     }

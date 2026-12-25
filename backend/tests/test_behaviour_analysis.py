@@ -1,28 +1,23 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
 
 from app.services.behaviour_analysis import analyse
-from app.services import behaviour_map
-from app.services.behaviour_map import (
-    BEHAVIOUR_MAP_V1, FORMULA_INPUTS, PHYSIOLOGY, unmapped_journal_inputs,
-)
+from app.services.behaviour_map import BEHAVIOUR_MAP_V1, PHYSIOLOGY
 from app.services.behaviour_series import (
     Answer, MainSleep, UserData, WorkoutDay, exposure_for, hours_before_bed, turned_off_inputs,
 )
-from app.services.behaviour_stats import FitUnavailable, benjamini_hochberg, gls_ar1, ols, shrink
+from app.services.behaviour_stats import FitUnavailable, gls_ar1, ols, shrink
+from app.services.journal_catalogue import STATISTICAL_BEHAVIOURS
+from tests.health_data import moment
 
 
 END = date(2026, 10, 31)
 DAYS = 90
-
-
-def moment(day: date, hour: int, minute: int = 0) -> datetime:
-    return datetime.combine(day, time(hour, minute), tzinfo=UTC)
 
 
 def ar_noise(rng, count: int, phi: float, sd: float) -> np.ndarray:
@@ -67,7 +62,7 @@ class Fixture:
 
 
 def results_for(data: UserData, tracking_day: int = 120) -> dict:
-    found = analyse(data, tracking_day=tracking_day, checkpoint=True, previous={}, earlier={})
+    found = analyse(data, tracking_day=tracking_day, checkpoint=True, previous={}, seen={})
     return {(result.pair.id, result.stratum): result for result in found}
 
 
@@ -75,22 +70,26 @@ def term(result, name: str) -> dict:
     return next(item for item in result.estimates if item["term"] == name)
 
 
-def test_every_journal_input_is_mapped_and_blocked_pairs_are_never_tested() -> None:
-    assert unmapped_journal_inputs() == set()
-    tested = {(pair.input_id, pair.outcome_id) for pair in behaviour_map.tested_pairs()}
-    blocked = {(item.input_id, item.outcome_id) for item in BEHAVIOUR_MAP_V1.blocked
-               if item.scope == "any"}
-    assert not tested & blocked
-    assert all(("readiness" != outcome or item not in FORMULA_INPUTS) for item, outcome in tested)
+def test_every_journal_input_is_mapped_and_never_tested_against_its_own_formula() -> None:
+    mapped = {item.id for item in BEHAVIOUR_MAP_V1.inputs}
+    assert set(STATISTICAL_BEHAVIOURS) - mapped == {"feeling_unwell", "fever"}
+    tested = {(pair.input_id, pair.outcome_id) for pair in BEHAVIOUR_MAP_V1.pairs}
+    readiness_inputs = {
+        "training_load", "hard_training", "workout_duration", "longest_session",
+        "workout_end_before_bed", "workout_type_strength", "steps",
+        "last_night_sleep_minutes", "last_night_sleep_efficiency",
+    }
+    assert not {item for item, outcome in tested if outcome == "readiness"} & readiness_inputs
+    assert not {(item, outcome) for item in ("last_night_sleep_minutes", "last_night_sleep_efficiency")
+                for outcome in ("sleep_minutes", "sleep_efficiency")} & tested
     assert all(outcome != "sleep_score" for _, outcome in tested)
-    assert not any(item.held_reason for item in BEHAVIOUR_MAP_V1.inputs)
     assert {item.id for item in BEHAVIOUR_MAP_V1.inputs if item.favourable_review} == {"alcohol", "nicotine"}
     assert not {item for item, _ in tested} & {"feeling_unwell", "fever", "daily_note"}
     assert len({pair.id for pair in BEHAVIOUR_MAP_V1.pairs}) == len(BEHAVIOUR_MAP_V1.pairs)
 
 
 def test_ratings_are_only_tested_against_the_night_after_they_were_recorded() -> None:
-    rating_pairs = [pair for pair in behaviour_map.tested_pairs() if pair.input_id in ("mood", "stress", "energy")]
+    rating_pairs = [pair for pair in BEHAVIOUR_MAP_V1.pairs if pair.input_id in ("mood", "stress", "energy")]
     assert rating_pairs and all(pair.alignment == "after_answer" for pair in rating_pairs)
     assert {pair.outcome_id for pair in rating_pairs} == set(PHYSIOLOGY)
 
@@ -169,8 +168,7 @@ def test_a_workout_is_timed_against_the_bedtime_after_it(ended, expected) -> Non
     assert exposure_for(data, definition, 11 * 60, BEHAVIOUR_MAP_V1).values == {END: (expected,)}
 
 
-def test_benjamini_hochberg_and_shrinkage() -> None:
-    assert benjamini_hochberg([0.01, 0.04, 0.03, 0.5]) == pytest.approx([0.04, 0.0533, 0.0533, 0.5], abs=1e-3)
+def test_shrinkage() -> None:
     assert shrink(2.0, 1.0, 1.0) == pytest.approx(1.0)
     assert abs(shrink(2.0, 0.1, 1.0)) < 2.0
 
@@ -253,7 +251,7 @@ def test_autocorrelated_null_is_not_reported() -> None:
         fixture.alcohol(day, 3 if drinking else 0)
     result = results_for(fixture.finish())[("alcohol:rhr:d1", "all")]
     assert result.checks["model"]["phi"] > 0.4
-    assert result.stage in ("no_link", "preliminary")
+    assert result.stage == "no_link"
 
 
 def test_rating_answered_after_the_night_is_not_credited_for_it() -> None:
@@ -266,7 +264,7 @@ def test_rating_answered_after_the_night_is_not_credited_for_it() -> None:
     morning = results[("last_night_sleep_minutes:mood_morning:d0", "all")]
     assert morning.stage in ("possible", "consistent")
     following = results[("mood:sleep_minutes:d1", "all")]
-    assert following.stage in ("no_link", "preliminary")
+    assert following.stage == "no_link"
 
 
 def test_strongly_overlapping_inputs_are_suppressed_and_partial_overlap_is_labelled() -> None:
@@ -279,6 +277,8 @@ def test_strongly_overlapping_inputs_are_suppressed_and_partial_overlap_is_label
     results = results_for(fixture.finish())
     assert results[("worked_late:sleep_minutes:d1", "all")].suppression_reason.startswith("overlaps_with:")
     assert results[("screen_in_bed:sleep_minutes:d1", "all")].stage == "suppressed"
+    travel = results[("travel:sleep_minutes:d1", "all")]
+    assert "could_be_explained_by:screen_in_bed,worked_late" in travel.labels
 
 
 def test_carry_over_is_modelled_rather_than_biasing_the_next_day_effect() -> None:
@@ -292,7 +292,6 @@ def test_carry_over_is_modelled_rather_than_biasing_the_next_day_effect() -> Non
     result = results_for(fixture.finish())[("alcohol:rhr:d1", "all")]
     high = term(result, "units_3_plus")
     assert high["interval"][0] < 3.0 < high["interval"][1]
-    assert result.checks["d2_sensitivity"]["status"] == "fitted"
 
 
 def test_sick_days_and_the_day_before_are_removed_but_hangovers_are_kept() -> None:
@@ -361,7 +360,7 @@ def test_medication_results_are_calculated_and_not_held() -> None:
     for day in fixture.data.days():
         fixture.answer(day, "usual_medication", fixture.rng.random() < 0.6)
     result = results_for(fixture.finish())[("usual_medication:rhr:d1", "all")]
-    assert result.tested and result.held_reason is None
+    assert result.tested
     assert "favourable_review" not in result.checks
 
 
@@ -381,7 +380,7 @@ def test_favourable_looking_nicotine_passes_the_extra_checks_when_nothing_came_b
     result = results_for(nicotine_fixture(31, already_higher=False))[("nicotine:hrv:d1", "all")]
     assert term(result, "yes")["estimate"] > 0
     review = result.checks["favourable_review"]
-    assert review == dict(passed=True, failed=[], weekend_adjusted=True)
+    assert review == dict(passed=True, failed=[])
     assert result.checks["before_exposure"]["status"] == "fitted"
 
 

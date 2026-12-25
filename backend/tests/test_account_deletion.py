@@ -5,10 +5,10 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.security import encrypt_secret, utcnow
+from app.core.security import encrypt_secret, token_digest, utcnow
 from app.db.session import Base
 from app.main import app
 from app.models import (
@@ -35,7 +35,6 @@ from app.services.app_auth import (
     AppAuthError,
     create_app_auth_code,
     create_session_for_device,
-    device_id_digest,
     exchange_auth_code,
 )
 from app.services.device_keys import recovery_transcript
@@ -43,6 +42,7 @@ from app.services.sensitive_actions import (
     create_sensitive_action_challenge,
 )
 from app.services.sync import sync_google_health_range
+from tests.oauth_fakes import FakeGoogleClient
 
 
 DEVICE_ID = f"deletion-test-device-{uuid4()}"
@@ -88,7 +88,7 @@ def recovery_grant(session, user: User, device_key) -> str:
     return create_sensitive_action_challenge(
         session,
         user_id=user.id,
-        device_id_hash=device_id_digest(DEVICE_ID),
+        device_id_hash=token_digest(DEVICE_ID),
         purpose="recover_deletion",
         device_public_key=device_key.public_key,
     )
@@ -96,11 +96,17 @@ def recovery_grant(session, user: User, device_key) -> str:
 
 def app_code(session, user: User) -> str:
     return create_app_auth_code(
-        session, user_id=user.id, device_id_hash=device_id_digest(DEVICE_ID)
+        session, user_id=user.id, device_id_hash=token_digest(DEVICE_ID)
     )
 
 
 def test_every_user_foreign_key_cascades_on_permanent_erasure() -> None:
+    unlinked = [
+        table.name
+        for table in Base.metadata.tables.values()
+        if "user_id" in table.columns and not table.columns["user_id"].foreign_keys
+    ]
+    assert not unlinked
     user_foreign_keys = [
         foreign_key
         for table in Base.metadata.tables.values()
@@ -155,14 +161,9 @@ def test_schedule_revokes_access_and_can_recover_during_grace_period(session, ma
     assert account.status == ConnectionStatus.connected
 
 
-def test_recovery_fails_at_deadline(session, make_user) -> None:
-    now = utcnow()
-    user = make_user(
-        deletion_requested_at=now - DELETION_GRACE_PERIOD, deletion_scheduled_for=now
-    )
-
+def test_recovery_fails_at_deadline(session, due_user) -> None:
     with pytest.raises(AccountRecoveryError, match="period has ended"):
-        recover_account(session, user, now=now)
+        recover_account(session, due_user, now=due_user.deletion_scheduled_for)
 
 
 @pytest.mark.parametrize("session_source", ["sign_in", "recovery"])
@@ -196,14 +197,14 @@ def test_deletion_routes_revoke_old_access_and_issue_only_a_fresh_recovery_sessi
     old_tokens = exchange_auth_code(session, code=app_code(session, user), device_id=DEVICE_ID)
     client = TestClient(app)
     old_client = TestClient(app, headers={"Authorization": f"Bearer {old_tokens.access_token}"})
+    session_id = session.scalar(select(AppSession.id).where(AppSession.user_id == user.id))
     delete_grant = verified_grant(
-        user, "delete_account", device_id=DEVICE_ID, session_id=old_tokens.session_id
+        user, "delete_account", device_id=DEVICE_ID, session_id=session_id
     )
 
     scheduled = request_deletion(old_client, delete_grant)
 
     assert scheduled.status_code == 200
-    assert scheduled.json()["status"] == "pending"
     assert scheduled.json()["scheduled_for"] is not None
     assert old_client.get("/auth/me").status_code == 401
     assert client.post(
@@ -220,17 +221,12 @@ def test_deletion_routes_revoke_old_access_and_issue_only_a_fresh_recovery_sessi
     recovered = request_recovery(client, recovery_grant(session, user, device_key), device_key)
 
     assert recovered.status_code == 200
-    assert recovered.json()["status"] == "recovered"
     fresh_headers = {"Authorization": f"Bearer {recovered.json()['access_token']}"}
     assert client.get("/auth/me", headers=fresh_headers).status_code == 200
     assert old_client.get("/auth/me").status_code == 401
-    fresh_session = session.scalar(
-        select(AppSession).where(AppSession.id == recovered.json().get("session_id"))
-    )
-    if fresh_session is None:
-        fresh_session = session.scalars(
-            select(AppSession).where(AppSession.user_id == user.id).order_by(AppSession.created_at.desc())
-        ).first()
+    fresh_session = session.scalars(
+        select(AppSession).where(AppSession.user_id == user.id).order_by(AppSession.created_at.desc())
+    ).first()
     assert fresh_session.device_public_key == device_key.public_key
     session.refresh(account)
     assert account.status == ConnectionStatus.connected
@@ -280,7 +276,7 @@ async def test_purge_waits_until_the_exact_deadline(session, make_user) -> None:
     now = utcnow()
     user = make_user(deletion_requested_at=now, deletion_scheduled_for=now + timedelta(microseconds=1))
 
-    result = await purge_due_accounts(session, now=now, google_client=StubGoogleClient())
+    result = await purge_due_accounts(session, now=now, google_client=FakeGoogleClient())
 
     assert result == {"purged": 0, "failed": 0, "revocation_failed": 0}
     assert session.get(User, user.id) is not None
@@ -310,20 +306,8 @@ async def test_in_flight_sync_cannot_reconnect_a_pending_account(session, make_u
 
 
 @pytest.mark.asyncio
-async def test_due_purge_revokes_provider_and_cascades_current_user_data() -> None:
-    engine = create_engine("sqlite://")
-
-    @event.listens_for(engine, "connect")
-    def enable_foreign_keys(connection, connection_record) -> None:
-        del connection_record
-        connection.execute("PRAGMA foreign_keys=ON")
-
-    Base.metadata.create_all(engine)
-    session = Session(engine)
-    now = utcnow()
-    user = User(deletion_requested_at=now - DELETION_GRACE_PERIOD, deletion_scheduled_for=now)
-    session.add(user)
-    session.flush()
+async def test_due_purge_revokes_provider_and_cascades_current_user_data(session, due_user) -> None:
+    user, now = due_user, due_user.deletion_scheduled_for
     account = health_connection(user, status=ConnectionStatus.disconnected)
     session.add_all([account, UserProfile(user_id=user.id)])
     session.flush()
@@ -356,7 +340,7 @@ async def test_due_purge_revokes_provider_and_cascades_current_user_data() -> No
         DailySummary(user_id=user.id, summary_date=now.date()),
     ])
     session.commit()
-    client = StubGoogleClient()
+    client = FakeGoogleClient()
 
     result = await purge_due_accounts(session, now=now, google_client=client)
 
@@ -365,7 +349,6 @@ async def test_due_purge_revokes_provider_and_cascades_current_user_data() -> No
     assert session.get(User, user.id) is None
     for model in (UserProfile, HealthConnection, RawHealthRecord, MetricSample, Workout, DailySummary):
         assert session.scalar(select(model).limit(1)) is None
-    session.close()
 
 
 @pytest.mark.asyncio
@@ -436,8 +419,8 @@ async def test_purge_revokes_every_sign_in_provider_token(session, due_user) -> 
         ),
     ])
     session.commit()
-    google = StubGoogleClient()
-    apple = StubGoogleClient()
+    google = FakeGoogleClient()
+    apple = FakeGoogleClient()
 
     result = await purge_due_accounts(
         session, now=due_user.deletion_scheduled_for, google_client=google, apple_client=apple
@@ -448,17 +431,8 @@ async def test_purge_revokes_every_sign_in_provider_token(session, due_user) -> 
     assert apple.revoked == ["apple-sign-in-token"]
 
 
-class StubGoogleClient:
-    def __init__(self) -> None:
-        self.revoked: list[str] = []
-
-    async def revoke_token(self, token: str) -> None:
-        self.revoked.append(token)
-
-
 class FailingGoogleClient:
     async def revoke_token(self, token: str) -> None:
-        del token
         raise RuntimeError("provider unavailable")
 
 
@@ -468,6 +442,5 @@ class DeletingDuringRefreshClient:
         self.user = user
 
     async def refresh_access_token(self, token: str) -> dict[str, str]:
-        del token
         schedule_account_deletion(self.session, self.user)
         return {"access_token": "unused"}

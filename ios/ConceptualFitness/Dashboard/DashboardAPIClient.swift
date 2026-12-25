@@ -13,7 +13,6 @@ enum Backend {
 
 struct DashboardAPIClient {
     var baseURL: URL = Backend.url
-    var session: URLSession = .shared
     var authStore: AuthStore?
     var userID: String?
 
@@ -37,9 +36,8 @@ struct DashboardAPIClient {
         try await fetch("/sync/current/status")
     }
 
-    func retryHistoricalBackfill(source: String? = nil) async throws -> QueuedSyncResponse {
-        let query = source.map { "?data_type=\($0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0)" } ?? ""
-        return try await request("/sync/current/historical-backfill/retry\(query)", method: "POST")
+    func retryHistoricalBackfill(source: String) async throws -> QueuedSyncResponse {
+        try await request("/sync/current/historical-backfill/retry?data_type=\(source)", method: "POST")
     }
 
     func loadDetail<Detail: Decodable>(_ resource: DetailResource, date: Date, timeframe: ScoreTimeframe) async throws -> Detail {
@@ -131,16 +129,8 @@ struct DashboardAPIClient {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let data: Data
-        if let authStore {
-            data = try await authStore.authenticatedData(for: request)
-        } else {
-            let (rawData, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                throw URLError(.badServerResponse)
-            }
-            data = rawData
-        }
+        guard let authStore else { throw URLError(.userAuthenticationRequired) }
+        let data = try await authStore.authenticatedData(for: request)
         return (try JSONDecoder().decode(T.self, from: data), data)
     }
 }
@@ -192,9 +182,8 @@ struct CurrentSyncStatus: Decodable {
     let isRunning: Bool
     let isFresh: Bool
     let lastSyncAt: String?
-    let cursors: [DashboardSyncStatus]
     let historicalBackfill: HistoricalBackfillStatus?
-    let currentHasFailure: Bool?
+    let hasFailure: Bool
     let currentScoresAvailable: Bool?
 
     enum CodingKeys: String, CodingKey {
@@ -202,19 +191,10 @@ struct CurrentSyncStatus: Decodable {
         case isRunning = "is_running"
         case isFresh = "is_fresh"
         case lastSyncAt = "last_sync_at"
-        case cursors
         case historicalBackfill = "historical_backfill"
-        case currentHasFailure = "has_failure"
+        case hasFailure = "has_failure"
         case currentScoresAvailable = "current_scores_available"
     }
-
-    var hasFailure: Bool {
-        currentHasFailure ?? cursors.contains { $0.status == "failed" }
-    }
-}
-
-struct DashboardSyncStatus: Decodable {
-    let status: String
 }
 
 struct HistoricalBackfillStatus: Decodable, Equatable {
@@ -223,7 +203,6 @@ struct HistoricalBackfillStatus: Decodable, Equatable {
     let totalSources: Int
     let rangeStart: String
     let rangeEnd: String
-    let calibrationState: String?
     let checkpointAt: String?
     let sources: [HistoricalBackfillSource]
     var coverageState: String? = nil
@@ -236,7 +215,6 @@ struct HistoricalBackfillStatus: Decodable, Equatable {
         case totalSources = "total_sources"
         case rangeStart = "range_start"
         case rangeEnd = "range_end"
-        case calibrationState = "calibration_state"
         case coverageState = "coverage_state"
         case storedFrom = "stored_from"
         case storedThrough = "stored_through"
@@ -252,7 +230,6 @@ struct HistoricalBackfillSource: Decodable, Equatable, Identifiable {
     let coverageStart: String?
     let coverageEnd: String?
     let pageInProgress: Bool?
-    let completedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case dataType = "data_type"
@@ -260,7 +237,6 @@ struct HistoricalBackfillSource: Decodable, Equatable, Identifiable {
         case coverageStart = "coverage_start"
         case coverageEnd = "coverage_end"
         case pageInProgress = "page_in_progress"
-        case completedAt = "completed_at"
     }
 
     var title: String { dataType.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ").capitalized }

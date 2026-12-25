@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from app.models import DailyScore, ScoreStatus, SleepSession, User
-from app.services.scores import SLEEP_SCORE_VERSION
+from app.services.score_data import SLEEP_SCORE_VERSION
 from tests.health_data import add_user_with_profile, get_payload, moment
 
 
@@ -119,8 +119,8 @@ def test_sleep_detail_returns_current_score_consistency_series_and_sessions(
     assert payload["current"]["time_in_bed_minutes"] == 480
     assert payload["current"]["sleep_efficiency"] == 0.938
     assert payload["current"]["stages_summary"] == [
-        {"type": "DEEP", "minutes": 70, "count": 0},
-        {"type": "REM", "minutes": 90, "count": 0},
+        {"type": "DEEP", "minutes": 70},
+        {"type": "REM", "minutes": 90},
     ]
     assert payload["current"]["stages"] == current.stages
     assert payload["previous"]["id"] == first.id

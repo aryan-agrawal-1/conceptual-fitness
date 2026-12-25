@@ -84,7 +84,7 @@ final class AuthStore: ObservableObject {
             return
         }
         do {
-            try await loadMe()
+            try await refreshSession()
         } catch {
             guard revision == credentialRevision else { return }
             let status = (error as? HTTPResponseError)?.statusCode
@@ -118,7 +118,7 @@ final class AuthStore: ObservableObject {
                 deviceID: deviceID,
                 signingReason: canEnrollDevice ? "Confirm signing in to Conceptual Fitness" : nil
             )
-            try await loadMe()
+            try await refreshSession()
         } catch {
             if hadSession {
                 state = previousState
@@ -243,7 +243,7 @@ final class AuthStore: ObservableObject {
                 isAuthenticated: true
             )
             let outcome = Self.healthConnectionOutcome(from: callbackURL)
-            try await loadMe()
+            try await refreshSession()
             return outcome
         } catch {
             return Self.isCancellation(error) ? nil : "Fitbit wasn’t connected. Check your connection and try again."
@@ -273,10 +273,6 @@ final class AuthStore: ObservableObject {
         accessToken = nil
         keychain.clearTokens()
         ResponseCache.shared.removeAll()
-    }
-
-    func authenticatedData(for url: URL) async throws -> Data {
-        try await authenticatedData(for: URLRequest(url: url))
     }
 
     func authenticatedData(for request: URLRequest) async throws -> Data {
@@ -327,11 +323,6 @@ final class AuthStore: ObservableObject {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    @discardableResult
-    func refreshSession() async throws -> AuthSession {
-        try await loadMe()
-    }
-
     func updateName(firstName: String, lastName: String?) async throws {
         let request = nextSessionRequest()
         var body = ["first_name": firstName]
@@ -340,18 +331,12 @@ final class AuthStore: ObservableObject {
     }
 
     func sensitiveActionGrant(for purpose: SensitiveActionPurpose) async throws -> String {
-        guard purpose == .export || purpose == .deleteAccount else {
-            throw AuthError.badCallback
-        }
         do {
             return try await authorizeSensitiveAction(purpose)
         } catch let error as HTTPResponseError
             where error.statusCode == 409 && error.code == "device_key_enrollment_required" {
             try await enrollCurrentDevice()
             return try await authorizeSensitiveAction(purpose)
-        } catch {
-            if Self.isCancellation(error) { throw SensitiveActionError.cancelled }
-            throw error
         }
     }
 
@@ -372,7 +357,8 @@ final class AuthStore: ObservableObject {
         do {
             if let error = signingKeys.enrollmentAvailabilityError() { throw error }
             let deviceID = keychain.deviceID
-            let publicKey = try signingKeys.replaceKeyAndGetPublicKeyBase64()
+            signingKeys.deleteKey()
+            let publicKey = try signingKeys.publicKeyBase64()
             let grant = switch provider {
             case .apple:
                 try Self.recoveryGrant(
@@ -400,7 +386,7 @@ final class AuthStore: ObservableObject {
                 ]
             ))
             clearScheduledDeletion()
-            try await loadMe()
+            try await refreshSession()
         } catch {
             let message = Self.isCancellation(error)
                 ? nil
@@ -548,7 +534,7 @@ final class AuthStore: ObservableObject {
     }
 
     @discardableResult
-    private func loadMe() async throws -> AuthSession {
+    func refreshSession() async throws -> AuthSession {
         let revision = credentialRevision
         let request = nextSessionRequest()
         let session: AuthSession = try await authenticatedRequest(path: "/auth/me")
@@ -597,7 +583,7 @@ final class AuthStore: ObservableObject {
         return URLRequest(url: url)
     }
 
-    private func makeRequest(path: String, method: String, body: some Encodable) throws -> URLRequest {
+    func makeRequest(path: String, method: String, body: some Encodable) throws -> URLRequest {
         var request = try makeRequest(path: path)
         request.httpMethod = method
         request.httpBody = try JSONEncoder().encode(body)
@@ -710,7 +696,6 @@ final class AuthStore: ObservableObject {
     }
 
     private static func isCancellation(_ error: Error) -> Bool {
-        if case SensitiveActionError.cancelled = error { return true }
         if SignInServicesFailure(error) == .cancelled { return true }
         let error = error as NSError
         return error.domain == LAError.errorDomain && [

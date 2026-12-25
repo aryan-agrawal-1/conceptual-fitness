@@ -34,7 +34,6 @@ FAVOURABLE_LIMITATIONS = dict(
 FAILED_CHECK_TEXT = dict(
     before_exposure="the difference was already there before you {noun}",
     sick_days="it changed when sick days were counted",
-    weekend="it changed once weekends were accounted for",
     unavailable="the checks could not be run on your data yet",
 )
 MEDICATION_LIMITATION = "Only whether you took it is recorded, not what it was or how much."
@@ -57,6 +56,4 @@ def note_for(input_id, outcome_ids=()):
 def held_back_text(input_id, failed):
     noun = SUBSTANCE_NOUNS.get(input_id, "logged it")
     reasons = [FAILED_CHECK_TEXT[name].format(noun=noun) for name in failed if name in FAILED_CHECK_TEXT]
-    if not reasons:
-        return "This result is not shown because it did not pass extra safety checks."
     return "This result is not shown because " + " and ".join(reasons) + "."

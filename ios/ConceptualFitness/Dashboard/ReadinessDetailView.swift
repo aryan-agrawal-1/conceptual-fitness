@@ -27,7 +27,7 @@ struct ReadinessDetailView: View {
                 }
                 ReadinessContextPanel(context: detail.context, timeframe: timeframe)
                 if !detail.reasons.isEmpty {
-                    ScoreReasonsPanel(reasons: detail.reasons, text: readinessReasonText)
+                    ScoreReasonsPanel(reasons: detail.reasons)
                 }
             }
         }
@@ -49,14 +49,14 @@ private struct ReadinessSummaryPanel: View {
             value: score,
             unit: "",
             caption: isDay ? "today" : "average",
-            accent: HealthTheme.readiness,
+            accent: HealthTheme.color(for: .readiness),
             stats: isDay ? dayStats : periodStats,
             ring: MetricHeroRing(
                 value: score,
                 unit: "",
                 caption: isDay ? "score" : "avg score",
                 progress: scoreProgress(summary.primaryValue),
-                tint: HealthTheme.readiness,
+                tint: HealthTheme.color(for: .readiness),
                 accessibilityLabel: "Readiness score \(score ?? "no score")"
             ),
             accessibilityLabel: "Readiness \(score ?? "no score")"
@@ -68,7 +68,7 @@ private struct ReadinessSummaryPanel: View {
         return [
             MetricHeroStat(
                 title: "Sleep debt",
-                value: sleepDebtText(context.sleepDebtValue) ?? "--"
+                value: sleepDebtText(context.sleepDebtMinutes) ?? "--"
             ),
             MetricHeroStat(
                 title: "HRV",
@@ -195,7 +195,7 @@ private struct ReadinessLineChart: View {
                     thresholdLine(value: 60, title: "Low", width: proxy.size.width, plot: plot)
 
                     MetricLineShape(
-                        values: points.map(plottedScore),
+                        values: points.map(\.score),
                         bounds: bounds,
                         connectsGaps: true
                     )
@@ -224,7 +224,7 @@ private struct ReadinessLineChart: View {
                             location: SharedChartGeometry.location(
                                 index: index,
                                 count: points.count,
-                                value: plottedScore(of: point),
+                                value: point.score ?? 0,
                                 bounds: bounds,
                                 in: plot
                             ),
@@ -328,10 +328,6 @@ private struct ReadinessLineChart: View {
         }
     }
 
-    private func plottedScore(of point: ReadinessChartPoint) -> Double {
-        min(max(point.score ?? 0, bounds.lowerBound), bounds.upperBound)
-    }
-
     private func bandColor(_ band: String?) -> Color {
         switch band {
         case "high": return .green
@@ -361,45 +357,24 @@ private struct ReadinessContextPanel: View {
 
     private var rows: [MetricSummaryItem] {
         let debtPeriod = timeframe == .day || timeframe == .week ? "7d" : timeframe.rawValue
-        var rows: [MetricSummaryItem] = [
-            ("Sleep debt (\(debtPeriod))", sleepDebtText(context.sleepDebtValue)),
+        return [
+            ("Sleep debt (\(debtPeriod))", sleepDebtText(context.sleepDebtMinutes)),
             ("HRV", scoreBaselineText(context.hrvBaselineRelation)),
             ("Resting HR", scoreBaselineText(context.rhrBaselineRelation)),
-            ("Recent load ratio", context.loadRatio.map { "\($0.clean)x" })
+            ("Confidence", context.confidencePhase?.displayTitle)
         ]
-        if timeframe == .day {
-            rows.append(("Yesterday load", context.yesterdayLoad?.clean))
-        }
-        return rows + [("Confidence", context.confidencePhase?.displayTitle)]
     }
 }
 
 extension ReadinessChartPoint: ScoreChartPoint {}
-
-private extension ReadinessChartPoint {
-    func label(for timeframe: ScoreTimeframe) -> String {
-        dateLabel(for: timeframe) ?? label ?? "--"
-    }
-
-    func readoutLabel(for timeframe: ScoreTimeframe) -> String {
-        dateReadoutLabel(for: timeframe) ?? label(for: timeframe)
-    }
-}
 
 private func readinessComponentStyle(for key: String) -> ScoreComponentStyle {
     switch key {
     case "sleep_adequacy_debt": return (.indigo, "bed.double.fill")
     case "autonomic_recovery": return (.teal, "heart.fill")
     case "recent_load_fit": return (.orange, "figure.run")
-    case "illness_anomaly_context": return (.red, "cross.case.fill")
-    case "confidence": return (.blue, "checkmark.seal.fill")
     default: return (.secondary, "circle.fill")
     }
-}
-
-private func readinessReasonText(_ reason: ScoreReason) -> String {
-    let text = reason.message ?? reason.code?.displayTitle ?? "Readiness changed."
-    return text.replacingOccurrences(of: "_", with: " ")
 }
 
 private func sleepDebtText(_ minutes: Double?) -> String? {

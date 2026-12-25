@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings, missing_or_placeholder_keys
+from app.core.config import GOOGLE_HEALTH_SCOPES, get_settings, missing_or_placeholder_keys
 from app.core.security import (
     aware,
     decrypt_secret,
@@ -18,12 +18,10 @@ from app.core.security import (
     generate_app_token,
     token_digest,
     utcnow,
-    verify_token_digest,
 )
 from app.google_health.client import GoogleHealthAPIError, GoogleHealthClient
 from app.google_health.data_types import GOOGLE_OAUTH_AUTHORIZE_URL
 from app.models import ConnectionStatus, HealthConnection, OAuthState, SignInIdentity, User
-from app.services.app_auth import device_id_digest
 from app.services.device_keys import DeviceKeyError, normalize_public_key
 
 logger = logging.getLogger(__name__)
@@ -75,7 +73,6 @@ def store_oauth_state(
     user_id: str | None,
     device_public_key: str | None,
     source_session_id: str | None,
-    redirect_after: str | None = None,
 ) -> str:
     normalized_public_key = normalize_public_key(device_public_key) if device_public_key else None
     if purpose in SENSITIVE_PURPOSES and not normalized_public_key:
@@ -86,8 +83,7 @@ def store_oauth_state(
             provider=provider,
             state_hash=token_digest(state),
             user_id=user_id,
-            device_id_hash=device_id_digest(device_id),
-            redirect_after=redirect_after,
+            device_id_hash=token_digest(device_id),
             purpose=purpose,
             device_public_key=normalized_public_key,
             source_session_id=source_session_id,
@@ -104,7 +100,6 @@ def create_authorization_url(
     *,
     device_id: str,
     purpose: str = SIGN_IN,
-    redirect_after: str | None = None,
     user_id: str | None = None,
     device_public_key: str | None = None,
     source_session_id: str | None = None,
@@ -116,7 +111,7 @@ def create_authorization_url(
     if purpose == CONNECT_HEALTH and user_id is None:
         raise OAuthConfigurationError("Connecting health data requires a signed-in user")
 
-    scopes = settings.google_health_scopes if purpose == CONNECT_HEALTH else SIGN_IN_SCOPES
+    scopes = GOOGLE_HEALTH_SCOPES if purpose == CONNECT_HEALTH else SIGN_IN_SCOPES
     state = store_oauth_state(
         session,
         provider=GOOGLE_SIGN_IN_PROVIDER,
@@ -127,7 +122,6 @@ def create_authorization_url(
         user_id=user_id,
         device_public_key=device_public_key,
         source_session_id=source_session_id,
-        redirect_after=redirect_after,
     )
     params = {
         "client_id": settings.google_health_client_id,
@@ -153,12 +147,8 @@ def consume_oauth_state(
         raise OAuthStateError("OAuth state has already been used")
     if aware(oauth_state.expires_at) < utcnow():
         raise OAuthStateError("OAuth state has expired")
-    if not verify_token_digest(raw_state, oauth_state.state_hash):
-        raise OAuthStateError("OAuth state failed validation")
     oauth_state.consumed_at = utcnow()
-    session.add(oauth_state)
     session.commit()
-    session.refresh(oauth_state)
     return oauth_state
 
 
@@ -224,6 +214,7 @@ def complete_sign_in(
         session.add(user)
         session.flush()
         identity = SignInIdentity(user_id=user.id, provider=provider, subject=subject)
+        session.add(identity)
     if first_name and not user.first_name:
         user.first_name = first_name
         user.last_name = last_name
@@ -234,7 +225,6 @@ def complete_sign_in(
     if refresh_token:
         identity.encrypted_refresh_token = encrypt_secret(refresh_token)
     identity.last_signed_in_at = utcnow()
-    session.add_all([user, identity])
     session.commit()
     return completion_for(oauth_state, user)
 
@@ -281,8 +271,6 @@ async def complete_health_connection(
     token_payload: dict,
     google_client: GoogleHealthClient,
 ) -> SignInCompletion:
-    if oauth_state.user_id is None:
-        raise OAuthStateError("OAuth state is missing the connecting user")
     user = session.get(User, oauth_state.user_id, with_for_update=True)
     if user is None:
         raise OAuthConfigurationError("Account was not found")
@@ -327,7 +315,6 @@ async def complete_health_connection(
     connection.last_error = None
     session.add(connection)
     session.commit()
-    session.refresh(connection)
     await revoke_replaced_tokens(google_client, replaced_tokens)
     return completion_for(oauth_state, user, connection_id=connection.id)
 
@@ -351,7 +338,6 @@ def disconnect_other_connections(
         other.disconnected_at = utcnow()
         other.encrypted_refresh_token = None
         other.sync_started_at = None
-        session.add(other)
     session.flush()
     return replaced_tokens
 
@@ -367,8 +353,6 @@ async def revoke_replaced_tokens(google_client: GoogleHealthClient, encrypted_to
 def completion_for(
     oauth_state: OAuthState, user: User, *, connection_id: str | None = None
 ) -> SignInCompletion:
-    if not oauth_state.device_id_hash:
-        raise OAuthStateError("OAuth state is missing device binding")
     return SignInCompletion(
         user_id=user.id,
         purpose=oauth_state.purpose,
@@ -400,20 +384,12 @@ def find_health_connection(
     return None
 
 
-def active_health_connection(session: Session, user_id: str) -> HealthConnection | None:
+def latest_health_connection(session: Session, user_id: str) -> HealthConnection | None:
     return session.scalar(
         select(HealthConnection)
-        .where(
-            HealthConnection.user_id == user_id,
-            HealthConnection.status != ConnectionStatus.disconnected,
-        )
-        .order_by(HealthConnection.connected_at.desc())
-    )
-
-
-def latest_health_connection(session: Session, user_id: str) -> HealthConnection | None:
-    return active_health_connection(session, user_id) or session.scalar(
-        select(HealthConnection)
         .where(HealthConnection.user_id == user_id)
-        .order_by(HealthConnection.connected_at.desc())
+        .order_by(
+            HealthConnection.status == ConnectionStatus.disconnected,
+            HealthConnection.connected_at.desc(),
+        )
     )

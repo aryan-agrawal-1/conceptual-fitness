@@ -5,7 +5,9 @@ from datetime import timedelta
 from sqlalchemy import case, select
 
 from app.models import DailyBaseline, DailyScore, SleepSession
-from app.services.scores import BASELINE_VERSION, SCORE_VERSIONS
+from app.services.health_dates import date_range
+from app.services.score_data import BASELINE_VERSION, SCORE_VERSIONS
+from app.services.score_helpers import _core_sleep_need_minutes
 
 
 BASELINE = DailyBaseline.__table__
@@ -73,12 +75,7 @@ def score_values_by_type(session, user_id, score_types, start, end):
     return values
 
 
-def base_sleep_need_minutes(profile):
-    return max(420, min(540, profile.sleep_target_minutes or 480))
-
-
 def sleep_targets_by_date(session, user_id, profile, strain_values, start, end):
-    base = base_sleep_need_minutes(profile)
     baselines = dict(
         session.execute(
             select(BASELINE.c.baseline_date, BASELINE.c.median_value).where(
@@ -91,11 +88,10 @@ def sleep_targets_by_date(session, user_id, profile, strain_values, start, end):
         ).all()
     )
     targets = {}
-    day = start
-    while day <= end:
+    for day in date_range(start, end):
+        base = _core_sleep_need_minutes(profile, day)
         load = strain_values.get(day - timedelta(days=1))
         baseline = baselines.get(day)
         raised = load is not None and baseline and load > baseline * 1.5
-        targets[day] = min(570, base + 30) if raised else base
-        day += timedelta(days=1)
+        targets[day] = max(base, min(570, base + 30)) if raised else base
     return targets

@@ -27,7 +27,7 @@ struct SkinTemperatureVariationDetailView: View {
             unit: units.temperatureSymbol,
             spokenUnit: units.temperatureName,
             eyebrow: "Body temperature",
-            accent: HealthTheme.skinTemperature,
+            accent: HealthTheme.color(for: .temperature),
             headline: {
                 metricRelationText(
                     $0,
@@ -50,8 +50,7 @@ struct SkinTemperatureVariationDetailView: View {
             },
             chartTitle: { timeframe in
                 switch timeframe {
-                case .day: return "Temperature variation"
-                case .week: return "Nightly variation"
+                case .day, .week: return "Nightly variation"
                 case .month: return "Daily variation"
                 case .year: return "Monthly variation"
                 }
@@ -59,12 +58,7 @@ struct SkinTemperatureVariationDetailView: View {
             line: MetricLineStyle(
                 yAxisWidth: 42,
                 color: .orange,
-                band: MetricLineBand(
-                    color: .teal,
-                    fillOpacity: 0.15,
-                    lineOpacity: 0.48,
-                    lineWidth: 1.5
-                ),
+                band: .teal,
                 bounds: { points in
                     points
                         .paddedBounds(

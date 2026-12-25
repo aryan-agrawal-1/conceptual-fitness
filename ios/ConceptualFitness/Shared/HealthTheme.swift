@@ -49,19 +49,6 @@ enum HealthTheme {
         traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.08) : UIColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 0.08)
     })
 
-    static var readiness: Color { color(for: .readiness) }
-    static var sleep: Color { color(for: .sleep) }
-    static var strain: Color { color(for: .strain) }
-    static var hrv: Color { color(for: .recovery) }
-    static var heartRate: Color { color(for: .heart) }
-    static var steps: Color { color(for: .activity) }
-    static var distance: Color { color(for: .activity) }
-    static var respiratoryRate: Color { color(for: .respiratory) }
-    static var oxygenSaturation: Color { color(for: .respiratory) }
-    static var skinTemperature: Color { color(for: .temperature) }
-    static var calories: Color { color(for: .energy) }
-    static var vo2Max: Color { color(for: .activity) }
-
     private static let green = Color(light: 0x299459, dark: 0x4CC98A)
     private static let indigo = Color(light: 0x4F5CC7, dark: 0x8E9BFF)
     private static let orange = Color(light: 0xD9661A, dark: 0xE07A2E)

@@ -21,18 +21,11 @@ final class DeviceSigningKeyStore {
     func publicKeyBase64() throws -> String {
         let key = try privateKey()
         guard let publicKey = SecKeyCopyPublicKey(key),
-              let representation = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?,
-              representation.count == 65,
-              representation.first == 0x04
+              let representation = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?
         else {
             throw SensitiveActionError.signingKeyUnavailable
         }
         return representation.base64EncodedString()
-    }
-
-    func replaceKeyAndGetPublicKeyBase64() throws -> String {
-        deleteKey()
-        return try publicKeyBase64()
     }
 
     func signatureBase64(for message: Data, reason: String) async throws -> String {
@@ -40,10 +33,6 @@ final class DeviceSigningKeyStore {
             throw SensitiveActionError.secureEnclaveUnavailable
         }
         let context = LAContext()
-        var policyError: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &policyError) else {
-            throw policyError ?? SensitiveActionError.authenticationUnavailable
-        }
         try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
         let key = try existingPrivateKey(authenticationContext: context)
         var error: Unmanaged<CFError>?
@@ -65,9 +54,6 @@ final class DeviceSigningKeyStore {
     private func privateKey() throws -> SecKey {
         if let key = try? existingPrivateKey(authenticationContext: nil) {
             return key
-        }
-        guard Self.secureEnclaveAvailable else {
-            throw SensitiveActionError.secureEnclaveUnavailable
         }
         var accessError: Unmanaged<CFError>?
         guard let accessControl = SecAccessControlCreateWithFlags(

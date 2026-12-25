@@ -36,9 +36,7 @@ class SeenPatterns(BaseModel):
     patterns: list[PatternKey] = Field(max_length=500)
 
 
-class StartExperiment(BaseModel):
-    pair_id: str = Field(max_length=120)
-    stratum: str = Field(default="all", max_length=24)
+class StartExperiment(PatternKey):
     behaviour_id: str | None = Field(default=None, max_length=40)
 
 

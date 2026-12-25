@@ -1,8 +1,7 @@
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
-import importlib.util
+from importlib import import_module
 import json
-from pathlib import Path
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -15,7 +14,7 @@ from sqlalchemy import select, text
 
 from app.core.config import get_settings
 from app.main import app
-from app.models import JournalCompletion, JournalEntry, JournalPreference, JournalState, User
+from app.models import JournalCompletion, JournalEntry, JournalPreference, JournalState
 from app.services.account_export import build_account_export
 
 
@@ -99,15 +98,13 @@ def test_offline_retry_crud_tombstones_and_historical_invalidation(session, owne
     assert sync(entries=[delete]).status_code == 200
     stale = sync(entries=[change])
     assert stale.json()["acknowledgements"][0]["deleted"] is True
-    rows = client.get("/journal/entries?start=2020-01-01&end=2020-12-31")
-    assert rows.json() == []
     feed = client.get("/journal/changes").json()
     assert feed["changes"][0]["response"] is None
     assert feed["analysis_revision"] == 3
     restore = edit(value={"type": "rating", "value": 5}, stamp="2026-10-25T15:00:00Z")
     assert sync(entries=[restore]).status_code == 200
-    rows = client.get("/journal/entries?start=2026-10-24&end=2026-10-24").json()
-    assert rows[0]["response"]["answer"]["value"] == 5
+    [restored] = client.get("/journal/changes").json()["changes"]
+    assert restored["response"]["answer"]["value"] == 5
     session.expire_all()
     assert session.get(JournalState, owner.id).analysis_dirty_from == date(2026, 10, 24)
 
@@ -126,7 +123,7 @@ def test_concurrent_edits_converge_independent_of_delivery_order(session, owner,
     assert len(client.get("/journal/changes").json()["changes"]) == 2
 
 
-def test_sensitive_consent_normalization_missingness_and_no_provider_impersonation(sync, caplog):
+def test_sensitive_consent_normalization_missingness_and_no_provider_impersonation(session, sync, caplog):
     caffeine = edit("caffeine", value={"type": "boolean", "value": True})
     caffeine["response"]["details"] = {"amount": {"type": "quantity", "value": 0.2, "unit": "g"}}
     assert sync(entries=[caffeine]).status_code == 422
@@ -134,7 +131,8 @@ def test_sensitive_consent_normalization_missingness_and_no_provider_impersonati
     assert result.status_code == 200
     saved = result.json()["acknowledgements"][-1]
     assert saved["response"]["details"]["amount"]["unit"] == "g"
-    assert saved["normalized"]["canonical_details"]["amount"] == {"type": "quantity", "value": 200, "unit": "mg"}
+    normalized = session.scalar(select(JournalEntry.normalized))
+    assert normalized["canonical_details"]["amount"] == {"type": "quantity", "value": 200, "unit": "mg"}
     missing = edit(value=None, missing_reason="skipped")
     assert sync(entries=[missing]).status_code == 200
     automatic = edit("travel", value={"type": "boolean", "value": False})
@@ -393,9 +391,6 @@ def test_note_text_is_encrypted_at_rest_and_readable_through_every_route(
     feed = client.get("/journal/changes").json()["changes"]
     note = next(row for row in feed if row.get("behaviour_id") == "daily_note")
     assert note["response"]["answer"]["value"] == NOTE_TEXT
-    assert note["normalized"]["canonical_answer"]["value"] == NOTE_TEXT
-    entries = client.get("/journal/entries?start=2026-10-24&end=2026-10-24").json()
-    assert NOTE_TEXT in json.dumps(entries)
     exported = exported_tables(session, owner)["journal_entries"]
     assert NOTE_TEXT in json.dumps(exported)
     assert "ciphertext" not in json.dumps(exported)
@@ -443,13 +438,7 @@ def test_older_keys_keep_opening_notes_after_rotation(session, client, sync, mon
 
 
 def test_migration_seals_existing_notes_and_can_reverse(session, owner):
-    migration_path = Path(__file__).parents[1] / "migrations/versions/0026_seal_journal_notes.py"
-    spec = importlib.util.spec_from_file_location("seal_journal_notes", migration_path)
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    user = User()
-    session.add(user)
-    session.flush()
+    migration = import_module("migrations.versions.0026_seal_journal_notes")
     value = json.dumps({"answer": {"type": "text", "value": NOTE_TEXT}, "journal_date": "2026-10-24"})
     insert = text(
         "INSERT INTO journal_entries (id, user_id, journal_date, behaviour_id, edited_at, mutation_id,"

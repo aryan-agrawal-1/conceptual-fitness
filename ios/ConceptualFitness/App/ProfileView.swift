@@ -71,7 +71,7 @@ struct ProfileView: View {
                     Button("Check connection again") { Task { await refreshConnection() } }
                 }
                 link("History import", value: historyTitle) {
-                    ScrollView { HistoricalBackfillView(coordinator: coordinator, expanded: true).padding() }
+                    ScrollView { HistoricalBackfillView(coordinator: coordinator).padding() }
                         .navigationTitle("History import")
                         .navigationBarTitleDisplayMode(.inline)
                         .refreshable { await coordinator.checkHistory() }

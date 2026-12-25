@@ -2,19 +2,11 @@ import SwiftUI
 
 @MainActor
 enum DeviceReplicas {
-    private static var loading: Task<DeviceReplicaProviding?, Never>?
-
-    @discardableResult
-    static func load() -> Task<DeviceReplicaProviding?, Never> {
-        if let loading { return loading }
-        let task = Task {
-            guard let provider = await OnDemandFramework.provider("DeviceReplicaProvider", in: "DeviceReplicas")
-                    as? DeviceReplicaProviding else { return nil as DeviceReplicaProviding? }
-            await provider.prepare()
-            return provider
-        }
-        loading = task
-        return task
+    static let loading = Task<DeviceReplicaProviding?, Never> {
+        guard let provider = await OnDemandFramework.provider("DeviceReplicaProvider", in: "DeviceReplicas")
+                as? DeviceReplicaProviding else { return nil }
+        await provider.prepare()
+        return provider
     }
 }
 
@@ -65,7 +57,7 @@ private struct DeviceStageView: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .task { replicas = await DeviceReplicas.load().value }
+        .task { replicas = await DeviceReplicas.loading.value }
     }
 
     private var replicaSlots: [String: NSValue] {
@@ -108,7 +100,7 @@ struct DeviceStillPreview: View {
                 still
             }
         }
-        .task { replicas = await DeviceReplicas.load().value }
+        .task { replicas = await DeviceReplicas.loading.value }
     }
 }
 #endif

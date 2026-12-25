@@ -4,7 +4,7 @@ import random
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
-from sqlalchemy import column, func, insert, select, table, text, update
+from sqlalchemy import column, func, select, table, text, update
 
 from app.db.sealed_json import SealedJSON
 from app.db.session import SessionLocal
@@ -22,6 +22,7 @@ from app.models import (
     Workout,
 )
 from app.services.app_auth import create_session_for_device
+from app.services.metric_rollups import HighVolumeRecord, replace_high_volume_rollups
 from app.services.scores import rebuild_derived_scores
 from app.services.summaries import rebuild_daily_summaries
 
@@ -56,7 +57,14 @@ def add_account(session):
     user = User(email="verify@example.test", first_name="Verify", last_name="Account")
     session.add(user)
     session.flush()
+    account = HealthConnection(
+        user_id=user.id,
+        external_user_id="verify-account",
+        granted_scopes=[],
+        last_sync_at=datetime.now(UTC),
+    )
     session.add_all([
+        account,
         UserProfile(
             user_id=user.id,
             timezone="UTC",
@@ -68,14 +76,9 @@ def add_account(session):
             fitness_goal="Better sleep",
             onboarding_completed_at=datetime.now(UTC) - timedelta(days=HISTORY_DAYS),
         ),
-        HealthConnection(
-            user_id=user.id,
-            external_user_id="verify-account",
-            granted_scopes=[],
-            last_sync_at=datetime.now(UTC),
-        ),
     ])
-    return user
+    session.flush()
+    return user, account
 
 
 def add_sleep(session, user, day, generator):
@@ -106,11 +109,11 @@ def add_sleep(session, user, day, generator):
     ))
 
 
-def add_sample(session, user, day, metric, value, unit, observed_at=None, measurement_type=None):
+def add_sample(session, user, day, metric, value, unit, measurement_type=None):
     session.add(MetricSample(
         user_id=user.id,
         metric=metric,
-        observed_at=observed_at or moment(day, 6),
+        observed_at=moment(day, 6),
         civil_date=day,
         value=round(value, 2),
         unit=unit,
@@ -151,21 +154,29 @@ def add_daily_readings(session, user, day, generator):
         ))
 
 
-def add_resting_heart_rate(session, user, day, now, generator):
+def heart_rate_reading(day, observed_at, value):
+    return HighVolumeRecord(
+        metric="heart_rate",
+        value=value,
+        unit="bpm",
+        source_platform=SOURCE_PLATFORM,
+        source_device=None,
+        civil_date=day,
+        observed_at=observed_at,
+    )
+
+
+def resting_heart_rate(day, now, generator):
     midnight = moment(day, 0)
     minutes_recorded = min(24 * 60, int((now - midnight).total_seconds() // 60))
-    session.execute(insert(MetricSample), [
-        {
-            "user_id": user.id,
-            "metric": "heart_rate",
-            "observed_at": midnight + timedelta(minutes=minute),
-            "civil_date": day,
-            "value": round(generator.gauss(55 if minute < 7 * 60 else 76, 4)),
-            "unit": "bpm",
-            "source_platform": SOURCE_PLATFORM,
-        }
+    return [
+        heart_rate_reading(
+            day,
+            midnight + timedelta(minutes=minute),
+            round(generator.gauss(55 if minute < 7 * 60 else 76, 4)),
+        )
         for minute in range(minutes_recorded)
-    ])
+    ]
 
 
 def add_run(session, user, day, generator):
@@ -180,16 +191,19 @@ def add_run(session, user, day, generator):
         duration_seconds=minutes * 60,
         raw_summary={},
     ))
-    for minute in range(minutes + 1):
-        add_sample(
-            session, user, day, "heart_rate", generator.gauss(148, 6), "bpm",
-            observed_at=start + timedelta(minutes=minute, seconds=30),
+    return [
+        heart_rate_reading(
+            day,
+            start + timedelta(minutes=minute, seconds=30),
+            round(generator.gauss(148, 6), 2),
         )
+        for minute in range(minutes + 1)
+    ]
 
 
 def create_test_account(session):
     generator = random.Random(7)
-    user = add_account(session)
+    user, account = add_account(session)
     now = datetime.now(UTC)
     today = now.date()
     first_day = today - timedelta(days=HISTORY_DAYS - 1)
@@ -197,9 +211,17 @@ def create_test_account(session):
         day = first_day + timedelta(days=offset)
         add_sleep(session, user, day, generator)
         add_daily_readings(session, user, day, generator)
-        add_resting_heart_rate(session, user, day, now, generator)
+        heart_rate = resting_heart_rate(day, now, generator)
         if offset % 3 == 0 and day != today:
-            add_run(session, user, day, generator)
+            heart_rate += add_run(session, user, day, generator)
+        replace_high_volume_rollups(
+            session,
+            account=account,
+            metric="heart_rate",
+            records=heart_rate,
+            range_start=moment(day, 0),
+            range_end=min(now, moment(day, 0) + timedelta(days=1)),
+        )
     session.flush()
     rebuild_daily_summaries(session, user_id=user.id, start=first_day, end=today)
     rebuild_derived_scores(session, user_id=user.id, start=first_day, end=today)

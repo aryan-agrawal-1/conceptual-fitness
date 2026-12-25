@@ -6,7 +6,7 @@ struct OnboardingView: View {
     @ObservedObject var authStore: AuthStore
     let session: AuthSession
 
-    @StateObject private var locationProvider: LocationProvider
+    @StateObject private var locationProvider = LocationProvider()
     @State private var step: OnboardingStep
     @State private var firstName: String
     @State private var lastName: String
@@ -29,11 +29,9 @@ struct OnboardingView: View {
     @State private var weightPounds = 154
     @State private var device: DataSourceDevice?
 
-    @MainActor
     init(authStore: AuthStore, session: AuthSession) {
         self.authStore = authStore
         self.session = session
-        _locationProvider = StateObject(wrappedValue: LocationProvider())
         _firstName = State(initialValue: session.user.firstName ?? "")
         _lastName = State(initialValue: session.user.lastName ?? "")
         let knowsName = !(session.user.firstName ?? "").trimmingCharacters(in: .whitespaces).isEmpty
@@ -76,7 +74,7 @@ struct OnboardingView: View {
         .environment(\.colorScheme, .dark)
         .animation(.snappy(duration: 0.35), value: step)
         .task {
-            DeviceReplicas.load()
+            _ = DeviceReplicas.loading
             await loadProfileIfNeeded()
         }
         .onChange(of: locationProvider.authorizationStatus) { _, status in
@@ -162,7 +160,7 @@ struct OnboardingView: View {
     }
 
     private var birthdayStep: some View {
-        DatePicker("Date of birth", selection: $dateOfBirth, in: dateRange, displayedComponents: .date)
+        DatePicker("Date of birth", selection: $dateOfBirth, in: ScoreDateFormatters.apiDate.date(from: "1900-01-01")!...Date(), displayedComponents: .date)
             .datePickerStyle(.wheel)
             .labelsHidden()
             .frame(maxWidth: .infinity)
@@ -358,12 +356,6 @@ struct OnboardingView: View {
         units == .metric ? Double(weightKg) + Double(weightTenths) / 10 : Double(weightPounds) * 0.45359237
     }
 
-    private var dateRange: ClosedRange<Date> {
-        let calendar = Calendar.current
-        let start = calendar.date(from: DateComponents(year: 1900, month: 1, day: 1)) ?? Date.distantPast
-        return start...Date()
-    }
-
     private func setHeight(_ centimetres: Double) {
         heightCm = min(230, max(120, Int(centimetres.rounded())))
         let totalInches = Int((centimetres / 2.54).rounded())
@@ -378,7 +370,6 @@ struct OnboardingView: View {
         weightPounds = min(550, max(66, Int((kilograms / 0.45359237).rounded())))
     }
 
-    @MainActor
     private func loadProfileIfNeeded() async {
         guard isLoadingProfile else { return }
         do {
@@ -390,7 +381,6 @@ struct OnboardingView: View {
         isLoadingProfile = false
     }
 
-    @MainActor
     private func continueTapped() async {
         errorMessage = nil
         switch step {
@@ -405,7 +395,6 @@ struct OnboardingView: View {
         }
     }
 
-    @MainActor
     private func saveNameAndContinue() async {
         let cleanedFirst = firstName.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedLast = lastName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -419,7 +408,6 @@ struct OnboardingView: View {
         }
     }
 
-    @MainActor
     private func save(failureMessage: String, _ operation: () async throws -> Void) async {
         isSaving = true
         do {
@@ -430,7 +418,6 @@ struct OnboardingView: View {
         isSaving = false
     }
 
-    @MainActor
     private func requestLocation() {
         if locationProvider.authorizationStatus == .notDetermined {
             locationProvider.requestLocation()
@@ -439,7 +426,6 @@ struct OnboardingView: View {
         }
     }
 
-    @MainActor
     private func handleLocationStatus(_ status: CLAuthorizationStatus) {
         guard step == .location else { return }
         switch status {
@@ -454,36 +440,28 @@ struct OnboardingView: View {
         }
     }
 
-    @MainActor
     private func saveAuthorizedLocation() async {
         guard !isSaving else { return }
         await save(failureMessage: "Your location preference couldn’t save. Try again.") {
             try await updateProfile([
                 "timezone": .text(TimeZone.current.identifier), "weather_enabled": .bool(true),
-                "location_permission_status": .text("authorized"),
             ])
             locationProvider.requestLocation()
             step = .birthday
         }
     }
 
-    @MainActor
     private func saveManualTimezone() async {
         await save(failureMessage: "Your timezone couldn’t save. Try again.") {
             try await updateProfile([
                 "timezone": .text(selectedTimezone.identifier), "weather_enabled": .bool(false),
-                "location_permission_status": .text("denied"),
             ])
             step = .birthday
         }
     }
 
-    @MainActor
     private func saveBodyAndContinue() async {
-        guard let sex else {
-            step = .sex
-            return
-        }
+        guard let sex else { return }
         await save(failureMessage: "Your body details couldn’t save. Check your connection and try again.") {
             let _: EmptyResponse = try await authStore.authenticatedJSON(
                 path: "/body-metrics",
@@ -500,7 +478,6 @@ struct OnboardingView: View {
         }
     }
 
-    @MainActor
     private func connectDeviceAndFinish() async {
         guard let device else { return }
         isSaving = true
@@ -516,7 +493,6 @@ struct OnboardingView: View {
         await completeOnboarding()
     }
 
-    @MainActor
     private func completeOnboarding() async {
         errorMessage = nil
         await save(failureMessage: "Setup couldn’t finish. Check your connection and try again.") {

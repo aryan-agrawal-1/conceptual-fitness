@@ -11,7 +11,7 @@ final class OnDemandFrameworkTests: XCTestCase {
     }
 
     func testTheDeviceModelsLoadWhenTheyAreNeeded() async {
-        let replicas = await DeviceReplicas.load().value
+        let replicas = await DeviceReplicas.loading.value
         XCTAssertNotNil(replicas)
     }
 
@@ -25,6 +25,12 @@ final class OnDemandFrameworkTests: XCTestCase {
 
 extension AuthStore {
     static var signedOut: AuthStore { AuthStore(keychain: KeychainStore(service: "com.conceptualfitness.tests.signed-out")) }
+
+    static func stubbed(keychain: MemoryKeychain) -> AuthStore {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AuthStubProtocol.self]
+        return AuthStore(baseURL: URL(string: "http://auth.test")!, session: URLSession(configuration: configuration), keychain: keychain)
+    }
 }
 
 final class AuthTests: XCTestCase {
@@ -43,9 +49,7 @@ final class AuthTests: XCTestCase {
     }
 
     func testSessionDecodesASignedInUserWithoutAHealthConnection() throws {
-        let session = try decodeSession(
-            user: #"{"id": "user-1", "email": "person@example.com", "first_name": null, "last_name": null}"#
-        )
+        let session = try decodeSession()
 
         XCTAssertNil(session.healthConnection.provider)
         XCTAssertEqual(session.healthConnection.status, .disconnected)
@@ -269,19 +273,19 @@ final class OptimisticStartTests: XCTestCase {
     func testRequestsDuringVerificationShareOneRefresh() async throws {
         seed()
         let store = makeStore()
-        let url = baseURL.appending(path: "/data")
+        let request = URLRequest(url: baseURL.appending(path: "/data"))
 
         async let verification: Void = store.bootstrap()
         try await withThrowingTaskGroup(of: Data.self) { group in
             for _ in 0..<12 {
-                group.addTask { try await store.authenticatedData(for: url) }
+                group.addTask { try await store.authenticatedData(for: request) }
             }
             for try await data in group {
                 XCTAssertEqual(data, Data("{}".utf8))
             }
         }
         await verification
-        _ = try await store.authenticatedData(for: url)
+        _ = try await store.authenticatedData(for: request)
 
         XCTAssertEqual(AuthStubProtocol.count("/auth/refresh"), 1)
         XCTAssertEqual(AuthStubProtocol.count("/auth/me"), 1)
@@ -316,11 +320,7 @@ final class OptimisticStartTests: XCTestCase {
         String(decoding: try JSONEncoder().encode(session), as: UTF8.self)
     }
 
-    private func makeStore() -> AuthStore {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [AuthStubProtocol.self]
-        return AuthStore(baseURL: baseURL, session: URLSession(configuration: configuration), keychain: keychain)
-    }
+    private func makeStore() -> AuthStore { .stubbed(keychain: keychain) }
 }
 
 final class MemoryKeychain: KeychainStore {

@@ -228,46 +228,38 @@ struct AppleHealthWindow: Equatable, Sendable {
     }
 
     func dayRange(for phase: AppleHealthPhase, now: Date = Date(), calendar: Calendar = .current) -> (String, String) {
-        let formatter = Self.dayFormatter(calendar: calendar)
+        let timezone = calendar.timeZone.identifier
         switch phase {
         case .current:
-            return (formatter.string(from: currentStart), formatter.string(from: max(now, currentStart)))
+            return (
+                JournalCoding.day(currentStart, timezone: timezone),
+                JournalCoding.day(max(now, currentStart), timezone: timezone)
+            )
         case .historical:
             let end = calendar.date(byAdding: .day, value: -1, to: currentStart) ?? currentStart
-            return (formatter.string(from: historicalStart(calendar: calendar)), formatter.string(from: end))
+            return (
+                JournalCoding.day(historicalStart(calendar: calendar), timezone: timezone),
+                JournalCoding.day(end, timezone: timezone)
+            )
         }
-    }
-
-    private static func dayFormatter(calendar: Calendar) -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
     }
 }
 
 struct AppleHealthProgress: Equatable {
-    var completed: [String: Set<AppleHealthPhase>] = [:]
-
-    func isComplete(_ type: String, _ phase: AppleHealthPhase) -> Bool {
-        completed[type]?.contains(phase) ?? false
-    }
+    var completed: Set<String> = []
 
     func backfillStatus(window: AppleHealthWindow, failedType: String?) -> HistoricalBackfillStatus {
         let types = AppleHealthCatalog.types
         let range = window.dayRange(for: .historical)
         let current = window.dayRange(for: .current)
         let sources = types.map { type in
-            let done = isComplete(type.identifier, .historical)
+            let done = completed.contains(type.identifier)
             return HistoricalBackfillSource(
                 dataType: type.name,
                 status: done ? "succeeded" : failedType == type.identifier ? "failed" : "running",
                 coverageStart: done ? range.0 : nil,
                 coverageEnd: done ? current.1 : nil,
-                pageInProgress: !done,
-                completedAt: nil
+                pageInProgress: !done
             )
         }
         let completedCount = sources.filter { $0.status == "succeeded" }.count
@@ -277,7 +269,6 @@ struct AppleHealthProgress: Equatable {
             totalSources: types.count,
             rangeStart: range.0,
             rangeEnd: current.1,
-            calibrationState: completedCount == types.count ? "complete" : "calibrating",
             checkpointAt: nil,
             sources: sources
         )
@@ -317,17 +308,13 @@ struct AppleHealthState {
     }
 
     var progress: AppleHealthProgress {
-        var progress = AppleHealthProgress()
-        for type in AppleHealthCatalog.types {
-            for phase in AppleHealthPhase.allCases where defaults.bool(forKey: key("done.\(phase.rawValue).\(type.identifier)")) {
-                progress.completed[type.identifier, default: []].insert(phase)
-            }
-        }
-        return progress
+        AppleHealthProgress(completed: Set(
+            AppleHealthCatalog.types.map(\.identifier).filter { defaults.bool(forKey: key("done.historical.\($0)")) }
+        ))
     }
 
-    func markComplete(_ type: String, _ phase: AppleHealthPhase) {
-        defaults.set(true, forKey: key("done.\(phase.rawValue).\(type)"))
+    func markHistoryComplete(_ type: String) {
+        defaults.set(true, forKey: key("done.historical.\(type)"))
     }
 
     var samplesReceived: Int { defaults.integer(forKey: key("samplesReceived")) }
@@ -347,7 +334,6 @@ struct AppleHealthState {
 }
 
 enum AppleHealthSyncError: Error {
-    case unavailable
     case notConnected
 }
 
@@ -364,11 +350,6 @@ final class AppleHealthSync {
     private weak var authStore: AuthStore?
 
     static var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
-
-    func requestAuthorization() async throws {
-        guard Self.isAvailable else { throw AppleHealthSyncError.unavailable }
-        try await AppleHealthAccessPrompt.shared.request()
-    }
 
     func enable(authStore: AuthStore, userID: String) {
         UserDefaults.standard.set(userID, forKey: Self.backgroundUserKey)
@@ -387,8 +368,6 @@ final class AppleHealthSync {
         startObserving(authStore: authStore)
     }
 
-    func state(for userID: String) -> AppleHealthState { AppleHealthState(userID: userID) }
-
     func sync(authStore: AuthStore, userID: String, types: [AppleHealthType] = AppleHealthCatalog.types) async throws {
         while let running {
             _ = try? await running.value
@@ -402,10 +381,10 @@ final class AppleHealthSync {
     }
 
     private func performSync(authStore: AuthStore, userID: String, types: [AppleHealthType]) async throws {
-        let state = state(for: userID)
+        let state = AppleHealthState(userID: userID)
         let window = state.window()
         for phase in AppleHealthPhase.allCases {
-            for type in types where phase == .current || !state.progress.isComplete(type.identifier, .historical) {
+            for type in types where phase == .current || !state.progress.completed.contains(type.identifier) {
                 try await sync(type, phase: phase, window: window, state: state, authStore: authStore)
             }
         }
@@ -452,7 +431,7 @@ final class AppleHealthSync {
             anchor = page.anchor
             logger.info("Uploaded type=\(type.name, privacy: .public) phase=\(phase.rawValue, privacy: .public) samples=\(samples.count) deleted=\(page.deleted.count) final=\(final)")
             if final {
-                state.markComplete(type.identifier, phase)
+                if phase == .historical { state.markHistoryComplete(type.identifier) }
                 return
             }
         }

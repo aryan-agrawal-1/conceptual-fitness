@@ -24,7 +24,7 @@ extension FitnessOverview {
 
     func including(_ completed: FitnessWorkout) -> FitnessOverview {
         let newestFirst = (recentWorkouts.filter { $0.id != completed.id } + [completed])
-            .map { (workout: $0, start: FitnessDate.parse($0.startTime) ?? .distantPast) }
+            .map { (workout: $0, start: DashboardFormatters.parseBackendDateTime($0.startTime) ?? .distantPast) }
             .sorted { $0.start > $1.start }
             .map(\.workout)
         var copy = self
@@ -36,7 +36,6 @@ extension FitnessOverview {
 
 struct FitnessWorkoutMatch: Decodable, Hashable {
     let confidence: String
-    let score: Double
     let workout: FitnessWorkout
 }
 
@@ -58,9 +57,7 @@ struct FitnessMatchSuggestion: Identifiable, Hashable {
 
 struct FitnessExerciseMedia: Codable, Hashable {
     let role: String
-    let type: String
     let url: String
-    let source: String?
 }
 
 struct FitnessExercise: Codable, Identifiable, Hashable {
@@ -77,7 +74,6 @@ struct FitnessExercise: Codable, Identifiable, Hashable {
     let measurementSchema: String
     let isUnilateral: Bool
     let defaultRestSeconds: Int?
-    let isCurated: Bool
     let isCustom: Bool
     let isFavorite: Bool
     let useCount: Int
@@ -90,7 +86,6 @@ struct FitnessExercise: Codable, Identifiable, Hashable {
         case measurementSchema = "measurement_schema"
         case isUnilateral = "is_unilateral"
         case defaultRestSeconds = "default_rest_seconds"
-        case isCurated = "is_curated"
         case isCustom = "is_custom"
         case isFavorite = "is_favorite"
         case useCount = "use_count"
@@ -108,14 +103,12 @@ struct FitnessRoutine: Codable, Identifiable, Hashable {
     let notes: String?
     let scheduledWeekdays: [Int]
     let isFavorite: Bool
-    let lastPerformedAt: String?
     let exercises: [FitnessRoutineExercise]
 
     enum CodingKeys: String, CodingKey {
         case id, name, notes, exercises
         case scheduledWeekdays = "scheduled_weekdays"
         case isFavorite = "is_favorite"
-        case lastPerformedAt = "last_performed_at"
     }
 }
 
@@ -129,7 +122,6 @@ struct FitnessRoutineExercise: Codable, Identifiable, Hashable {
     let groupID: String?
     let targetSets: Int?
     let targetRepsMin: Int?
-    let targetRepsMax: Int?
     let targetLoadValue: Double?
     let targetLoadUnit: String?
     let targetDurationSeconds: Int?
@@ -146,7 +138,6 @@ struct FitnessRoutineExercise: Codable, Identifiable, Hashable {
         case groupID = "group_id"
         case targetSets = "target_sets"
         case targetRepsMin = "target_reps_min"
-        case targetRepsMax = "target_reps_max"
         case targetLoadValue = "target_load_value"
         case targetLoadUnit = "target_load_unit"
         case targetDurationSeconds = "target_duration_seconds"
@@ -163,24 +154,19 @@ struct FitnessWorkout: Codable, Identifiable, Hashable {
     let title: String
     let workoutType: String
     let status: String
-    let origin: String
     let startTime: String
     let endTime: String?
-    let date: String
     let durationSeconds: Int
     let timezone: String
     let notes: String?
     let sessionRPE: Double?
     let revision: Int
     let awaitingWearable: Bool
-    let completedAt: String?
     let summary: FitnessWorkoutSummary
-    let musclesTrained: [FitnessMuscleLoad]
-    let sources: [FitnessWorkoutSource]
     let exercises: [FitnessWorkoutExercise]
 
     enum CodingKeys: String, CodingKey {
-        case id, title, status, origin, date, timezone, notes, revision, summary, sources, exercises
+        case id, title, status, timezone, notes, revision, summary, exercises
         case clientID = "client_id"
         case routineID = "routine_id"
         case workoutType = "workout_type"
@@ -189,8 +175,6 @@ struct FitnessWorkout: Codable, Identifiable, Hashable {
         case durationSeconds = "duration_seconds"
         case sessionRPE = "session_rpe"
         case awaitingWearable = "awaiting_wearable"
-        case completedAt = "completed_at"
-        case musclesTrained = "muscles_trained"
     }
 
     var customTitle: String? { title == Self.defaultTitle ? nil : title }
@@ -210,35 +194,6 @@ struct FitnessWorkoutSummary: Codable, Hashable {
     }
 }
 
-struct FitnessMuscleLoad: Codable, Hashable {
-    let muscle: String
-    let setEquivalents: Double
-
-    enum CodingKeys: String, CodingKey {
-        case muscle
-        case setEquivalents = "set_equivalents"
-    }
-}
-
-struct FitnessWorkoutSource: Codable, Hashable {
-    let id: String
-    let provider: String
-    let sourceRecordID: String
-    let sourcePlatform: String?
-    let sourceDevice: String?
-    let startTime: String?
-    let endTime: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, provider
-        case sourceRecordID = "source_record_id"
-        case sourcePlatform = "source_platform"
-        case sourceDevice = "source_device"
-        case startTime = "start_time"
-        case endTime = "end_time"
-    }
-}
-
 struct FitnessWorkoutExercise: Codable, Identifiable, Hashable {
     let id: String
     let exerciseID: String?
@@ -246,7 +201,6 @@ struct FitnessWorkoutExercise: Codable, Identifiable, Hashable {
     let measurementSchema: String
     let isUnilateral: Bool
     let equipment: String?
-    let orderIndex: Int
     let groupID: String?
     let primaryMuscles: [String]
     let secondaryMuscles: [String]
@@ -261,7 +215,6 @@ struct FitnessWorkoutExercise: Codable, Identifiable, Hashable {
         case exerciseID = "exercise_id"
         case measurementSchema = "measurement_schema"
         case isUnilateral = "is_unilateral"
-        case orderIndex = "order_index"
         case groupID = "group_id"
         case primaryMuscles = "primary_muscles"
         case secondaryMuscles = "secondary_muscles"
@@ -271,12 +224,20 @@ struct FitnessWorkoutExercise: Codable, Identifiable, Hashable {
     }
 }
 
+extension FitnessWorkoutSet {
+    static func badge(_ setType: String, number: Int) -> String {
+        switch setType {
+        case "warmup": "W"
+        case "drop": "D"
+        default: "\(number)"
+        }
+    }
+}
+
 struct FitnessWorkoutSet: Codable, Identifiable, Hashable {
     let id: String
-    let orderIndex: Int
     let setType: String
     let status: String
-    let dropGroupID: String?
     let reps: Int?
     let loadValue: Double?
     let loadUnit: String?
@@ -293,9 +254,7 @@ struct FitnessWorkoutSet: Codable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, status, reps, rir, notes
-        case orderIndex = "order_index"
         case setType = "set_type"
-        case dropGroupID = "drop_group_id"
         case loadValue = "load_value"
         case loadUnit = "load_unit"
         case loadPerImplement = "load_per_implement"
@@ -353,8 +312,8 @@ struct LocalWorkoutDraft: Codable, Identifiable, Equatable {
         routineID = workout.routineID
         revision = workout.revision
         title = workout.customTitle
-        startTime = FitnessDate.parse(workout.startTime) ?? Date()
-        endTime = isCompleted ? FitnessDate.parse(workout.endTime) : nil
+        startTime = DashboardFormatters.parseBackendDateTime(workout.startTime) ?? Date()
+        endTime = isCompleted ? DashboardFormatters.parseBackendDateTime(workout.endTime) : nil
         isRetrospective = isCompleted
         notes = workout.notes ?? ""
         sessionRPE = workout.sessionRPE.map(FitnessNumber.string) ?? ""
@@ -375,7 +334,7 @@ struct LocalWorkoutExercise: Codable, Identifiable, Equatable {
     var catalogID: String?
     var name: String
     var measurementSchema: String
-    var isUnilateral: Bool?
+    var isUnilateral: Bool
     var equipment: String?
     /// How many weights the recorded sets used, when that can't be worked out from the equipment.
     var recordedImplementCount: Int?
@@ -447,11 +406,7 @@ struct LocalWorkoutExercise: Codable, Identifiable, Equatable {
 
     var implementCount: Int {
         guard recordsPerImplement else { return 1 }
-        return recordedImplementCount ?? (recordsPerSide ? 1 : 2)
-    }
-
-    var recordsPerSide: Bool {
-        isUnilateral == true
+        return recordedImplementCount ?? (isUnilateral ? 1 : 2)
     }
 }
 
@@ -498,17 +453,6 @@ extension LocalWorkoutSet {
             rir: remote.rir.map(FitnessNumber.string) ?? "",
             isCompleted: remote.status == "completed"
         )
-    }
-}
-
-enum FitnessDate {
-    static func string(_ date: Date) -> String {
-        JournalCoding.wholeSeconds.string(from: date)
-    }
-
-    static func parse(_ value: String?) -> Date? {
-        guard let value else { return nil }
-        return JournalCoding.wholeSeconds.date(from: value) ?? JournalCoding.fractionalSeconds.date(from: value)
     }
 }
 

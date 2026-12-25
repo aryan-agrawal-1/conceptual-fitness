@@ -23,7 +23,7 @@ struct RespiratoryRateDetailView: View {
             unit: "br/min",
             spokenUnit: "breaths per minute",
             eyebrow: "Overnight breathing",
-            accent: HealthTheme.respiratoryRate,
+            accent: HealthTheme.color(for: .respiratory),
             headline: {
                 metricRelationText(
                     $0,
@@ -42,15 +42,14 @@ struct RespiratoryRateDetailView: View {
             },
             chartTitle: { timeframe in
                 switch timeframe {
-                case .day: return "Respiratory rate"
-                case .week: return "Nightly respiratory rate"
+                case .day, .week: return "Nightly respiratory rate"
                 case .month: return "Daily respiratory rate"
                 case .year: return "Monthly respiratory rate"
                 }
             },
             line: MetricLineStyle(
                 color: .teal,
-                band: MetricLineBand(color: .teal),
+                band: .teal,
                 bounds: { $0.paddedBounds(minimumSpan: 4, padding: 0.22).roundedOutward(to: 1) },
                 text: { String(format: "%.1f", $0) }
             ),

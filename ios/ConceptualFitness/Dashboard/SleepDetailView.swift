@@ -29,9 +29,7 @@ struct SleepDetailView: View {
                 )
                 SleepContextPanel(context: detail.context, timeframe: timeframe)
                 if !detail.reasons.isEmpty {
-                    ScoreReasonsPanel(reasons: detail.reasons) { reason in
-                        reason.message ?? reason.code?.displayTitle ?? "Sleep changed."
-                    }
+                    ScoreReasonsPanel(reasons: detail.reasons)
                 }
             }
         }
@@ -53,7 +51,7 @@ private struct SleepSummaryPanel: View {
             value: sleepText,
             unit: "",
             caption: isDay ? dayTimeRange : "average sleep",
-            accent: HealthTheme.sleep,
+            accent: HealthTheme.color(for: .sleep),
             stats: [
                 MetricHeroStat(title: isDay ? "Sleep" : "Average", value: sleepText),
                 isDay
@@ -69,7 +67,7 @@ private struct SleepSummaryPanel: View {
                 unit: "",
                 caption: isDay ? "score" : "avg score",
                 progress: scoreProgress(summary.primaryValue),
-                tint: HealthTheme.sleep,
+                tint: HealthTheme.color(for: .sleep),
                 accessibilityLabel: "Sleep score \(summary.primaryValue?.clean ?? "no score")"
             ),
             accessibilityLabel: "Sleep \(sleepText)"
@@ -134,7 +132,6 @@ private struct SleepChartPanel: View {
             spacing: detail.chart.points.count > 20 ? 4 : 7,
             axisSpacing: 6,
             axisLabelHeight: 18,
-            axisLabelScale: 0.58,
             fullBarHeight: { $0 - 24 },
             targetFraction: targetFraction(maximum: maximumMinutes(\.durationMinutes)),
             readoutDetailScale: 1,
@@ -355,7 +352,7 @@ private struct StageLaneTimelineChart: View {
                 let clockRange = "\(point.startClock ?? "--") - \(point.endClock ?? "--")"
                 return ScoreReadoutText(
                     value: stageTitle(point.stage),
-                    detail: "\(clockRange) · \(stageDurationText(point.durationMinutes))"
+                    detail: "\(clockRange) · \(minutesText(point.durationMinutes))"
                 )
             },
             valueTint: stageColor(selectedPoint?.stage),
@@ -365,7 +362,6 @@ private struct StageLaneTimelineChart: View {
     }
 
     private func selectSegment(atX x: CGFloat, width: CGFloat) {
-        guard !timeline.items.isEmpty else { return }
         let clampedX = min(max(x, 0), width)
         let minute = Double(clampedX / width) * timeline.totalMinutes
         selectedIndex = timeline.items.enumerated().min { left, right in
@@ -402,7 +398,7 @@ private struct StageLaneSegment: View {
             }
             .shadow(color: stageColor(stage).opacity(isSelected ? 0.35 : 0.16), radius: isSelected ? 8 : 4, y: 2)
             .position(x: x + width / 2, y: layout.yCenter(for: stage))
-            .accessibilityLabel("\(stageTitle(stage)), \(point.startClock ?? "--") to \(point.endClock ?? "--"), \(stageDurationText(point.durationMinutes))")
+            .accessibilityLabel("\(stageTitle(stage)), \(point.startClock ?? "--") to \(point.endClock ?? "--"), \(minutesText(point.durationMinutes))")
     }
 }
 
@@ -497,20 +493,13 @@ private struct StageLaneBackdrop: View {
     }
 }
 
-private struct SleepStageTotal: Identifiable {
-    let stage: String
-    let minutes: Double
-
-    var id: String { stage }
-}
-
 private struct SleepStageTotalsPanel: View {
     let points: [SleepChartPoint]
 
-    private var items: [SleepStageTotal] {
+    private var items: [SleepStageSummary] {
         sleepStageLanes.map { lane in
-            SleepStageTotal(
-                stage: lane,
+            SleepStageSummary(
+                type: lane,
                 minutes: points.reduce(0) { total, point in
                     normalizedStage(point.stage) == lane ? total + (point.durationMinutes ?? 0) : total
                 }
@@ -527,14 +516,14 @@ private struct SleepStageTotalsPanel: View {
             ForEach(items) { item in
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(stageTitle(item.stage))
+                        Text(stageTitle(item.type))
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Spacer()
-                        Text(stageDurationText(item.minutes))
+                        Text(minutesText(item.minutes))
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(stageColor(item.stage))
+                            .foregroundStyle(stageColor(item.type))
                             .lineLimit(1)
                     }
 
@@ -543,14 +532,14 @@ private struct SleepStageTotalsPanel: View {
                             Capsule()
                                 .fill(.primary.opacity(0.07))
                             Capsule()
-                                .fill(stageColor(item.stage).gradient)
+                                .fill(stageColor(item.type).gradient)
                                 .frame(width: max(6, proxy.size.width * CGFloat(item.minutes / maxMinutes)))
                         }
                     }
                     .frame(height: 12)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(stageTitle(item.stage)), \(stageDurationText(item.minutes))")
+                .accessibilityLabel("\(stageTitle(item.type)), \(minutesText(item.minutes))")
             }
         }
     }
@@ -772,14 +761,10 @@ private struct SleepContextPanel: View {
             rows.append(("Strain-adjusted nights", "\(adjusted)"))
         }
         return rows + [
-            ("HRV", baselineText(context.hrvBaselineRelation)),
-            ("Resting HR", baselineText(context.rhrBaselineRelation)),
+            ("HRV", scoreBaselineText(context.hrvBaselineRelation)),
+            ("Resting HR", scoreBaselineText(context.rhrBaselineRelation)),
             ("Confidence", context.confidencePhase?.displayTitle)
         ]
-    }
-
-    private func baselineText(_ relation: String?) -> String? {
-        scoreBaselineText(relation) ?? relation?.displayTitle
     }
 }
 
@@ -793,14 +778,6 @@ private extension SleepChartPoint {
     var stageEnd: Double {
         offsetEndMinutes ?? stageStart + (durationMinutes ?? 0)
     }
-
-    func label(for timeframe: ScoreTimeframe) -> String {
-        dateLabel(for: timeframe) ?? stage?.displayTitle ?? "--"
-    }
-
-    func readoutLabel(for timeframe: ScoreTimeframe) -> String {
-        dateReadoutLabel(for: timeframe) ?? label(for: timeframe)
-    }
 }
 
 private func nightsText(met: Int?, slept: Int?) -> String {
@@ -809,18 +786,7 @@ private func nightsText(met: Int?, slept: Int?) -> String {
 }
 
 private func minutesText(_ minutes: Double?) -> String {
-    guard let minutes else { return "--" }
-    let rounded = Int(minutes)
-    return "\(rounded / 60)h \(String(format: "%02d", rounded % 60))m"
-}
-
-private func stageDurationText(_ minutes: Double?) -> String {
-    guard let minutes else { return "--" }
-    let rounded = Int(minutes)
-    if rounded < 60 {
-        return "\(rounded)m"
-    }
-    return minutesText(minutes)
+    minutes.map { DashboardFormatters.hoursAndMinutes(Int($0)) } ?? "--"
 }
 
 private func debtText(_ minutes: Double?) -> String {

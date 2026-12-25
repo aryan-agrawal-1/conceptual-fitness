@@ -3,11 +3,10 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import timedelta
-from functools import reduce
 from operator import attrgetter
 from statistics import mean
 
-from sqlalchemy import Text, and_, cast, func, select
+from sqlalchemy import and_, func, select
 
 from app.models import (
     DailyScore,
@@ -28,7 +27,6 @@ SAMPLE = MetricSample.__table__
 RAW_RECORD = RawHealthRecord.__table__
 WORKOUT = Workout.__table__
 ONE_MINUTE = timedelta(minutes=1)
-SQL_AVERAGE_TOLERANCE = 1e-9
 HEART_RATE_SOURCES = (
     (MINUTE_ROLLUP, MINUTE_ROLLUP.c.bucket_start, MINUTE_ROLLUP.c.avg_value),
     (SAMPLE, SAMPLE.c.observed_at, SAMPLE.c.value),
@@ -41,9 +39,6 @@ WORKOUT_COLUMNS = (
     WORKOUT.c.civil_date,
     WORKOUT.c.duration_seconds,
     WORKOUT.c.title,
-    WORKOUT.c.status,
-    WORKOUT.c.origin,
-    WORKOUT.c.awaiting_wearable,
     WORKOUT.c.raw_summary,
 )
 
@@ -91,9 +86,6 @@ def heart_rate_rows(session, user_id, workouts, table, observed_at, value):
             WORKOUT.c.id.label("workout_id"),
             observed_at.label("observed_at"),
             value.label("value"),
-            table.c.unit,
-            table.c.source_platform,
-            table.c.source_device,
         )
         .join(table, heart_rate_during_workouts(user_id, workouts, table, observed_at, value))
         .where(WORKOUT.c.id.in_([workout.id for workout in workouts]))
@@ -117,36 +109,19 @@ def heart_rate_during_workouts(user_id, workouts, table, observed_at, value):
 
 
 def heart_rate_stats_by_workout(session, user_id, workouts):
-    stats = from_first_heart_rate_source(heart_rate_aggregates, session, user_id, workouts)
-    ambiguous = [
-        workout
-        for workout in workouts
-        if workout.id in stats and rounding_is_ambiguous(stats[workout.id].average)
-    ]
-    for workout_id, samples in heart_rate_samples_by_workout(session, user_id, ambiguous).items():
-        stats[workout_id] = heart_rate_stats(samples)
-    return stats
+    return from_first_heart_rate_source(heart_rate_aggregates, session, user_id, workouts)
 
 
 def heart_rate_aggregates(session, user_id, workouts, table, observed_at, value):
     if not workouts:
         return {}
-    aggregates = [func.avg(value), func.min(value), func.max(value), func.count(value)]
-    packed_stats = (
-        select(reduce(lambda packed, item: packed + " " + item, [cast(item, Text) for item in aggregates]))
-        .where(heart_rate_during_workouts(user_id, workouts, table, observed_at, value))
-        .correlate(WORKOUT)
-        .scalar_subquery()
-    )
     rows = session.execute(
-        select(WORKOUT.c.id, packed_stats).where(WORKOUT.c.id.in_([workout.id for workout in workouts]))
+        select(WORKOUT.c.id, func.avg(value), func.min(value), func.max(value), func.count(value))
+        .join(table, heart_rate_during_workouts(user_id, workouts, table, observed_at, value))
+        .where(WORKOUT.c.id.in_([workout.id for workout in workouts]))
+        .group_by(WORKOUT.c.id)
     ).all()
-    stats = {}
-    for workout_id, packed in rows:
-        if packed is not None:
-            average, minimum, maximum, count = packed.split()
-            stats[workout_id] = HeartRateStats(float(average), float(minimum), float(maximum), int(count))
-    return stats
+    return {workout_id: HeartRateStats(*stats) for workout_id, *stats in rows}
 
 
 def heart_rate_stats(samples):
@@ -154,10 +129,6 @@ def heart_rate_stats(samples):
     if not values:
         return HeartRateStats()
     return HeartRateStats(mean(values), min(values), max(values), len(values))
-
-
-def rounding_is_ambiguous(value):
-    return round(value - SQL_AVERAGE_TOLERANCE, 2) != round(value + SQL_AVERAGE_TOLERANCE, 2)
 
 
 def interval_overlaps_workout(user_id, metric):
@@ -187,13 +158,6 @@ def zone_intervals_by_workout(session, user_id, workouts):
     for row in rows:
         intervals[row.id].append(row)
     return intervals
-
-
-def activity_totals_by_workout(session, user_id, workouts, metric):
-    totals = minute_totals_by_workout(session, user_id, workouts, metric)
-    unmatched = [workout for workout in workouts if workout.id not in totals]
-    totals.update(interval_totals_by_workout(session, user_id, unmatched, metric))
-    return totals
 
 
 def minute_totals_by_workout(session, user_id, workouts, metric):
@@ -226,24 +190,6 @@ def minute_totals_by_workout(session, user_id, workouts, metric):
         (workout_id, start, end, bucket_start, bucket_start + ONE_MINUTE, value)
         for workout_id, start, end, bucket_start, value in rows
     )
-
-
-def interval_totals_by_workout(session, user_id, workouts, metric):
-    if not workouts:
-        return {}
-    rows = session.execute(
-        select(
-            WORKOUT.c.id,
-            WORKOUT.c.start_time,
-            WORKOUT.c.end_time,
-            INTERVAL.c.start_time,
-            INTERVAL.c.end_time,
-            INTERVAL.c.value,
-        )
-        .join(INTERVAL, interval_overlaps_workout(user_id, metric))
-        .where(WORKOUT.c.id.in_([workout.id for workout in workouts]))
-    ).all()
-    return overlapping_totals(rows)
 
 
 def overlapping_totals(rows):

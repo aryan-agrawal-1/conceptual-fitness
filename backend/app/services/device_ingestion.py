@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass
 from datetime import date, datetime
+from typing import Annotated, Any, Literal
 
+from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, field_validator, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -36,22 +39,54 @@ logger = logging.getLogger(__name__)
 
 APPLE_HEALTH_PROVIDER = "apple_health"
 APPLE_HEALTH_DATA_TYPES = ROLLUP_DATA_TYPES | SAMPLE_MAPPINGS.keys() | {SLEEP_ANALYSIS, WORKOUT}
-PHASES = frozenset({"current", "historical"})
+RecordId = Annotated[str, StringConstraints(min_length=1, max_length=64)]
+ShortText = Annotated[str, StringConstraints(max_length=255)]
 
 
 class DeviceIngestionError(RuntimeError):
     pass
 
 
-@dataclass(frozen=True)
-class DeviceBatch:
-    data_type: str
-    phase: str
+class DeviceSampleSource(BaseModel):
+    bundle_id: ShortText | None = None
+    name: ShortText | None = None
+    device_name: ShortText | None = None
+    device_model: ShortText | None = None
+    product_type: ShortText | None = None
+
+
+class DeviceSample(BaseModel):
+    id: RecordId
+    start: AwareDatetime
+    end: AwareDatetime
+    value: float | None = Field(default=None, allow_inf_nan=False)
+    unit: Annotated[str, StringConstraints(max_length=32)] | None = None
+    category_value: int | None = None
+    source: DeviceSampleSource | None = None
+    metadata: dict[ShortText, str | float | int | bool] = Field(default_factory=dict, max_length=50)
+    workout: dict[ShortText, str | float | int | bool | None] | None = Field(default=None, max_length=50)
+
+    @model_validator(mode="after")
+    def ends_after_start(self) -> DeviceSample:
+        if self.end < self.start:
+            raise ValueError("end must not be before start")
+        return self
+
+    @field_validator("metadata", "workout")
+    @classmethod
+    def finite_numbers(cls, values: dict[str, Any] | None) -> dict[str, Any] | None:
+        if values and any(isinstance(value, float) and not math.isfinite(value) for value in values.values()):
+            raise ValueError("numbers must be finite")
+        return values
+
+
+class DeviceBatch(BaseModel):
+    data_type: Annotated[str, StringConstraints(max_length=80)]
+    phase: Literal["current", "historical"]
     range_start: date
     range_end: date
-    samples: list[dict] = field(default_factory=list)
-    deleted_ids: list[str] = field(default_factory=list)
-    anchor: str | None = None
+    samples: list[DeviceSample] = Field(default_factory=list, max_length=1000)
+    deleted_ids: list[RecordId] = Field(default_factory=list, max_length=1000)
     final: bool = False
 
 
@@ -104,12 +139,13 @@ async def connect_apple_health(session: Session, user: User) -> HealthConnection
 def ingest_device_batch(session: Session, connection: HealthConnection, batch: DeviceBatch) -> DeviceBatchResult:
     if batch.data_type not in APPLE_HEALTH_DATA_TYPES:
         raise DeviceIngestionError("Unsupported data type")
-    if batch.phase not in PHASES or batch.range_start > batch.range_end:
+    if batch.range_start > batch.range_end:
         raise DeviceIngestionError("Invalid sync window")
 
     profile = get_or_create_profile(session, connection.user_id)
     affected_dates: set[date] = set()
-    sample_ids = [sample["id"] for sample in batch.samples]
+    samples = [sample.model_dump(mode="json", exclude_none=True) for sample in batch.samples]
+    sample_ids = [sample["id"] for sample in samples]
     tombstoned = set(
         session.scalars(
             select(DeletedDeviceRecord.source_record_id).where(
@@ -131,7 +167,7 @@ def ingest_device_batch(session: Session, connection: HealthConnection, batch: D
 
     stored = unchanged = ignored = 0
     changed_records: list[RawHealthRecord] = []
-    for sample in batch.samples:
+    for sample in samples:
         if sample["id"] in tombstoned:
             ignored += 1
             continue
@@ -197,9 +233,8 @@ def ingest_device_batch(session: Session, connection: HealthConnection, batch: D
     )
 
     progress = progress_for(session, connection, batch)
-    progress.samples_received += len(batch.samples)
+    progress.samples_received += len(samples)
     progress.deletions_received += len(batch.deleted_ids)
-    progress.anchor = batch.anchor or progress.anchor
     if affected_dates:
         pending = affected_dates | {
             day for day in (progress.pending_rebuild_start, progress.pending_rebuild_end) if day
@@ -213,7 +248,6 @@ def ingest_device_batch(session: Session, connection: HealthConnection, batch: D
             rebuild_range = (progress.pending_rebuild_start, progress.pending_rebuild_end)
         if batch.phase == "current":
             connection.last_sync_at = utcnow()
-            session.add(connection)
     session.add(progress)
     session.commit()
     logger.info(
@@ -240,7 +274,6 @@ def ingest_device_batch(session: Session, connection: HealthConnection, batch: D
 def mark_rebuild_queued(session: Session, progress: DeviceSyncProgress) -> None:
     progress.pending_rebuild_start = None
     progress.pending_rebuild_end = None
-    session.add(progress)
     session.commit()
 
 
@@ -266,11 +299,3 @@ def progress_for(session: Session, connection: HealthConnection, batch: DeviceBa
         progress.completed_at = None
     progress.status = SyncStatus.running
     return progress
-
-
-def device_progress(session: Session, connection: HealthConnection) -> list[DeviceSyncProgress]:
-    return session.scalars(
-        select(DeviceSyncProgress)
-        .where(DeviceSyncProgress.connection_id == connection.id)
-        .order_by(DeviceSyncProgress.phase, DeviceSyncProgress.data_type)
-    ).all()

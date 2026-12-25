@@ -17,7 +17,6 @@ struct BaselineMetricPresentation {
     let status: (MetricDisplayPoint) -> MetricStatus
     var markColor: ((MetricDisplayPoint) -> Color)?
     let legend: [MetricStatus]
-    var showsDayPattern = false
     let explanation: MetricExplanationPanel
     var context: BaselineMetricContext?
 }
@@ -65,12 +64,7 @@ struct BaselineMetricScreen: View {
                     timeframe: timeframe
                 )
                 if let context = presentation.context {
-                    DetailSection(
-                        title: context.title,
-                        systemImage: context.systemImage,
-                        spacing: 12,
-                        cornerRadius: 18
-                    ) {
+                    ScoreSection(title: context.title, systemImage: context.systemImage) {
                         MetricSummaryRows(rows: context.rows(detail, points, timeframe))
                     }
                 }
@@ -137,9 +131,7 @@ private struct BaselineChartPanel: View {
             )
         } emptyState: {
             Text("No \(presentation.dataName) data was detected for this timeframe.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 160, alignment: .center)
+                .chartEmptyMessage(minHeight: 160)
         }
     }
 }
@@ -150,18 +142,13 @@ private struct BaselinePatternPanel: View {
     let timeframe: ScoreTimeframe
 
     var body: some View {
-        DetailSection(
-            title: timeframe == .day ? "Pattern" : "\(timeframe.title) Pattern",
-            systemImage: "square.grid.3x3"
-        ) {
+        DetailSection(title: "\(timeframe.title) Pattern", systemImage: "square.grid.3x3") {
             if points.isEmpty {
                 Text("No \(presentation.dataName) data was detected for this timeframe.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                if timeframe != .day || presentation.showsDayPattern {
-                    MetricPatternDots(dots: points.map(dot), timeframe: timeframe)
-                }
+                MetricPatternDots(dots: points.map(dot), timeframe: timeframe)
                 MetricLegend(items: presentation.legend)
             }
         }
@@ -189,6 +176,7 @@ extension BaselineMetricSummary {
     }
 
     func wholeRangeText(unit: String) -> String? {
-        metricHeroWholeRangeText(lower: baselineLowerBound, upper: baselineUpperBound, unit: unit)
+        guard let baselineLowerBound, let baselineUpperBound else { return nil }
+        return "\(Int(baselineLowerBound.rounded()))-\(Int(baselineUpperBound.rounded())) \(unit)"
     }
 }

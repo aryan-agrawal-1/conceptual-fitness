@@ -65,14 +65,12 @@ struct HealthConnectionStatus: Codable, Equatable {
     let status: HealthConnectionState
     let connectedAt: String?
     let lastSyncAt: String?
-    let lastError: String?
 
     enum CodingKeys: String, CodingKey {
         case provider
         case status
         case connectedAt = "connected_at"
         case lastSyncAt = "last_sync_at"
-        case lastError = "last_error"
     }
 }
 
@@ -93,15 +91,12 @@ enum AuthError: Error {
 }
 
 enum SensitiveActionError: LocalizedError {
-    case cancelled
     case secureEnclaveUnavailable
     case authenticationUnavailable
     case signingKeyUnavailable
 
     var errorDescription: String? {
         switch self {
-        case .cancelled:
-            nil
         case .secureEnclaveUnavailable:
             "Face ID or device passcode confirmation requires a physical device with Secure Enclave support."
         case .authenticationUnavailable:

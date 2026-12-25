@@ -222,14 +222,6 @@ private struct AccountExportClient {
         let deviceID: String
         let localInsights: [DailyInsightExport]
         let localJournal: JournalPush?
-
-        enum CodingKeys: String, CodingKey {
-            case categories
-            case sensitiveActionGrant = "sensitive_action_grant"
-            case deviceID = "device_id"
-            case localInsights = "local_insights"
-            case localJournal = "local_journal"
-        }
     }
 }
 

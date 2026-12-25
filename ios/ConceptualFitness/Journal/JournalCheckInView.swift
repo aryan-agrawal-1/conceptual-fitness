@@ -26,17 +26,6 @@ struct JournalRowPanel: View {
     }
 }
 
-struct JournalSectionTitle: View {
-    let title: String
-
-    var body: some View {
-        Text(title)
-            .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-            .padding(.horizontal, 4).padding(.top, 4)
-            .accessibilityAddTraits(.isHeader)
-    }
-}
-
 struct JournalCheckInView: View {
     @ObservedObject var store: JournalStore
     @ObservedObject var reminders: JournalReminders
@@ -119,11 +108,11 @@ struct JournalCheckInView: View {
             }
             if !screen.pinned.isEmpty { panel(screen.pinned) }
             ForEach(screen.privatePinned) { section in
-                JournalSectionTitle(title: section.title)
+                SectionTitle(title: section.title)
                 panel(section.behaviours)
             }
             if !screen.topUp.isEmpty {
-                JournalSectionTitle(title: "To reach five")
+                SectionTitle(title: "To reach five")
                 panel(screen.topUp)
             }
         }

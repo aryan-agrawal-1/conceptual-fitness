@@ -179,7 +179,6 @@ enum DeviceModels {
     private static let bakedName = "Devices"
     private static let lightingName = "lighting"
 
-    @discardableResult
     static func prepare() -> Task<PreparedDevices, Never> {
         if let preparation { return preparation }
         let task = Task { @MainActor in

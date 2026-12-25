@@ -132,6 +132,20 @@ final class WorkoutSavingTests: XCTestCase {
         XCTAssertEqual(makeStore().draftStatus, .saved)
     }
 
+    func testDiscardingAPastWorkoutNeverReachesTheServer() async throws {
+        let store = makeStore()
+        XCTAssertTrue(store.startWorkout(at: Date(timeIntervalSinceNow: -86_400), retrospective: true))
+        store.updateDraft { $0.notes = "Heavy" }
+        await store.syncNow()
+
+        let isDiscarded = await store.discardDraft()
+
+        XCTAssertTrue(isDiscarded)
+        XCTAssertNil(store.draft)
+        XCTAssertEqual(AuthStubProtocol.count(workouts), 0)
+        XCTAssertEqual(AuthStubProtocol.count(workout), 0)
+    }
+
     func testAnEditDuringASaveIsNotReportedAsSaved() async throws {
         let store = try await startedStore()
         AuthStubProtocol.respond(to: "PUT \(workout)", status: 200, body: saved(revision: 2), delay: 0.2)
@@ -181,7 +195,7 @@ final class WorkoutSavingTests: XCTestCase {
             "editor_id": try XCTUnwrap(draft.editorID),
             "workout_type": "strength",
             "title": "Push",
-            "start_time": FitnessDate.string(draft.startTime),
+            "start_time": DashboardFormatters.internetDateTime.string(from: draft.startTime),
             "timezone": TimeZone.current.identifier,
             "status": "active",
             "session_rpe": 7,
@@ -202,7 +216,7 @@ final class WorkoutSavingTests: XCTestCase {
             "duration_seconds": 45, "distance_meters": 30,
         ]
         let loads: [[String: Any]] = [
-            ["load_value": 20, "status": "completed", "completed_at": FitnessDate.string(draft.startTime)],
+            ["load_value": 20, "status": "completed", "completed_at": DashboardFormatters.internetDateTime.string(from: draft.startTime)],
             ["load_value": 40, "load_per_implement": 20, "implement_count": 2],
             ["load_value": 20, "load_per_implement": 20, "implement_count": 1, "side_count": 2],
             ["assistance_kg": 20],
@@ -517,15 +531,9 @@ final class WorkoutSavingTests: XCTestCase {
     }
 
     private func makeAuthStore() -> AuthStore {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [AuthStubProtocol.self]
         let keychain = MemoryKeychain()
         keychain.refreshToken = "refresh"
-        return AuthStore(
-            baseURL: URL(string: "http://auth.test")!,
-            session: URLSession(configuration: configuration),
-            keychain: keychain
-        )
+        return .stubbed(keychain: keychain)
     }
 
     private func saved(revision: Int, status: String = "active", exercises: [String] = []) -> String {

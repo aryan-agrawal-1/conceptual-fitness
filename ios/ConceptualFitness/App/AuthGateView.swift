@@ -9,8 +9,6 @@ struct AuthGateView: View {
         if LaunchArguments.contains("-FitnessTestSession"),
            let userID = ProcessInfo.processInfo.environment["FITNESS_TEST_USER_ID"] {
             AppShellView(authStore: authStore, session: .fitnessTest(userID: userID))
-        } else if LaunchArguments.contains("-skipAuthForWeatherDebug") {
-            AppShellView(authStore: authStore, session: .preview)
         } else {
             authContent
         }
@@ -267,11 +265,10 @@ private extension AuthSession {
                 provider: "google_health",
                 status: .connected,
                 connectedAt: nil,
-                lastSyncAt: nil,
-                lastError: nil
+                lastSyncAt: nil
             ),
             profile: AuthProfileStatus(
-                onboardingCompletedAt: FitnessDate.string(Date().addingTimeInterval(-30 * 86400)),
+                onboardingCompletedAt: DashboardFormatters.internetDateTime.string(from: Date().addingTimeInterval(-30 * 86400)),
                 weatherEnabled: false
             )
         )

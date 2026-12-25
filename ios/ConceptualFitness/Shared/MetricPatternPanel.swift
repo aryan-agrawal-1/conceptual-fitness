@@ -14,12 +14,8 @@ struct MetricPatternDots: View {
 
     var body: some View {
         switch timeframe {
-        case .day:
-            HStack(spacing: 9) {
-                ForEach(dots, content: dotView)
-            }
-        case .week, .year:
-            HStack(spacing: timeframe == .week ? 9 : 8) {
+        case .day, .week, .year:
+            HStack(spacing: timeframe == .year ? 8 : 9) {
                 ForEach(dots) { dot in
                     dotView(dot)
                         .frame(maxWidth: .infinity)
@@ -52,10 +48,9 @@ struct MetricPatternDots: View {
 
 struct MetricLegend: View {
     let items: [MetricStatus]
-    var spacing: CGFloat = 12
 
     var body: some View {
-        HStack(spacing: spacing) {
+        HStack(spacing: 12) {
             ForEach(items) { item in
                 HStack(spacing: 5) {
                     Circle()
