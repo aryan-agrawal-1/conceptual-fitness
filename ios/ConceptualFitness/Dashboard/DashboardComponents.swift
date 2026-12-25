@@ -3,6 +3,7 @@ import SwiftUI
 struct WeatherStatusChip: View {
     let title: String
     let systemImage: String
+    let color: Color
     @Binding var isPresented: Bool
 
     var body: some View {
@@ -11,7 +12,7 @@ struct WeatherStatusChip: View {
         } label: {
             Image(systemName: systemImage)
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(.primary.opacity(0.76))
+                .foregroundStyle(color)
                 .frame(width: 38, height: 38)
                 .glassControlSurface(cornerRadius: 19)
         }
@@ -46,6 +47,7 @@ struct DailyBriefCard: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(status.color.opacity(0.12), in: Capsule())
+                    .background(HealthTheme.card.opacity(0.7), in: Capsule())
             }
 
             HStack(alignment: .top, spacing: 12) {

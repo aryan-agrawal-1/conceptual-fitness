@@ -19,6 +19,7 @@ struct DashboardView: View {
     @State private var dashboardFailureMessage: String?
     @State private var isPullRefreshing = false
     @State private var skyBehindBar = true
+    @Environment(\.colorScheme) private var colorScheme
     @State private var reloadRevision = 0
     #if DEBUG
     @State private var showsWeatherLab = false
@@ -96,7 +97,9 @@ struct DashboardView: View {
                         ProfileView(store: profileStore, coordinator: syncCoordinator, authStore: authStore, userID: userID,
                                     journalReminders: journalReminders)
                     }
-                } label: { Image(systemName: "person.crop.circle") }
+                } label: {
+                    Image(systemName: "person.crop.circle").foregroundStyle(barIconColor)
+                }
                 .accessibilityLabel("Profile")
             }
             ToolbarItem(placement: .principal) {
@@ -118,7 +121,7 @@ struct DashboardView: View {
                 Button {
                     showsWeatherLab = true
                 } label: {
-                    Image(systemName: "slider.horizontal.3")
+                    Image(systemName: "slider.horizontal.3").foregroundStyle(barIconColor)
                 }
                 .accessibilityLabel("Weather Lab")
             }
@@ -244,6 +247,7 @@ struct DashboardView: View {
                         WeatherStatusChip(
                             title: weather.locationName ?? "Weather preview",
                             systemImage: locationProvider.location == nil ? "location.slash" : "location.fill",
+                            color: colorScheme == .dark ? heroTextColor : .primary.opacity(0.76),
                             isPresented: $showsLocation
                         )
                     }
@@ -342,6 +346,10 @@ struct DashboardView: View {
     private var heroTextColor: Color {
         guard usesWeatherBackground else { return HealthTheme.ink }
         return weather.isDay || weather.isNearSunriseOrSunset ? Color.black.opacity(0.84) : Color.white
+    }
+
+    private var barIconColor: Color {
+        colorScheme == .dark && usesWeatherBackground && skyBehindBar ? heroTextColor : HealthTheme.color(for: .activity)
     }
 
     private var usesWeatherBackground: Bool {
