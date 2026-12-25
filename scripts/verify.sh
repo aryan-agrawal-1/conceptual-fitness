@@ -265,6 +265,9 @@ open_app() {
   user_id=$(session_value app_user_id)
   simulator=$(find_simulator)
   [ -n "$simulator" ] || fail "No installed simulator is called $simulator_name"
+  if [ -z "${HEAVY_WORK_QUEUED:-}" ]; then
+    exec "$checkout/scripts/one-at-a-time.py" "$checkout/scripts/verify.sh" open "$@"
+  fi
 
   xcodebuild build -quiet \
     -project "$checkout/ios/ConceptualFitness.xcodeproj" \

@@ -21,6 +21,7 @@ scripts/verify.sh stop
 - `api PATH` signs in for you and passes extra arguments to curl. Quote paths that contain `?` or `&`.
 - `open` builds the app and installs it as a separate app called Verify. Pass launch arguments to land on a screen: `-OpenFitnessTab`, `-OpenInsightsTab`, `-OpenInsightsTab -OpenPatterns`, `-OpenFitnessTab -OpenWorkoutEditor`.
 - `open` uses the newest installed iPhone 17. Set `VERIFY_SIMULATOR` to a name or UDID to use another. Open the simulator panel first. If another session or an `xcodebuild test` run is using simulators, wait for it to finish instead of booting one more: three at once overload the Mac.
+- `check.sh` and `open` run one at a time across all worktrees, at low priority. "Waiting for other heavy work" means another one is running: leave it to finish. Run any other full build or test suite as `scripts/one-at-a-time.py COMMAND` so it takes its turn too.
 - The daily check-in opens over the dashboard. Tap Not now to see the numbers.
 - Logs are in `tmp/verify/logs` in the main checkout.
 
