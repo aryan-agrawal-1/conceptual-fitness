@@ -327,6 +327,40 @@ async def test_a_sync_reads_the_whole_local_day(
     }
 
 
+@pytest.mark.asyncio
+async def test_evening_heart_rate_is_kept_west_of_utc(session, account, skip_rebuilds) -> None:
+    zone = ZoneInfo("America/Los_Angeles")
+    set_timezone(session, account, zone.key)
+    start = datetime.combine(JUNE_18, time.min, zone).astimezone(UTC)
+    readings = [start + timedelta(hours=hour) for hour in range(72)]
+    client = FakeHealthClient(
+        lambda call: [
+            (
+                [
+                    {
+                        "heartRate": {
+                            "beatsPerMinute": 60,
+                            "sampleTime": {
+                                "physicalTime": observed_at.isoformat(),
+                                "civilTime": civil(observed_at.astimezone(zone).date()),
+                            },
+                        }
+                    }
+                    for observed_at in readings
+                ],
+                None,
+            )
+        ]
+    )
+
+    last_day = JUNE_18 + timedelta(days=2)
+    await sync_days(
+        session, account, client, JUNE_18, last_day, "heart-rate", now=start + timedelta(hours=72)
+    )
+
+    assert len(rows_of(session, MetricMinuteRollup, "heart_rate")) == len(readings)
+
+
 def test_current_sync_requests_last_night_east_of_utc(
     session, account, api, monkeypatch, recorded_sync
 ) -> None:
