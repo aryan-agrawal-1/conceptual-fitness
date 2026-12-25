@@ -3,7 +3,7 @@ set -euo pipefail
 
 checkout=$(cd "$(dirname "$0")/.." && pwd)
 backend=$checkout/backend
-python=$backend/.venv/bin/python
+source "$checkout/scripts/install_backend.sh"
 main_checkout=$(cd "$checkout" && cd "$(git rev-parse --git-common-dir)/.." && pwd)
 export LC_ALL=C
 state=$main_checkout/tmp/verify
@@ -71,7 +71,7 @@ use_test_settings() {
 postgres() {
   local command=$1
   shift
-  "$postgres_bin/$command" --host 127.0.0.1 --port "$postgres_port" --username verify "$@"
+  PGOPTIONS="-c client_min_messages=warning" "$postgres_bin/$command" --host 127.0.0.1 --port "$postgres_port" --username verify "$@"
 }
 
 start_postgres() {
@@ -134,16 +134,6 @@ stop_postgres() {
   fi
 }
 
-install_backend() {
-  if [ ! -x "$python" ]; then
-    "${PYTHON:-python3}" -m venv "$backend/.venv"
-  fi
-  if ! cmp -s "$backend/pyproject.toml" "$backend/.venv/.check-dependencies"; then
-    (cd "$backend" && "$python" -m pip install --quiet --disable-pip-version-check -e ".[dev]")
-    cp "$backend/pyproject.toml" "$backend/.venv/.check-dependencies"
-  fi
-}
-
 account() {
   (cd "$backend" && PYTHONPATH=. "$python" scripts/verify_account.py "$@")
 }
@@ -173,7 +163,7 @@ start() {
   start_redis
 
   local database=verify_$kind
-  postgres dropdb --if-exists --force "$database" 2>/dev/null
+  postgres dropdb --if-exists --force "$database"
   if [ "$kind" = real ]; then
     postgres createdb --template real_source "$database" 2>/dev/null ||
       fail "There is no copy of the real database yet. Ask the owner to run copy-real."
@@ -204,7 +194,7 @@ copy_real() {
   stop_services
   install_backend
   start_postgres
-  postgres dropdb --if-exists --force real_incoming 2>/dev/null
+  postgres dropdb --if-exists --force real_incoming
   postgres createdb real_incoming
   PGOPTIONS="-c default_transaction_read_only=on" "$postgres_bin/pg_dump" \
     --dbname "$source_url" --format custom --no-owner --no-privileges \
@@ -218,7 +208,7 @@ copy_real() {
 
   use_test_settings real_incoming
   JOURNAL_ENCRYPTION_KEY="$JOURNAL_ENCRYPTION_KEY,$source_journal_key" account strip-secrets
-  postgres dropdb --if-exists --force real_source 2>/dev/null
+  postgres dropdb --if-exists --force real_source
   postgres psql --quiet --dbname postgres \
     --command "ALTER DATABASE real_incoming RENAME TO real_source"
   echo "Copied. The real database was only read."

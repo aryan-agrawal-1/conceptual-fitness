@@ -1,3 +1,19 @@
+x-backend: &backend
+  build:
+    context: ./backend
+  env_file:
+    - ./backend/.env
+  environment:
+    DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in your env file}
+    REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
+  volumes:
+    - ./backend:/app
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_started
+
 services:
   postgres:
     image: postgres:16
@@ -21,13 +37,7 @@ services:
       - "${REDIS_PORT:-6379}:6379"
 
   api:
-    build:
-      context: ./backend
-    env_file:
-      - ./backend/.env
-    environment:
-      DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in your env file}
-      REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
+    <<: *backend
     command: >
       sh -c "uvicorn app.main:app
       --host $${APP_HOST:-0.0.0.0}
@@ -35,47 +45,14 @@ services:
       $${UVICORN_RELOAD_FLAG:-}"
     ports:
       - "${API_PORT:-8000}:8000"
-    volumes:
-      - ./backend:/app
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_started
 
   worker:
-    build:
-      context: ./backend
-    env_file:
-      - ./backend/.env
-    environment:
-      DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in your env file}
-      REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
+    <<: *backend
     command: celery -A app.tasks.celery_app worker --loglevel=info
-    volumes:
-      - ./backend:/app
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_started
 
   beat:
-    build:
-      context: ./backend
-    env_file:
-      - ./backend/.env
-    environment:
-      DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in your env file}
-      REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
+    <<: *backend
     command: celery -A app.tasks.celery_app beat --loglevel=info
-    volumes:
-      - ./backend:/app
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_started
 
 volumes:
   postgres_data:

@@ -1,19 +1,10 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-cd "$(dirname "$0")/../backend" || exit 1
-
-python=.venv/bin/python
-installed_marker=.venv/.check-dependencies
-
-if [ ! -x "$python" ]; then
-  "${PYTHON:-python3}" -m venv .venv || exit 1
-fi
-
-if ! cmp -s pyproject.toml "$installed_marker"; then
-  "$python" -m pip install --quiet --disable-pip-version-check -e ".[dev]" || exit 1
-  cp pyproject.toml "$installed_marker"
-fi
+backend=$(cd "$(dirname "$0")/../backend" && pwd) || exit 1
+source "$backend/../scripts/install_backend.sh"
+install_backend || exit 1
+cd "$backend" || exit 1
 
 failed_checks=()
 
