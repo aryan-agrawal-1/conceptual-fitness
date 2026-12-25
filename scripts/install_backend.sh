@@ -2,13 +2,17 @@
 python=$backend/.venv/bin/python
 
 install_backend() {
-  local uv
+  local uv base_python
   uv=$(command -v uv || true)
   if [ ! -x "$python" ]; then
+    base_python=$(command -v "${PYTHON:-python3}") || {
+      echo "${PYTHON:-python3} is not installed" >&2
+      return 1
+    }
     if [ -n "$uv" ]; then
-      "$uv" venv --quiet --seed --python "$(command -v "${PYTHON:-python3}")" "$backend/.venv" || return 1
+      UV_VENV_CLEAR=1 "$uv" venv --quiet --seed --python "$base_python" "$backend/.venv" || return 1
     else
-      "${PYTHON:-python3}" -m venv "$backend/.venv" || return 1
+      "$base_python" -m venv "$backend/.venv" || return 1
     fi
   fi
   if ! cmp -s "$backend/pyproject.toml" "$backend/.venv/.check-dependencies"; then
