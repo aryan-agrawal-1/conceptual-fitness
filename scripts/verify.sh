@@ -11,6 +11,7 @@ derived_data=$checkout/tmp/verify/derived-data
 logs=$state/logs
 session_file=$state/session.json
 owner_file=$state/checkout
+database_file=$state/database
 
 api_port=8010
 postgres_port=54329
@@ -24,6 +25,7 @@ started_simulator_file=$state/simulator
 usage() {
   cat <<'USAGE'
 scripts/verify.sh start [test|real]   start a fresh backend with a signed-in account
+scripts/verify.sh restart             load changed backend code, keeping the data and the open app
 scripts/verify.sh api PATH [CURL...]  call the backend as that account
 scripts/verify.sh open [ARGUMENT...]  build the app and open it as that account
 scripts/verify.sh copy-real           replace the local copy of the real database
@@ -106,9 +108,11 @@ stop_process() {
   [ -f "$pid_file" ] || return 0
   local pid
   pid=$(cat "$pid_file")
-  if ps -p "$pid" -o command= | grep -qE 'uvicorn|celery|redis-server'; then
-    kill "$pid"
-    while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+  if ps -ww -p "$pid" -o command= | grep -qE 'uvicorn|celery|redis-server'; then
+    kill -STOP "$pid" 2>/dev/null || true
+    pkill -KILL -P "$pid" || true
+    kill -KILL "$pid" 2>/dev/null || true
+    while ps -p "$pid" -o stat= | grep -q '^[^Z]'; do sleep 0.1; done
   fi
   rm -f "$pid_file"
 }
@@ -126,7 +130,7 @@ stop_services() {
   stop_process api
   stop_process worker
   stop_process redis
-  rm -f "$session_file" "$owner_file"
+  rm -f "$session_file" "$owner_file" "$database_file"
 }
 
 stop_simulator() {
@@ -148,17 +152,44 @@ account() {
 
 wait_for_api() {
   local attempt
-  for attempt in {1..60}; do
+  for attempt in {1..300}; do
     if ! kill -0 "$(cat "$state/api.pid")" 2>/dev/null; then
       break
     fi
     if curl --silent --fail --output /dev/null "$api_url/healthz"; then
       return
     fi
-    sleep 0.5
+    sleep 0.1
   done
   tail -20 "$logs/api.log" >&2
   fail "The backend did not start"
+}
+
+migrate() {
+  (cd "$backend" && "$python" -m alembic upgrade head >"$logs/migrations.log" 2>&1) ||
+    fail "Migrations failed, see $logs/migrations.log"
+}
+
+start_backend() {
+  start_process api "$python" -m uvicorn app.main:app --host 127.0.0.1 --port "$api_port"
+  start_process worker "$python" -m celery -A app.tasks.celery_app worker \
+    --loglevel info --concurrency 1
+  wait_for_api
+}
+
+restart() {
+  [ -f "$database_file" ] && [ "$(cat "$owner_file")" = "$checkout" ] ||
+    fail "Run scripts/verify.sh start first"
+  stop_process api
+  stop_process worker
+  stop_process redis
+  install_backend
+  start_postgres
+  start_redis
+  use_test_settings "$(cat "$database_file")"
+  migrate
+  start_backend
+  echo "Restarted with the same data at $api_url, logs in $logs"
 }
 
 start() {
@@ -180,14 +211,11 @@ start() {
   fi
 
   use_test_settings "$database"
-  (cd "$backend" && "$python" -m alembic upgrade head >"$logs/migrations.log" 2>&1) ||
-    fail "Migrations failed, see $logs/migrations.log"
+  migrate
   account "$kind" "$session_file"
+  echo "$database" >"$database_file"
 
-  start_process api "$python" -m uvicorn app.main:app --host 127.0.0.1 --port "$api_port"
-  start_process worker "$python" -m celery -A app.tasks.celery_app worker \
-    --loglevel info --concurrency 1
-  wait_for_api
+  start_backend
   echo "Ready with the $kind account at $api_url, logs in $logs"
 }
 
@@ -282,6 +310,7 @@ command=${1:-}
 [ $# -eq 0 ] || shift
 case $command in
   start) start "$@" ;;
+  restart) restart ;;
   api) call_api "$@" ;;
   open) open_app "$@" ;;
   copy-real) copy_real ;;
