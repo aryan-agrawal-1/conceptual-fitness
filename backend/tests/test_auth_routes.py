@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from app.core.security import token_digest
 from app.main import app
 from app.models import (
     AppAccessToken,
@@ -16,7 +17,7 @@ from app.models import (
     OAuthState,
     User,
 )
-from app.services.app_auth import create_app_auth_code, device_id_digest
+from app.services.app_auth import create_app_auth_code
 from app.services.device_keys import auth_code_transcript, sensitive_action_transcript
 from app.services.oauth import CONNECT_HEALTH, create_authorization_url
 from tests.oauth_fakes import FakeGoogleClient, state_from
@@ -29,7 +30,7 @@ def _app_code(session, user: User, device_key=None) -> str:
     return create_app_auth_code(
         session,
         user_id=user.id,
-        device_id_hash=device_id_digest(DEVICE_ID),
+        device_id_hash=token_digest(DEVICE_ID),
         device_public_key=device_key.public_key if device_key else None,
     )
 

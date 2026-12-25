@@ -124,7 +124,7 @@ def test_concurrent_edits_converge_independent_of_delivery_order(session, owner,
     assert len(client.get("/journal/changes").json()["changes"]) == 2
 
 
-def test_sensitive_consent_normalization_missingness_and_no_provider_impersonation(sync, caplog):
+def test_sensitive_consent_normalization_missingness_and_no_provider_impersonation(session, sync, caplog):
     caffeine = edit("caffeine", value={"type": "boolean", "value": True})
     caffeine["response"]["details"] = {"amount": {"type": "quantity", "value": 0.2, "unit": "g"}}
     assert sync(entries=[caffeine]).status_code == 422
@@ -132,7 +132,8 @@ def test_sensitive_consent_normalization_missingness_and_no_provider_impersonati
     assert result.status_code == 200
     saved = result.json()["acknowledgements"][-1]
     assert saved["response"]["details"]["amount"]["unit"] == "g"
-    assert saved["normalized"]["canonical_details"]["amount"] == {"type": "quantity", "value": 200, "unit": "mg"}
+    normalized = session.scalar(select(JournalEntry.normalized))
+    assert normalized["canonical_details"]["amount"] == {"type": "quantity", "value": 200, "unit": "mg"}
     missing = edit(value=None, missing_reason="skipped")
     assert sync(entries=[missing]).status_code == 200
     automatic = edit("travel", value={"type": "boolean", "value": False})
@@ -391,7 +392,6 @@ def test_note_text_is_encrypted_at_rest_and_readable_through_every_route(
     feed = client.get("/journal/changes").json()["changes"]
     note = next(row for row in feed if row.get("behaviour_id") == "daily_note")
     assert note["response"]["answer"]["value"] == NOTE_TEXT
-    assert note["normalized"]["canonical_answer"]["value"] == NOTE_TEXT
     exported = exported_tables(session, owner)["journal_entries"]
     assert NOTE_TEXT in json.dumps(exported)
     assert "ciphertext" not in json.dumps(exported)

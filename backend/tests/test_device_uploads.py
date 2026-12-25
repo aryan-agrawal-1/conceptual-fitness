@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.core.security import encrypt_secret
+from app.core.security import encrypt_secret, token_digest
 from app.main import app
 from app.models import (
     ConnectionStatus,
@@ -19,7 +19,7 @@ from app.models import (
     RawHealthRecord,
     User,
 )
-from app.services.app_auth import create_app_auth_code, device_id_digest
+from app.services.app_auth import create_app_auth_code
 from app.services.health_dates import get_or_create_profile
 from app.tasks import sync as sync_tasks
 from tests.oauth_fakes import FakeGoogleClient
@@ -45,7 +45,7 @@ def signed_in(session, *, timezone_name: str = "Europe/London") -> tuple[TestCli
     get_or_create_profile(session, user.id).timezone = timezone_name
     session.commit()
     device_id = f"test-device-{uuid4()}"
-    code = create_app_auth_code(session, user_id=user.id, device_id_hash=device_id_digest(device_id))
+    code = create_app_auth_code(session, user_id=user.id, device_id_hash=token_digest(device_id))
     client = TestClient(app)
     tokens = client.post("/auth/exchange", json={"code": code, "device_id": device_id}).json()
     client.headers["Authorization"] = f"Bearer {tokens['access_token']}"
@@ -239,8 +239,8 @@ def test_progress_tracks_each_type_and_rebuilds_scores_on_the_final_batch(sessio
     client, user = connected(session)
 
     next_morning = sample("A2", start="2026-11-10T08:00:00+00:00")
-    partial = post_batch(client, batch([sample("A1")], anchor="anchor-1"))
-    final = post_batch(client, batch([next_morning], anchor="anchor-2", final=True))
+    partial = post_batch(client, batch([sample("A1")]))
+    final = post_batch(client, batch([next_morning], final=True))
 
     assert partial["rebuild_queued"] is False
     assert final["rebuild_queued"] is True
@@ -249,7 +249,7 @@ def test_progress_tracks_each_type_and_rebuilds_scores_on_the_final_batch(sessio
     progress = session.scalar(select(DeviceSyncProgress))
     assert (progress.data_type, progress.phase, progress.status) == (HEART_RATE, "current", "succeeded")
     assert (progress.range_start, progress.range_end) == (date(2026, 11, 9), date(2026, 11, 10))
-    assert (progress.anchor, progress.samples_received) == ("anchor-2", 2)
+    assert progress.samples_received == 2
 
 
 def test_a_failed_rebuild_queue_is_retried_on_the_next_final_batch(session, monkeypatch) -> None:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import struct
 
 from cryptography.exceptions import InvalidSignature
@@ -76,5 +75,5 @@ def encode_transcript(*fields: str) -> bytes:
 def decode_base64(value: str, label: str) -> bytes:
     try:
         return base64.b64decode(value, validate=True)
-    except (binascii.Error, ValueError) as exc:
+    except ValueError as exc:
         raise DeviceKeyError(f"Invalid base64 {label}") from exc

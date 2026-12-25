@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 
-from app.core.security import encrypt_secret, utcnow
+from app.core.security import encrypt_secret, token_digest, utcnow
 from app.db.session import Base
 from app.main import app
 from app.models import (
@@ -35,7 +35,6 @@ from app.services.app_auth import (
     AppAuthError,
     create_app_auth_code,
     create_session_for_device,
-    device_id_digest,
     exchange_auth_code,
 )
 from app.services.device_keys import recovery_transcript
@@ -88,7 +87,7 @@ def recovery_grant(session, user: User, device_key) -> str:
     return create_sensitive_action_challenge(
         session,
         user_id=user.id,
-        device_id_hash=device_id_digest(DEVICE_ID),
+        device_id_hash=token_digest(DEVICE_ID),
         purpose="recover_deletion",
         device_public_key=device_key.public_key,
     )
@@ -96,7 +95,7 @@ def recovery_grant(session, user: User, device_key) -> str:
 
 def app_code(session, user: User) -> str:
     return create_app_auth_code(
-        session, user_id=user.id, device_id_hash=device_id_digest(DEVICE_ID)
+        session, user_id=user.id, device_id_hash=token_digest(DEVICE_ID)
     )
 
 
@@ -196,8 +195,9 @@ def test_deletion_routes_revoke_old_access_and_issue_only_a_fresh_recovery_sessi
     old_tokens = exchange_auth_code(session, code=app_code(session, user), device_id=DEVICE_ID)
     client = TestClient(app)
     old_client = TestClient(app, headers={"Authorization": f"Bearer {old_tokens.access_token}"})
+    session_id = session.scalar(select(AppSession.id).where(AppSession.user_id == user.id))
     delete_grant = verified_grant(
-        user, "delete_account", device_id=DEVICE_ID, session_id=old_tokens.session_id
+        user, "delete_account", device_id=DEVICE_ID, session_id=session_id
     )
 
     scheduled = request_deletion(old_client, delete_grant)

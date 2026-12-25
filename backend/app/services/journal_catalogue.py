@@ -3,8 +3,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Collection
 
-from pydantic import TypeAdapter
-
 from app.journal import (
     BooleanValue,
     DurationValue,
@@ -12,7 +10,6 @@ from app.journal import (
     JournalCatalogue,
     JournalCategory,
     JournalField,
-    JournalObservation,
     JournalValue,
     ManualJournalResponse,
     NormalizedJournalResponse,
@@ -143,7 +140,7 @@ BEHAVIOURS = (
 
 CATALOGUE_V1 = JournalCatalogue(
     version=1, schema_version=1, categories=CATEGORIES, behaviours=BEHAVIOURS,
-    units=UNITS, observation_schema=TypeAdapter(JournalObservation).json_schema(),
+    units=UNITS,
 )
 CATALOGUES = {1: CATALOGUE_V1}
 STATISTICAL_BEHAVIOURS = frozenset(item.id for item in CATALOGUE_V1.behaviours if item.statistical_input)
@@ -189,9 +186,8 @@ def normalize_journal_response(
     if behaviour is None:
         raise JournalContractError("unknown_behaviour")
     category = next(item for item in catalogue.categories if item.id == behaviour.category_id)
-    if category.requires_opt_in:
-        if behaviour.category_id not in opted_in_categories:
-            raise JournalContractError("opt_in_required")
+    if category.requires_opt_in and category.id not in opted_in_categories:
+        raise JournalContractError("opt_in_required")
     fields = {item.id: item for item in behaviour.details}
     if response.details.keys() - fields.keys():
         raise JournalContractError("unknown_detail")

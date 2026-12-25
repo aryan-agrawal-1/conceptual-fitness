@@ -6,9 +6,7 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from app.journal import (
-    AutomaticJournalContext,
     CountValue,
-    JournalObservation,
     JournalValue,
     ManualJournalResponse,
     QuantityValue,
@@ -56,7 +54,6 @@ def test_catalogue_preserves_the_agreed_scope_and_discreet_policy():
     for behaviour in catalogue.behaviours:
         assert behaviour.category_id in categories
         assert bool(behaviour.question.strip())
-        assert behaviour.reference_period == "journal_day"
         assert (behaviour.presentation == "discreet") == (
             behaviour.category_id in SENSITIVE_CATEGORIES
         )
@@ -255,35 +252,3 @@ def test_normalization_revalidates_edited_details_and_snapshots_the_entered_resp
     )
     with pytest.raises(ValidationError):
         normalize(answered)
-
-
-@pytest.mark.parametrize("field", ["source_name", "record_id"])
-def test_automatic_references_reject_whitespace_identifiers(field):
-    with pytest.raises(ValidationError):
-        AutomaticJournalContext.model_validate({
-            "journal_date": "2026-10-27", "timezone": "UTC",
-            "recorded_at": "2026-10-28T08:00:00Z", "source": "provider",
-            "source_name": "google_health", "record_type": "workout", "record_id": "workout-1",
-            field: " \t\n ",
-        })
-
-
-def test_automatic_context_references_existing_records_and_cannot_be_a_manual_answer():
-    payload = {
-        "kind": "automatic", "schema_version": 1, "journal_date": "2026-10-27",
-        "timezone": "Europe/London", "recorded_at": "2026-10-28T08:00:00Z",
-        "observed_at": "2026-10-27T23:00:00Z", "source": "provider",
-        "source_name": "google_health", "record_type": "sleep_session", "record_id": "sleep-1",
-    }
-    adapter = TypeAdapter(JournalObservation)
-    context = adapter.validate_json(json.dumps(payload))
-    assert isinstance(context, AutomaticJournalContext)
-    assert adapter.validate_json(context.model_dump_json()) == context
-    with pytest.raises(ValidationError):
-        adapter.validate_python({**payload, "answer": {"type": "boolean", "value": True}})
-    with pytest.raises(ValidationError):
-        ManualJournalResponse.model_validate(payload)
-    with pytest.raises(ValidationError):
-        response_for(answer=payload)
-    manual = response_for("worked_late", {"type": "boolean", "value": False})
-    assert isinstance(adapter.validate_json(manual.model_dump_json()), ManualJournalResponse)

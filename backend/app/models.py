@@ -51,7 +51,6 @@ class ScoreStatus(str, enum.Enum):
     waiting_for_sleep = "waiting_for_sleep"
     in_progress = "in_progress"
     scored = "scored"
-    stale = "stale"
     missing_data = "missing_data"
 
 

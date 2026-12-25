@@ -22,9 +22,6 @@ from app.services.device_keys import (
 )
 
 
-SENSITIVE_ACTION_PURPOSES = {"export", "delete_account", "recover_deletion"}
-
-
 class SensitiveActionError(RuntimeError):
     pass
 
@@ -38,8 +35,6 @@ def create_sensitive_action_challenge(
     device_public_key: str,
     session_id: str | None = None,
 ) -> str:
-    if purpose not in SENSITIVE_ACTION_PURPOSES:
-        raise SensitiveActionError("Unsupported sensitive action")
     token = generate_app_token()
     session.add(
         SensitiveActionGrant(
@@ -129,7 +124,7 @@ def consume_sensitive_action_grant(
     user_id: str | None = None,
     device_id: str | None = None,
     session_id: str | None = None,
-) -> SensitiveActionGrant:
+) -> None:
     grant = session.scalar(
         select(SensitiveActionGrant).where(SensitiveActionGrant.token_hash == token_digest(token))
     )
@@ -158,8 +153,6 @@ def consume_sensitive_action_grant(
         session.rollback()
         raise SensitiveActionError("Invalid or expired sensitive action grant")
     session.commit()
-    session.refresh(grant)
-    return grant
 
 
 def get_valid_challenge(

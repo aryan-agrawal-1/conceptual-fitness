@@ -1,5 +1,3 @@
-"""Version 1 journal catalogue and typed response contracts."""
-
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -8,6 +6,7 @@ from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     ConfigDict,
@@ -25,6 +24,11 @@ def require_known_timezone(value: str) -> str:
     except (ZoneInfoNotFoundError, ValueError) as exc:
         raise ValueError("Unknown timezone") from exc
     return value
+
+
+TimezoneName = Annotated[
+    str, Field(min_length=1, max_length=80), AfterValidator(require_known_timezone)
+]
 
 
 class JournalModel(BaseModel):
@@ -88,7 +92,7 @@ MissingReason = Literal["not_answered", "skipped", "not_applicable", "unavailabl
 class JournalRecord(JournalModel):
     schema_version: int = Field(default=1, strict=True, json_schema_extra={"const": 1})
     journal_date: date
-    timezone: str = Field(min_length=1, max_length=80)
+    timezone: TimezoneName
     recorded_at: AwareDatetime
     observed_at: AwareDatetime | None = None
 
@@ -117,11 +121,6 @@ class JournalRecord(JournalModel):
             raise ValueError("Unsupported journal schema version")
         return value
 
-    @field_validator("timezone")
-    @classmethod
-    def known_timezone(cls, value: str) -> str:
-        return require_known_timezone(value)
-
 
 class ManualJournalResponse(JournalRecord):
     kind: Literal["manual"] = "manual"
@@ -144,24 +143,6 @@ class ManualJournalResponse(JournalRecord):
         elif data.get("missing_reason") is not None:
             raise ValueError("Answered responses cannot have a missing reason")
         return data
-
-
-class AutomaticJournalContext(JournalRecord):
-    """A reference, never a copied metric or an intentional manual response."""
-
-    kind: Literal["automatic"] = "automatic"
-    source: Literal["provider", "derived"]
-    source_name: str = Field(min_length=1, max_length=80, pattern=r"\S")
-    record_type: Literal[
-        "metric_sample", "metric_daily_rollup", "sleep_session", "workout",
-        "daily_summary", "daily_score",
-    ]
-    record_id: str = Field(min_length=1, max_length=80, pattern=r"\S")
-
-
-JournalObservation = Annotated[
-    ManualJournalResponse | AutomaticJournalContext, Field(discriminator="kind")
-]
 
 
 class UnitDefinition(JournalModel):
@@ -199,7 +180,6 @@ class JournalBehaviour(JournalModel):
     presentation: Literal["standard", "discreet"] = "standard"
     discreet_label: str = "Private journal item"
     statistical_input: bool = True
-    reference_period: Literal["journal_day"] = "journal_day"
 
 
 class JournalCatalogue(JournalModel):
@@ -208,7 +188,6 @@ class JournalCatalogue(JournalModel):
     categories: tuple[JournalCategory, ...]
     behaviours: tuple[JournalBehaviour, ...]
     units: tuple[UnitDefinition, ...]
-    observation_schema: dict
 
 
 class NormalizedJournalResponse(JournalModel):

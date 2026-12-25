@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.util import identity_key
 
-from app.core.security import utcnow
+from app.core.security import aware, utcnow
 from app.models import User, UserProfile
 
 
@@ -40,10 +40,7 @@ def timezone_for_profile(profile: UserProfile) -> ZoneInfo:
 
 
 def local_date_for_profile(profile: UserProfile, instant: datetime | None = None) -> date:
-    value = instant or utcnow()
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=ZoneInfo(DEFAULT_TIMEZONE))
-    return value.astimezone(timezone_for_profile(profile)).date()
+    return aware(instant or utcnow()).astimezone(timezone_for_profile(profile)).date()
 
 
 def parse_utc_offset(value: object) -> timezone | None:

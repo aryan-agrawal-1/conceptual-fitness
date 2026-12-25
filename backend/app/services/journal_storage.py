@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.security import aware, utcnow
-from app.journal import JournalModel, ManualJournalResponse, require_known_timezone
+from app.journal import JournalModel, ManualJournalResponse, TimezoneName
 from app.models import JournalCompletion, JournalEntry, JournalPreference, JournalState, User
 from app.services.health_dates import get_or_create_profile, local_date_for_profile
 from app.services.journal_catalogue import (
@@ -94,7 +94,7 @@ class CompletionMutation(JournalMutation):
     journal_date: date
     completed: StrictBool
     first_completed_at: AwareDatetime
-    timezone: str = Field(min_length=1, max_length=80)
+    timezone: TimezoneName
 
     @field_validator("first_completed_at")
     @classmethod
@@ -103,11 +103,6 @@ class CompletionMutation(JournalMutation):
 
     def is_ahead_of(self, latest: datetime) -> bool:
         return max(self.edited_at, self.first_completed_at) > latest
-
-    @field_validator("timezone")
-    @classmethod
-    def known_timezone(cls, value: str) -> str:
-        return require_known_timezone(value)
 
 
 class JournalSync(JournalModel):
@@ -130,7 +125,7 @@ def wins(mutation: JournalMutation, row: JournalRow) -> bool:
 def entry_payload(row: JournalEntry) -> dict:
     return dict(kind="entry", journal_date=row.journal_date, behaviour_id=row.behaviour_id,
                 edited_at=aware(row.edited_at), mutation_id=row.mutation_id, deleted=row.deleted,
-                response=row.response, normalized=row.normalized, revision=row.revision)
+                response=row.response, revision=row.revision)
 
 
 def preference_payload(row: JournalPreference) -> dict:

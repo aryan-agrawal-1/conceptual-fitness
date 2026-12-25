@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import enum
 import json
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -126,11 +125,9 @@ def write_category(
             )[:-1].encode()
         )
         target.write(b',"tables":{')
-        first_table = True
-        for spec in specs:
-            if not first_table:
+        for index, spec in enumerate(specs):
+            if index:
                 target.write(b",")
-            first_table = False
             table_name = spec.model.__tablename__
             target.write(json.dumps(table_name).encode() + b":[")
             count = 0
@@ -143,9 +140,7 @@ def write_category(
             counts[table_name] = count
 
         if local_insights:
-            if not first_table:
-                target.write(b",")
-            target.write(b'"client_daily_insights":')
+            target.write(b',"client_daily_insights":')
             target.write(json.dumps(local_insights, default=json_default).encode())
             counts["client_daily_insights"] = len(local_insights)
         if local_journal:
@@ -172,8 +167,6 @@ def row_payload(row, excluded: frozenset[str]) -> dict[str, object]:
 def json_default(value):
     if isinstance(value, (date, datetime)):
         return value.isoformat()
-    if isinstance(value, enum.Enum):
-        return value.value
     raise TypeError(f"Unsupported export value: {type(value).__name__}")
 
 

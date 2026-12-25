@@ -20,24 +20,18 @@ class Base(DeclarativeBase):
     }
 
 
-def _connect_args(database_url: str) -> dict[str, object]:
-    if database_url.startswith("sqlite"):
-        return {"check_same_thread": False}
-    return {}
-
-
 settings = get_settings()
+is_sqlite = settings.database_url.startswith("sqlite")
 engine = create_engine(
     settings.database_url,
     pool_pre_ping=True,
-    connect_args=_connect_args(settings.database_url),
+    connect_args={"check_same_thread": False} if is_sqlite else {},
 )
 
 
-if settings.database_url.startswith("sqlite"):
+if is_sqlite:
     @event.listens_for(engine, "connect")
     def enable_sqlite_foreign_keys(dbapi_connection, connection_record) -> None:
-        del connection_record
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()

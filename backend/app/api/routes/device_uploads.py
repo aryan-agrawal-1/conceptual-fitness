@@ -1,14 +1,10 @@
 from __future__ import annotations
 
 import logging
-import math
-from datetime import date
-from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from app.api.deps import CurrentUser, DbSession
 from app.core.security import utcnow
@@ -45,54 +41,6 @@ class DeviceUploadRoute(APIRoute):
 connections_router = APIRouter(prefix="/connections/apple-health", tags=["connections"])
 router = APIRouter(prefix="/ingest/apple-health", tags=["ingest"], route_class=DeviceUploadRoute)
 
-RecordId = Annotated[str, StringConstraints(min_length=1, max_length=64)]
-ShortText = Annotated[str, StringConstraints(max_length=255)]
-
-
-class DeviceSampleSource(BaseModel):
-    bundle_id: ShortText | None = None
-    name: ShortText | None = None
-    device_name: ShortText | None = None
-    device_model: ShortText | None = None
-    product_type: ShortText | None = None
-
-
-class DeviceSample(BaseModel):
-    id: RecordId
-    start: AwareDatetime
-    end: AwareDatetime
-    value: float | None = Field(default=None, allow_inf_nan=False)
-    unit: Annotated[str, StringConstraints(max_length=32)] | None = None
-    category_value: int | None = None
-    source: DeviceSampleSource | None = None
-    metadata: dict[ShortText, str | float | int | bool] = Field(default_factory=dict, max_length=50)
-    workout: dict[ShortText, str | float | int | bool | None] | None = Field(default=None, max_length=50)
-
-    @model_validator(mode="after")
-    def ends_after_start(self) -> DeviceSample:
-        if self.end < self.start:
-            raise ValueError("end must not be before start")
-        return self
-
-    @field_validator("metadata", "workout")
-    @classmethod
-    def finite_numbers(cls, values: dict[str, Any] | None) -> dict[str, Any] | None:
-        if values and any(isinstance(value, float) and not math.isfinite(value) for value in values.values()):
-            raise ValueError("numbers must be finite")
-        return values
-
-
-class DeviceBatchRequest(BaseModel):
-    data_type: Annotated[str, StringConstraints(max_length=80)]
-    phase: Literal["current", "historical"]
-    range_start: date
-    range_end: date
-    samples: list[DeviceSample] = Field(default_factory=list, max_length=1000)
-    deleted_ids: list[RecordId] = Field(default_factory=list, max_length=1000)
-    anchor: Annotated[str, StringConstraints(max_length=8192)] | None = None
-    final: bool = False
-
-
 @connections_router.post("")
 async def connect(request: Request, session: DbSession, user: CurrentUser) -> dict[str, object]:
     enforce_rate_limit(request, CONNECTION_MUTATION_LIMIT, user.id)
@@ -116,21 +64,14 @@ def disconnect(request: Request, session: DbSession, user: CurrentUser) -> dict[
 @router.post("/batches")
 def upload_batch(
     request: Request,
-    payload: DeviceBatchRequest,
+    payload: DeviceBatch,
     session: DbSession,
     user: CurrentUser,
 ) -> dict[str, object]:
     enforce_rate_limit(request, DEVICE_UPLOAD_LIMIT, user.id)
     connection = _connected_apple_health(session, user.id)
     try:
-        result = ingest_device_batch(
-            session,
-            connection,
-            DeviceBatch(
-                samples=[sample.model_dump(mode="json", exclude_none=True) for sample in payload.samples],
-                **payload.model_dump(exclude={"samples"}),
-            ),
-        )
+        result = ingest_device_batch(session, connection, payload)
     except DeviceIngestionError as exc:
         raise HTTPException(status_code=422, detail={"code": "unsupported_batch"}) from exc
     rebuild_queued = False

@@ -74,7 +74,7 @@ async def complete_apple_sign_in(
     client: AppleClient | None = None,
 ) -> SignInCompletion:
     oauth_state = consume_oauth_state(session, nonce, provider=APPLE_SIGN_IN_PROVIDER)
-    if not oauth_state.device_id_hash or not verify_token_digest(device_id, oauth_state.device_id_hash):
+    if not verify_token_digest(device_id, oauth_state.device_id_hash):
         raise OAuthStateError("OAuth state is bound to another device")
     apple = client or AppleClient()
     claims = await apple.verify_identity_token(identity_token)
@@ -125,7 +125,6 @@ async def handle_apple_notification(session: Session, signed_payload: str, clien
         return "ignored"
 
     identity.encrypted_refresh_token = None
-    session.add(identity)
     user = session.get(User, identity.user_id)
     if event_type == ACCOUNT_DELETED:
         schedule_account_deletion(session, user)

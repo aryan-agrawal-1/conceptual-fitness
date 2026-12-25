@@ -54,7 +54,6 @@ database_url() {
 
 use_test_settings() {
   export APP_ENV=local
-  export APP_BASE_URL=$api_url
   export DATABASE_URL
   DATABASE_URL=$(database_url "$1")
   export REDIS_URL=redis://127.0.0.1:$redis_port/0

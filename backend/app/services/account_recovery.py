@@ -30,18 +30,14 @@ def recover_account(session: Session, user: User, *, now: datetime | None = None
         restorable.connected_at = recovered_at
         restorable.disconnected_at = None
         restorable.last_error = None
-        session.add(restorable)
-    session.add(user)
     session.commit()
     session.refresh(user)
     return user
 
 
 def connection_closed_by_deletion(
-    session: Session, user_id: str, deletion_requested_at: datetime | None
+    session: Session, user_id: str, deletion_requested_at: datetime
 ) -> HealthConnection | None:
-    if deletion_requested_at is None:
-        return None
     return session.scalar(
         select(HealthConnection)
         .where(
