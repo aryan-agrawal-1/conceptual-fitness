@@ -352,9 +352,10 @@ struct DashboardView: View {
         return weather.isDay || weather.isNearSunriseOrSunset ? Color.black.opacity(0.84) : Color.white
     }
 
-    /// iOS shades the bar in the page colour as soon as the page scrolls, so the sky's text colour only suits the top.
+    /// From iOS 26 the system shades the bar in the page colour as soon as the page scrolls, which hides the sky.
     private var barTextColor: Color {
-        isScrolled ? HealthTheme.ink : heroTextColor
+        if #available(iOS 26, *), isScrolled { return HealthTheme.ink }
+        return skyBehindBar ? heroTextColor : HealthTheme.ink
     }
 
     private var barIconColor: Color {
