@@ -99,7 +99,6 @@ WORKOUT_TYPES = {
     "high_intensity_interval_training": "hiit",
     "cross_training": "circuit_training",
     "mixed_cardio": "cardio",
-    "cardio_dance": "cardio_dance",
     "stair_climbing": "stair_climbing_cardio",
 }
 
@@ -295,18 +294,15 @@ def sleep_session_from_segments(
         minutes_asleep=round(asleep_minutes),
         minutes_awake=round(awake_minutes),
         minutes_in_sleep_period=round(minutes_between(start_time, end_time)),
-        stages_summary=stage_summary(stages),
+        stages_summary=stage_summary(stages, durations),
         stages=stages,
     )
 
 
-def stage_summary(stages: list[dict[str, str]]) -> list[dict[str, Any]]:
+def stage_summary(stages: list[dict[str, str]], durations: list[float]) -> list[dict[str, Any]]:
     totals: dict[str, float] = {}
     counts: dict[str, int] = {}
-    for stage in stages:
-        minutes = minutes_between(
-            datetime.fromisoformat(stage["startTime"]), datetime.fromisoformat(stage["endTime"])
-        )
+    for stage, minutes in zip(stages, durations):
         totals[stage["type"]] = totals.get(stage["type"], 0.0) + minutes
         counts[stage["type"]] = counts.get(stage["type"], 0) + 1
     return [
@@ -373,7 +369,7 @@ def rebuild_wrist_temperature_variation(session: Session, *, user_id: str, start
     return last
 
 
-def rebuild_apple_activity_rollups(session: Session, *, user_id: str, start: date, end: date) -> int:
+def rebuild_apple_activity_rollups(session: Session, *, user_id: str, start: date, end: date) -> None:
     zone = timezone_for_profile(get_or_create_profile(session, user_id))
     range_start = datetime.combine(start, time.min, zone)
     range_end = datetime.combine(end + timedelta(days=1), time.min, zone)
@@ -387,9 +383,8 @@ def rebuild_apple_activity_rollups(session: Session, *, user_id: str, start: dat
         )
     ).all()
     if not records:
-        return 0
+        return
     connection = session.get(HealthConnection, records[0].connection_id)
-    stored = 0
     for metric, mapping in ROLLUP_MAPPINGS.items():
         usable = [
             high_volume_record(record, metric, mapping)
@@ -399,7 +394,7 @@ def rebuild_apple_activity_rollups(session: Session, *, user_id: str, start: dat
             and (record.raw_json or {}).get("unit") == mapping.accepted_unit
             and (record.raw_json or {}).get("value") is not None
         ]
-        stored += replace_high_volume_rollups(
+        replace_high_volume_rollups(
             session,
             account=connection,
             metric=metric,
@@ -408,7 +403,6 @@ def rebuild_apple_activity_rollups(session: Session, *, user_id: str, start: dat
             range_end=range_end,
         )
     session.flush()
-    return stored
 
 
 def high_volume_record(record: RawHealthRecord, metric: str, mapping: RollupMapping) -> HighVolumeRecord:
@@ -419,7 +413,6 @@ def high_volume_record(record: RawHealthRecord, metric: str, mapping: RollupMapp
         else {"start_time": record.start_time, "end_time": record.end_time}
     )
     return HighVolumeRecord(
-        data_type=record.data_type,
         metric=metric,
         value=value,
         unit=mapping.unit,

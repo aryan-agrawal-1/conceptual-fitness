@@ -24,7 +24,6 @@ from app.services.metric_rollups import (
     replace_high_volume_rollups,
 )
 from app.services.normalization import (
-    _content_hash,
     high_volume_records_for_points,
     upsert_raw_and_normalized,
 )
@@ -91,7 +90,6 @@ def at(hour: int, minute: int = 0) -> datetime:
 
 def activity_record(metric, unit, value, platform, start, end) -> HighVolumeRecord:
     return HighVolumeRecord(
-        data_type=metric,
         metric=metric,
         value=value,
         unit=unit,
@@ -168,40 +166,6 @@ def test_normalizes_sample_and_sleep(session, account, ingest) -> None:
     assert sleep.is_main_sleep is True
     assert summary.heart_rate_variability == 56
     assert summary.sleep_minutes == 430
-
-
-def test_upsert_merges_legacy_hash_record_when_data_point_name_exists(session, account) -> None:
-    data_point = {
-        "dataPointName": "users/me/dataTypes/sleep/dataPoints/legacy-1",
-        "sleep": {
-            "interval": {
-                "startTime": "2026-06-14T22:30:00Z",
-                "endTime": "2026-06-15T06:30:00Z",
-                "civilEndTime": civil(DAY),
-            },
-            "summary": {"minutesAsleep": "430"},
-            "metadata": {},
-            "stages": [],
-        },
-    }
-    raw_hash = _content_hash(data_point)
-    session.add(
-        RawHealthRecord(
-            user_id=account.user_id,
-            connection_id=account.id,
-            data_type="sleep",
-            source_record_id=f"sleep:{raw_hash}",
-            raw_json=data_point,
-            content_hash=raw_hash,
-        )
-    )
-    session.flush()
-
-    upsert_raw_and_normalized(session, account=account, data_type="sleep", data_point=data_point)
-    session.commit()
-
-    assert only(session, RawHealthRecord).source_record_id == data_point["dataPointName"]
-    assert only(session, SleepSession).minutes_asleep == 430
 
 
 def test_normalizes_reconciled_heart_rate_with_data_point_name(session, account) -> None:
@@ -390,7 +354,6 @@ def test_cleanup_high_volume_storage_retains_recent_hourly_activity_rollups(
         ("steps", kept_day - timedelta(days=1)),
         ("steps", kept_day),
         ("distance", DAY),
-        ("active_calories", DAY),
         ("total_calories", DAY),
     ):
         session.add(
@@ -412,7 +375,7 @@ def test_cleanup_high_volume_storage_retains_recent_hourly_activity_rollups(
     remaining = session.scalars(
         select(MetricHourlyRollup).order_by(MetricHourlyRollup.metric, MetricHourlyRollup.civil_date)
     )
-    assert counts["metric_hourly_rollups"] == 2
+    assert counts["metric_hourly_rollups"] == 1
     assert [(row.metric, row.civil_date) for row in remaining] == [
         ("distance", DAY),
         ("steps", kept_day),

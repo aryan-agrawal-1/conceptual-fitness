@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import and_, func, select
@@ -14,6 +14,7 @@ from app.models import (
     WorkoutExercise,
     WorkoutSource,
 )
+from app.services.score_helpers import _comparable_datetime
 
 
 HIGH_MATCH_SCORE = 0.82
@@ -37,10 +38,10 @@ def workout_match_score(
     right_end: datetime,
     right_type: str | None,
 ) -> float:
-    left_start = _utc_naive(left_start)
-    left_end = _utc_naive(left_end)
-    right_start = _utc_naive(right_start)
-    right_end = _utc_naive(right_end)
+    left_start = _comparable_datetime(left_start)
+    left_end = _comparable_datetime(left_end)
+    right_start = _comparable_datetime(right_start)
+    right_end = _comparable_datetime(right_end)
     left_seconds = max(1.0, (left_end - left_start).total_seconds())
     right_seconds = max(1.0, (right_end - right_start).total_seconds())
     overlap = max(
@@ -135,15 +136,13 @@ def normalize_provider_workout(
     )
     if source is not None:
         workout = session.get(Workout, source.workout_id)
-        if workout is not None:
-            _set_fields(source, source_fields | {"payload": payload})
-            if not workout.is_user_edited:
-                _set_fields(
-                    workout,
-                    _provider_fields(raw_record, payload, start_time, end_time, workout_type),
-                )
-            session.add_all([source, workout])
-            return workout
+        _set_fields(source, source_fields | {"payload": payload})
+        if not workout.is_user_edited:
+            _set_fields(
+                workout,
+                _provider_fields(raw_record, payload, start_time, end_time, workout_type),
+            )
+        return workout
 
     workout = session.scalar(select(Workout).where(Workout.raw_record_id == raw_record.id))
     if workout is not None:
@@ -222,8 +221,6 @@ def remove_provider_workouts(
     sourced_raw_ids = {source.raw_record_id for source in sources}
     for source in sources:
         workout = session.get(Workout, source.workout_id)
-        if workout is None:
-            continue
         source_count = session.scalar(
             select(func.count()).select_from(WorkoutSource).where(
                 WorkoutSource.workout_id == workout.id
@@ -236,7 +233,6 @@ def remove_provider_workouts(
                 workout.raw_record_id = None
             if source_count <= 1:
                 workout.origin = "manual"
-            session.add(workout)
         else:
             session.delete(workout)
     legacy_workouts = session.scalars(
@@ -249,7 +245,6 @@ def remove_provider_workouts(
         if _has_user_content(session, workout):
             workout.raw_record_id = None
             workout.origin = "manual"
-            session.add(workout)
         else:
             session.delete(workout)
     session.flush()
@@ -273,7 +268,6 @@ def attach_source_to_workout(
     ).all()
     for source in sources:
         source.workout_id = target_workout.id
-        session.add(source)
     if target_workout.raw_record_id is None and source_workout.raw_record_id is not None:
         raw_record_id = source_workout.raw_record_id
         source_workout.raw_record_id = None
@@ -281,7 +275,6 @@ def attach_source_to_workout(
         target_workout.raw_record_id = raw_record_id
     target_workout.origin = "mixed" if target_workout.is_user_edited else source_workout.origin
     target_workout.awaiting_wearable = False
-    session.add(target_workout)
 
 
 def _scored_matches(
@@ -342,9 +335,3 @@ def _type_similarity(left: str | None, right: str | None) -> float:
         if any(term in left_value for term in terms) and any(term in right_value for term in terms):
             return 0.9
     return 0.0
-
-
-def _utc_naive(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value
-    return value.astimezone(UTC).replace(tzinfo=None)

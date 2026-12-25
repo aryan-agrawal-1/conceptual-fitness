@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
-from datetime import UTC, date, datetime, time, timedelta, tzinfo
-from time import perf_counter
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.core.security import aware
 from app.google_health.client import GoogleHealthClient
 from app.google_health.data_types import DataTypeSpec
 from app.models import (
@@ -21,7 +21,6 @@ from app.models import (
 from app.services.health_dates import timezone_for_profile
 from app.services.metric_rollups import (
     HIGH_VOLUME_DATA_TYPES,
-    MINUTE_ROLLUP_METRICS,
     HighVolumeRecord,
     replace_high_volume_rollups,
 )
@@ -37,32 +36,8 @@ Point = dict[str, object]
 Bound = date | datetime
 
 ROLLUP_CHUNK_DAYS = 14
-
-
-@dataclass
-class SyncProfileEntry:
-    data_type: str
-    endpoint: str
-    seconds: float = 0.0
-    store_seconds: float = 0.0
-    records_seen: int = 0
-    records_stored: int = 0
-    chunks: int = 0
-    pages: int = 0
-    status: str = "running"
-    error: str | None = None
-
-    def record_store(self, started: float, *, seen: int, stored: int) -> None:
-        self.store_seconds += perf_counter() - started
-        self.records_seen += seen
-        self.records_stored += stored
-
-    def as_dict(self) -> dict[str, object]:
-        return asdict(self) | {
-            "seconds": round(self.seconds, 3),
-            "fetch_seconds": round(max(0.0, self.seconds - self.store_seconds), 3),
-            "store_seconds": round(self.store_seconds, 3),
-        }
+ROLLUP_WINDOW = "3600s"
+TIMESTAMP_OVERLAP = timedelta(minutes=60)
 
 
 @dataclass(frozen=True)
@@ -89,14 +64,6 @@ class SourceSync:
     resume_running: bool = False
     records_seen: int = 0
     records_stored: int = 0
-    profile: SyncProfileEntry = field(init=False)
-
-    def __post_init__(self) -> None:
-        if self.spec.prefer_rollup:
-            endpoint = "rollup"
-        else:
-            endpoint = "reconcile" if self.spec.prefer_reconcile else "list"
-        self.profile = SyncProfileEntry(self.spec.data_type, endpoint)
 
     async def run(self) -> None:
         if self.spec.prefer_rollup:
@@ -105,11 +72,7 @@ class SourceSync:
             await self._sync_listed_chunks()
 
     def align_bounds_to_cursor(self, now: datetime) -> None:
-        stores_only_rollups = (
-            self.spec.data_type in HIGH_VOLUME_DATA_TYPES
-            and self.spec.metric not in MINUTE_ROLLUP_METRICS
-        )
-        if stores_only_rollups or not self.spec.use_timestamp_cursor:
+        if not self.spec.use_timestamp_cursor:
             return
 
         cursor = self.cursor
@@ -133,7 +96,6 @@ class SourceSync:
 
     def _incremental_start(self, end_at: datetime) -> datetime:
         cursor = self.cursor
-        overlap = timedelta(minutes=self.spec.timestamp_overlap_minutes)
         synced_through = cursor.last_successful_end_at or cursor.last_successful_end
         precedes_synced_range = (
             cursor.last_successful_start is not None
@@ -142,8 +104,8 @@ class SourceSync:
         if synced_through is None or precedes_synced_range:
             start_at = self._range_start(self.bounds.start)
         else:
-            start_at = min(self._range_end(synced_through), end_at) - overlap
-        return start_at if start_at < end_at else end_at - overlap
+            start_at = min(self._range_end(synced_through), end_at) - TIMESTAMP_OVERLAP
+        return start_at if start_at < end_at else end_at - TIMESTAMP_OVERLAP
 
     def advance_cursor(self, start_at: Bound | None, end: Bound) -> None:
         self.cursor.last_successful_start = self.bounds.start
@@ -158,7 +120,6 @@ class SourceSync:
 
     def _save_cursor(self, page_token: str | None) -> None:
         self.cursor.last_page_token = page_token
-        self.session.add(self.cursor)
         self.session.commit()
 
     async def _sync_rollup_chunks(self) -> None:
@@ -171,44 +132,40 @@ class SourceSync:
             if (
                 self.resume_running
                 and cursor.last_successful_end_at is not None
-                and chunk_end <= ensure_aware(cursor.last_successful_end_at, UTC)
+                and chunk_end <= aware(cursor.last_successful_end_at)
             ):
                 continue
-            self.profile.chunks += 1
             points = await self._rollup_points(chunk_start, chunk_end)
-            store_started = perf_counter()
             records = self._high_volume_records(points)
-            stored = self._replace_rollups(records, chunk_start, chunk_end)
-            self._record_store(store_started, seen=len(points), stored=stored)
+            self.records_stored += self._replace_rollups(records, chunk_start, chunk_end)
             cursor.last_successful_start = self.bounds.start
             cursor.last_successful_end = (chunk_end - timedelta(microseconds=1)).date()
             cursor.last_successful_end_at = chunk_end
             self._save_cursor(page_token=None)
 
     async def _rollup_points(self, start: datetime, end: datetime) -> list[Point]:
+        zone = account_timezone(self.session, self.account)
         points: list[Point] = []
         page_token: str | None = None
         while True:
-            items, page_token = await anext(
-                self.client.iter_rollup_data_point_pages_with_tokens(
-                    self.spec.data_type,
-                    self.access_token,
-                    start_time=_google_datetime(start),
-                    end_time=_google_datetime(end),
-                    window_size=f"{self.spec.rollup_window_seconds}s",
-                    page_size=self.spec.page_size,
-                    page_token=page_token,
-                )
+            page = await self.client.roll_up(
+                self.spec.data_type,
+                self.access_token,
+                start_time=_google_datetime(start),
+                end_time=_google_datetime(end),
+                window_size=ROLLUP_WINDOW,
+                page_size=self.spec.page_size,
+                page_token=page_token,
             )
-            self.profile.pages += 1
+            items = page.get("rollupDataPoints", [])
             self.records_seen += len(items)
-            zone = account_timezone(self.session, self.account)
             points.extend(_measurement_points(self.spec.payload_key, items, zone))
+            page_token = page.get("nextPageToken")
             if not page_token:
                 return points
 
     async def _sync_listed_chunks(self) -> None:
-        spec, bounds, cursor = self.spec, self.bounds, self.cursor
+        spec, bounds = self.spec, self.bounds
         is_high_volume = spec.data_type in HIGH_VOLUME_DATA_TYPES
         stores_whole_chunk = is_high_volume or spec.data_type == "exercise"
         chunks = (
@@ -217,7 +174,6 @@ class SourceSync:
             else [(bounds.start, bounds.end)]
         )
         for chunk_start, chunk_end in chunks:
-            self.profile.chunks += 1
             if self._chunk_is_complete(chunk_end):
                 continue
             first_day, last_day = _bound_date(chunk_start), _bound_date(chunk_end)
@@ -234,29 +190,25 @@ class SourceSync:
                 page_size=spec.page_size,
                 page_token=self._saved_page_token(chunk_start, chunk_end),
             ):
-                self.profile.pages += 1
                 self.records_seen += len(points)
                 if stores_whole_chunk:
                     chunk_points.extend(points)
-                    cursor.last_page_token = next_page_token
                     continue
-                store_started = perf_counter()
-                stored = self._store_points(self._points_in_range(points, first_day, last_day))
-                self._record_store(store_started, seen=len(points), stored=stored)
+                self.records_stored += self._store_points(
+                    self._points_in_range(points, first_day, last_day)
+                )
                 self.advance_cursor(chunk_start, chunk_end)
                 self._save_cursor(next_page_token)
             if stores_whole_chunk:
-                store_started = perf_counter()
                 chunk_points = self._points_in_range(chunk_points, first_day, last_day)
                 if is_high_volume:
                     records = self._high_volume_records(chunk_points)
-                    stored = self._replace_rollups(
+                    self.records_stored += self._replace_rollups(
                         records, self._range_start(chunk_start), self._range_end(chunk_end)
                     )
                 else:
-                    stored = self._store_points(chunk_points)
+                    self.records_stored += self._store_points(chunk_points)
                     self._prune_missing_exercises(chunk_points, first_day, last_day)
-                self._record_store(store_started, seen=len(chunk_points), stored=stored)
             self.advance_cursor(bounds.start_at, chunk_end)
             self._save_cursor(page_token=None)
 
@@ -272,8 +224,7 @@ class SourceSync:
         if self.cursor.last_page_token:
             return chunk_end < synced_start
         return (
-            self.cursor.last_page_token is None
-            and synced_start == (self.bounds.start_at or self.bounds.start)
+            synced_start == (self.bounds.start_at or self.bounds.start)
             and chunk_end <= synced_end
         )
 
@@ -282,10 +233,6 @@ class SourceSync:
         if not can_resume or self._synced_range() != (chunk_start, chunk_end):
             return None
         return self.cursor.last_page_token or None
-
-    def _record_store(self, started: float, *, seen: int, stored: int) -> None:
-        self.records_stored += stored
-        self.profile.record_store(started, seen=seen, stored=stored)
 
     def _high_volume_records(self, points: list[Point]) -> list[HighVolumeRecord]:
         return high_volume_records_for_points(data_type=self.spec.data_type, points=points)
@@ -313,10 +260,7 @@ class SourceSync:
         return len(points)
 
     def _prune_missing_exercises(self, points: list[Point], start: date, end: date) -> None:
-        kept_ids: set[str] = set()
-        for point in points:
-            source_id, legacy_id, _ = record_identity(self.spec.data_type, point)
-            kept_ids.update((str(source_id), legacy_id))
+        kept_ids = {record_identity(self.spec.data_type, point)[0] for point in points}
         records = self.session.execute(
             select(RawHealthRecord.id, RawHealthRecord.source_record_id).where(
                 RawHealthRecord.connection_id == self.account.id,
@@ -342,7 +286,7 @@ class SourceSync:
     def _range_start(self, value: Bound) -> datetime:
         zone = account_timezone(self.session, self.account)
         if isinstance(value, datetime):
-            return ensure_aware(value, zone).astimezone(zone)
+            return aware(value).astimezone(zone)
         return datetime.combine(value, time.min, tzinfo=zone)
 
     def _range_end(self, value: Bound) -> datetime:
@@ -356,12 +300,6 @@ def account_timezone(session: Session, account: HealthConnection) -> ZoneInfo:
     if profile is None:
         return ZoneInfo("UTC")
     return timezone_for_profile(profile)
-
-
-def ensure_aware(value: datetime, default_zone: tzinfo) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=default_zone)
-    return value
 
 
 def _bound_date(value: Bound) -> date:
@@ -396,7 +334,7 @@ def _filter_value(filter_time_path: str, value: datetime) -> str:
 
 
 def _google_datetime(value: datetime, *, timespec: str = "auto") -> str:
-    utc_value = ensure_aware(value, UTC).astimezone(UTC)
+    utc_value = aware(value).astimezone(UTC)
     return utc_value.isoformat(timespec=timespec).replace("+00:00", "Z")
 
 
@@ -404,7 +342,7 @@ def _parse_google_datetime(value: object) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    return ensure_aware(parsed, UTC).astimezone(UTC)
+    return aware(parsed).astimezone(UTC)
 
 
 def _measurement_points(payload_key: str, items: list[Point], zone: ZoneInfo) -> list[Point]:

@@ -79,30 +79,33 @@ def upsert_raw_and_normalized(
     data_point: dict[str, Any],
 ) -> RawHealthRecord:
     spec = DATA_TYPE_SPECS[data_type]
-    source_record_id, legacy_source_record_id, raw_hash = record_identity(data_type, data_point)
+    source_record_id, raw_hash = record_identity(data_type, data_point)
     payload = data_point.get(spec.payload_key, {})
     source = data_point.get("dataSource", {})
     device = source.get("device") or {}
 
-    raw_record = _find_raw_record(
-        session, account, data_type, (source_record_id, legacy_source_record_id)
+    raw_record = session.scalar(
+        select(RawHealthRecord).where(
+            RawHealthRecord.connection_id == account.id,
+            RawHealthRecord.data_type == data_type,
+            RawHealthRecord.source_record_id == source_record_id,
+        )
     )
     if raw_record is None:
         raw_record = RawHealthRecord(
             user_id=account.user_id,
             connection_id=account.id,
             data_type=data_type,
+            source_record_id=source_record_id,
         )
     elif (
         raw_record.content_hash == raw_hash
-        and raw_record.source_record_id == source_record_id
         and _normalized_exists(session, raw_record.id, spec.storage)
     ):
         if spec.storage == "sleep":
             _refresh_sleep_date(session, account, raw_record, payload)
         return raw_record
 
-    raw_record.source_record_id = source_record_id
     raw_record.raw_json = data_point
     raw_record.content_hash = raw_hash
     raw_record.source_platform = source.get("platform")
@@ -133,11 +136,10 @@ def upsert_raw_and_normalized(
     return raw_record
 
 
-def record_identity(data_type: str, data_point: dict[str, Any]) -> tuple[str, str, str]:
+def record_identity(data_type: str, data_point: dict[str, Any]) -> tuple[str, str]:
     content_hash = _content_hash(data_point)
-    legacy_id = f"{data_type}:{content_hash}"
-    source_id = data_point.get("name") or data_point.get("dataPointName") or legacy_id
-    return source_id, legacy_id, content_hash
+    source_id = data_point.get("name") or data_point.get("dataPointName")
+    return source_id or f"{data_type}:{content_hash}", content_hash
 
 
 def _normalized_exists(session: Session, raw_record_id: str, storage: str) -> bool:
@@ -175,13 +177,12 @@ def high_volume_records_for_points(
     return [
         record
         for point in points
-        if (record := _high_volume_record(spec, data_type, point)) is not None
+        if (record := _high_volume_record(spec, point)) is not None
     ]
 
 
 def _high_volume_record(
     spec: DataTypeSpec,
-    data_type: str,
     point: dict[str, Any],
 ) -> HighVolumeRecord | None:
     payload = _dict_or_empty(point.get(spec.payload_key))
@@ -193,7 +194,6 @@ def _high_volume_record(
         return None
     instant = measurement.get("observed_at") or measurement.get("start_time")
     return HighVolumeRecord(
-        data_type=data_type,
         civil_date=_civil_or_start_date(payload, start_time) or instant.date(),
         source_platform=source.get("platform"),
         source_device=device.get("displayName"),
@@ -384,8 +384,6 @@ def _parse_civil_date(value: dict[str, Any] | None) -> date | None:
 
 
 def _parse_civil_datetime(value: dict[str, Any] | None) -> datetime | None:
-    if not isinstance(value, dict):
-        return None
     parsed_date = _parse_civil_date(value)
     if parsed_date is None:
         return None

@@ -45,8 +45,8 @@ def current_sync(session: DbSession, user: CurrentUser) -> dict[str, object]:
     _require_google_connection(account)
     cursors = _account_cursors(session, account.id)
     failed_types = tuple(cursor.data_type for cursor in cursors if _is_required_failure(cursor))
-    fresh = is_account_sync_fresh(account, session=session)
-    if account_has_running_sync(session, account):
+    fresh = is_account_sync_fresh(session, account)
+    if account_has_running_sync(account):
         return {**_current_status_payload(session, account, cursors), "status": "already_running"}
     if fresh and not failed_types:
         return {**_current_status_payload(session, account, cursors), "status": "skipped_fresh"}
@@ -245,8 +245,8 @@ def _current_status_payload(
             )
     return {
         "account_id": account.id,
-        "is_running": account_has_running_sync(session, account),
-        "is_fresh": is_account_sync_fresh(account, session=session),
+        "is_running": account_has_running_sync(account),
+        "is_fresh": is_account_sync_fresh(session, account),
         "has_failure": account.last_error is not None or any(map(_is_required_failure, cursors)),
         "last_sync_at": account.last_sync_at,
         "historical_backfill": historical_backfill,

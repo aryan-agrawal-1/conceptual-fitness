@@ -156,7 +156,6 @@ def add_daily_readings(session, user, day, generator):
 
 def heart_rate_reading(day, observed_at, value):
     return HighVolumeRecord(
-        data_type="heart-rate",
         metric="heart_rate",
         value=value,
         unit="bpm",

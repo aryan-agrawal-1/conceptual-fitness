@@ -1180,12 +1180,12 @@ def test_strain_requires_same_minute_movement_except_inside_workouts(session, us
     start = _dt(day, 8)
     records = [
         HighVolumeRecord(
-            data_type="steps", metric="steps", value=10, unit="count",
+            metric="steps", value=10, unit="count",
             source_platform="FITBIT", source_device=None, civil_date=day,
             start_time=start, end_time=start + timedelta(minutes=1),
         ),
         HighVolumeRecord(
-            data_type="steps", metric="steps", value=100, unit="count",
+            metric="steps", value=100, unit="count",
             source_platform="HEALTH_KIT", source_device=None, civil_date=day,
             start_time=start, end_time=start + timedelta(hours=1),
         ),
