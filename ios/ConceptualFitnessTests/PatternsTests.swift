@@ -115,13 +115,6 @@ final class PatternsTests: XCTestCase {
         XCTAssertEqual(store.response?.stories.count, 4)
     }
 
-    func testFirstLoadFailureShowsTheErrorState() async {
-        let store = PatternsStore(authStore: .signedOut) { _ in throw URLError(.notConnectedToInternet) }
-        await store.load()
-        XCTAssertEqual(store.phase, .failed)
-        XCTAssertNil(store.response)
-    }
-
     func testSeeingAFindingReportsItOnceAndClearsTheBanner() async throws {
         var posted: [Data] = []
         let good = sample

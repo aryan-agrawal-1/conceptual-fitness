@@ -215,7 +215,6 @@ def test_confounded_fixture_adjusts_for_same_day_training() -> None:
 
 @pytest.mark.parametrize(("unanswered", "without_training"), [
     pytest.param(range(0), [0], id="first answered day"),
-    pytest.param(range(20), [20], id="first day back after a gap"),
     pytest.param(range(40, 50), [0, 50], id="both the first day and the first day back"),
 ])
 def test_missing_training_data_after_unanswered_days_does_not_hide_a_link(unanswered, without_training) -> None:

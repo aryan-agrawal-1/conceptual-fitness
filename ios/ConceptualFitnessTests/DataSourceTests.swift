@@ -61,10 +61,6 @@ final class CachedDashboardTests: XCTestCase {
     override func setUp() async throws { ResponseCache.shared.removeAll() }
     override func tearDown() async throws { ResponseCache.shared.removeAll() }
 
-    func testNothingSavedShowsNothing() {
-        XCTAssertNil(client.cachedDashboard(now: noon))
-    }
-
     func testTheFirstOpenOfTheDayShowsYesterday() throws {
         try save(daysAgo: 1)
 

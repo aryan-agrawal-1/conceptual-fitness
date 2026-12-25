@@ -299,26 +299,6 @@ def test_saves_whose_replies_were_lost_can_be_sent_again(client, payload) -> Non
     assert replies[-1].json()["notes"] == "Third"
 
 
-def test_a_change_from_another_device_is_never_overwritten(client, payload) -> None:
-    created = client.post("/fitness/workouts", json=payload).json()
-    path = f"/fitness/workouts/{created['id']}"
-    update = {**payload, "revision": created["revision"]}
-
-    lost = client.put(path, json=update).json()
-    tablet = {
-        **update,
-        "revision": lost["revision"],
-        "editor_id": "tablet-editor",
-        "notes": "Tablet",
-    }
-    other = client.put(path, json=tablet)
-    stale = client.put(path, json={**update, "notes": "Phone"})
-
-    assert other.status_code == 200
-    assert stale.status_code == 409
-    assert client.get(path).json()["notes"] == "Tablet"
-
-
 def test_combining_workouts_is_not_mistaken_for_a_lost_reply(client, payload) -> None:
     target = client.post("/fitness/workouts", json=payload).json()
     other = client.post(

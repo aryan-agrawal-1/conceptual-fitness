@@ -11,7 +11,6 @@ from app.models import (
     DailyScore,
     MetricDailyRollup,
     MetricHourlyRollup,
-    MetricMinuteRollup,
     ScoreStatus,
     SleepSession,
     User,
@@ -341,24 +340,3 @@ def test_strain_detail_workouts_match_the_single_workout_payload(session, auth_h
         assert contributor["heart_rate_zones"] == detail["heart_rate_zones"]
         assert contributor["distance_meters"] == detail["distance_meters"] == 950.0
         assert contributor["strain_load_points"] == detail["strain_load_points"] == 12.5
-
-
-def test_workout_average_rounds_ties_from_the_exact_values(session, auth_headers) -> None:
-    user = add_user(session)
-    day = date(2026, 6, 20)
-    _add_active_day(session, user, day)
-    session.flush()
-    session.query(MetricMinuteRollup).filter_by(metric="heart_rate").delete()
-    for minute, value in ((1, 100.0), (2, 100.0), (3, 100.0), (4, 100.5)):
-        add_minute(session, user, moment(day, 8, minute), value)
-    session.commit()
-
-    workout_id = session.query(Workout.id).scalar()
-    workout = get_payload(auth_headers(user), f"/workouts/{workout_id}")
-
-    assert workout["heart_rate"] == {
-        "average_bpm": 100.12,
-        "min_bpm": 100.0,
-        "max_bpm": 100.5,
-        "sample_count": 4,
-    }

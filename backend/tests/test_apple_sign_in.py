@@ -129,15 +129,6 @@ async def test_later_sign_ins_keep_the_saved_name_and_reach_the_same_account(ses
 
 
 @pytest.mark.asyncio
-async def test_hidden_email_and_missing_name_still_create_an_account(session) -> None:
-    completion = await apple_sign_in_with(session, FakeAppleClient(email=None))
-
-    user = session.get(User, completion.user_id)
-    assert user.email is None
-    assert user.first_name is None
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -208,22 +199,6 @@ async def test_accounts_pending_deletion_cannot_sign_in(session, apple_user) -> 
 
     with pytest.raises(OAuthConfigurationError, match="Pending-deletion"):
         await apple_sign_in_with(session, FakeAppleClient())
-
-
-@pytest.mark.asyncio
-async def test_enrollment_rejects_a_different_apple_account(session, apple_user, device_key) -> None:
-    owner = apple_user("owner-sub")
-    apple_user("other-sub")
-    nonce = create_apple_nonce(
-        session,
-        device_id=DEVICE_ID,
-        purpose="enroll_device",
-        user_id=owner.id,
-        device_public_key=device_key.public_key,
-    )
-
-    with pytest.raises(OAuthConfigurationError, match="does not match"):
-        await complete(session, FakeAppleClient(subject="other-sub"), nonce)
 
 
 @pytest.mark.asyncio

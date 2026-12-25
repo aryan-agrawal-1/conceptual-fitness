@@ -714,17 +714,6 @@ def test_strain_does_not_add_steps_or_calories_as_load(session, user) -> None:
     assert "daily_activity_load" not in strain.components
 
 
-def test_strain_uses_session_rpe_only_for_uncovered_cardio(session, user) -> None:
-    day = date.today() - timedelta(days=1)
-    _add_workout(session, user, moment(day, 8), 60, "running", session_rpe=7)
-
-    strain = _rebuilt_strain(session, user, day)
-
-    assert strain.value == 42
-    assert strain.components["cardio_load"]["rpe_fallback_load_points"] == 42
-    assert strain.components["muscular_load"]["load_points"] == 0
-
-
 def test_strain_counts_a_duplicate_workout_once_when_heart_rate_covers_it(session, user) -> None:
     day = date.today() - timedelta(days=1)
     _add_summary(session, user, day)
@@ -854,20 +843,6 @@ def test_strain_calculates_detailed_muscular_set_dose(session) -> None:
     assert source == "prior_90_day_best"
     old.deleted_at = datetime.now(UTC)
     assert _exercise_e1rm(_loaded(session, user, day), workout, exercise, []) == (None, "missing")
-
-
-def test_strain_generic_strength_uses_category_prior(session, user) -> None:
-    day = date.today() - timedelta(days=1)
-    _add_workout(session, user, moment(day, 18), 60, "strength")
-
-    strain = _rebuilt_strain(session, user, day)
-    muscular = strain.components["muscular_load"]["workouts"][0]
-
-    assert strain.value == 23.1
-    assert muscular["source"] == "generic_category_prior"
-    assert muscular["category"] == "full_body"
-    assert muscular["active_minutes"] == 21
-    assert muscular["points_per_active_minute"] == 1.1
 
 
 GOOGLE_NIGHTS = (

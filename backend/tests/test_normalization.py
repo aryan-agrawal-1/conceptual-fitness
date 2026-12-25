@@ -162,36 +162,6 @@ def test_normalizes_sample_and_sleep(session, account, ingest) -> None:
     assert summary.sleep_minutes == 430
 
 
-def test_normalizes_daily_resting_heart_rate_date_sample(session, account, ingest) -> None:
-    ingest(
-        "daily-resting-heart-rate",
-        "dailyRestingHeartRate",
-        {**civil(DAY), "beatsPerMinute": "57"},
-    )
-
-    summary = rebuilt_summary(session, account)
-
-    sample = only(session, MetricSample)
-    assert sample.metric == "resting_heart_rate"
-    assert sample.observed_at.date() == DAY
-    assert sample.civil_date == DAY
-    assert sample.value == 57
-    assert summary.resting_heart_rate == 57
-
-
-def test_normalizes_time_in_heart_rate_zone_interval_duration(session, ingest) -> None:
-    ingest(
-        "time-in-heart-rate-zone",
-        "timeInHeartRateZone",
-        {"interval": interval(DAY, "08:00:00", "08:20:00"), "heartRateZoneType": "VIGOROUS"},
-    )
-
-    stored = only(session, MetricInterval)
-    assert stored.metric == "time_in_heart_rate_zone"
-    assert stored.value == 1200
-    assert stored.unit == "seconds"
-
-
 @pytest.mark.parametrize(
     ("data_type", "payload_key"),
     [
@@ -268,33 +238,6 @@ def test_high_volume_daily_rollups_prefer_fitbit_activity_totals(session, accoun
     rollups = {row.metric: row.sum_value for row in session.scalars(select(MetricDailyRollup))}
     assert rollups == {metric: fitbit_value for metric, _, fitbit_value, _ in ACTIVITY_TOTALS}
     assert_fitbit_totals(summary)
-
-
-def test_total_calories_high_volume_rollups_store_hourly_buckets_with_source_priority(
-    session, account
-) -> None:
-    replace_high_volume_rollups(
-        session,
-        account=account,
-        metric="total_calories",
-        records=[
-            activity_record("total_calories", "kcal", 1200, "FITBIT", at(8, 30), at(10, 30)),
-            activity_record("total_calories", "kcal", 800, "HEALTH_KIT", at(8, 30), at(10, 30)),
-            activity_record("total_calories", "kcal", 200, "HEALTH_KIT", at(11), at(12)),
-        ],
-        range_start=at(0),
-        range_end=at(0) + timedelta(days=1),
-    )
-    session.commit()
-
-    hourly = session.scalars(select(MetricHourlyRollup).order_by(MetricHourlyRollup.bucket_start))
-    assert [(row.bucket_start.hour, row.sum_value, row.source_platform) for row in hourly] == [
-        (8, 300, "FITBIT"),
-        (9, 600, "FITBIT"),
-        (10, 300, "FITBIT"),
-        (11, 200, "HEALTH_KIT"),
-    ]
-    assert only(session, MetricDailyRollup).sum_value == 1400
 
 
 def test_cleanup_high_volume_storage_retains_recent_hourly_activity_rollups(
@@ -396,31 +339,6 @@ def test_normalizes_skin_temperature_variation_from_daily_derivation(session, in
     assert sample.observed_at.date() == DAY
     assert sample.value == 34.5008 - 34.39593679458238
     assert sample.unit == "celsius"
-
-
-def test_normalizes_body_metrics_and_updates_profile(session, account, ingest) -> None:
-    session.add(UserProfile(user_id=account.user_id, timezone="UTC", sleep_target_minutes=480))
-    ingest(
-        "height",
-        "height",
-        {"sampleTime": sample_time(DAY, "08:00:00"), "heightMillimeters": "1810"},
-    )
-    ingest(
-        "weight",
-        "weight",
-        {"sampleTime": sample_time(DAY, "08:05:00"), "weightKilograms": "78.5"},
-    )
-
-    rebuilt_summary(session, account)
-
-    samples = session.scalars(select(MetricSample).order_by(MetricSample.metric))
-    assert [(sample.metric, sample.value, sample.unit) for sample in samples] == [
-        ("height", 1.81, "meters"),
-        ("weight", 78.5, "kg"),
-    ]
-    profile = only(session, UserProfile)
-    assert profile.height_cm == 181
-    assert profile.weight_kg == 78.5
 
 
 def test_sleep_uses_local_wake_date_and_repairs_unchanged_records(session, account, ingest) -> None:

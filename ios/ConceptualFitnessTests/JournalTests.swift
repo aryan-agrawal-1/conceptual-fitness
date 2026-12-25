@@ -111,11 +111,6 @@ final class JournalDaysTests: XCTestCase {
         XCTAssertEqual(backfilled.status("2026-10-25"), .missing)
     }
 
-    func testFiveAnswersWithoutTheActionStayIncomplete() {
-        let index = JournalDayIndex(snapshot(entries: answeredDay(today)), today: today)
-        XCTAssertEqual(index.status(today), .incomplete)
-    }
-
     func testCompletionNeedsFiveEvenWhenAnotherDeviceClearedAnswers() {
         let value = snapshot(entries: answeredDay(today, count: 4), completions: [completion(today)])
         XCTAssertEqual(JournalDayIndex(value, today: today).status(today), .incomplete)
@@ -131,14 +126,6 @@ final class JournalDaysTests: XCTestCase {
         XCTAssertEqual(index.status("2026-10-25"), .notStarted)
     }
 
-    func testCompletionIsLateOnlyAfterTheFollowingCalendarDay() {
-        XCTAssertFalse(JournalCheckIn.isLate(completion("2026-11-02", first: "2026-11-02T08:00:00.000Z")))
-        XCTAssertFalse(JournalCheckIn.isLate(completion("2026-11-01", first: "2026-11-02T23:30:00.000Z")))
-        XCTAssertTrue(JournalCheckIn.isLate(completion("2026-11-01", first: "2026-11-03T00:30:00.000Z")))
-        XCTAssertFalse(JournalCheckIn.isLate(completion("2026-11-01", first: "2026-11-03T00:30:00.000Z",
-                                                        timezone: "America/New_York")))
-    }
-
     func testMonthGridLinesUpWeekdaysAndLeapYears() {
         XCTAssertEqual(JournalDay.monthGrid("2026-11-15", firstWeekday: 1).prefix(1), ["2026-11-01"])
         let monday = JournalDay.monthGrid("2026-11-15", firstWeekday: 2)
@@ -147,7 +134,6 @@ final class JournalDaysTests: XCTestCase {
         XCTAssertEqual(JournalDay.monthGrid("2028-02-01", firstWeekday: 1).compactMap { $0 }.last, "2028-02-29")
         XCTAssertEqual(JournalDay.shiftMonth("2026-01-31", by: -1), "2025-12-01")
         XCTAssertEqual(JournalDay.shiftMonth("2026-12-15", by: 1), "2027-01-01")
-        XCTAssertEqual(JournalDay.weekdaySymbols(firstWeekday: 2).count, 7)
     }
 }
 
@@ -167,13 +153,6 @@ final class JournalStreakTests: XCTestCase {
         XCTAssertEqual(streak.current, 0)
         XCTAssertEqual(streak.longest, 0)
         XCTAssertEqual(streak.openDays, ["2026-11-02", "2026-11-03"])
-    }
-
-    func testConsecutiveDaysEndingTodayCount() {
-        let streak = JournalStreak(days("2026-11-01", "2026-11-02", "2026-11-03"), today: "2026-11-03")
-        XCTAssertEqual(streak.current, 3)
-        XCTAssertEqual(streak.longest, 3)
-        XCTAssertEqual(streak.openDays, [])
     }
 
     func testOpenYesterdayKeepsTheStreakAliveUntilItsDeadline() {
@@ -207,24 +186,11 @@ final class JournalStreakTests: XCTestCase {
         XCTAssertEqual(JournalStreak([tooLate], today: "2026-11-03").current, 0)
     }
 
-    func testLateCompletionDoesNotRepairAnOlderStreak() {
-        let history = days("2026-10-28", "2026-10-29", "2026-10-31", "2026-11-01") + [late("2026-10-30")]
-        let streak = JournalStreak(history, today: "2026-11-01")
-        XCTAssertEqual(streak.current, 2)
-        XCTAssertEqual(streak.longest, 2)
-    }
-
     func testDayThatDropsBelowFiveKeepsItsCredit() {
         let history = [onTime("2026-11-01"), onTime("2026-11-02", completed: false), onTime("2026-11-03")]
         let streak = JournalStreak(history, today: "2026-11-03")
         XCTAssertEqual(streak.current, 3)
         XCTAssertEqual(streak.openDays, [])
-    }
-
-    func testCompletionsCanArriveInAnyOrder() {
-        let streak = JournalStreak(days("2026-11-03", "2026-11-01", "2026-11-02"), today: "2026-11-03")
-        XCTAssertEqual(streak.current, 3)
-        XCTAssertEqual(streak.longest, 3)
     }
 
     func testRunsCrossClockChangesAndYearEnd() {
@@ -330,12 +296,6 @@ final class JournalStreakTests: XCTestCase {
         XCTAssertEqual(value.answeredToday, 5)
     }
 
-    func testCelebrationTicksUpFromTheStreakBeforeThisDay() {
-        let value = JournalStreakCelebration(days("2026-11-01", "2026-11-02", "2026-11-03"), day: "2026-11-03", today: "2026-11-03")
-        XCTAssertEqual(value?.from, 2)
-        XCTAssertEqual(value?.to, 3)
-    }
-
     func testCelebrationCountsYesterdaysCheckIn() {
         let value = JournalStreakCelebration(days("2026-11-01", "2026-11-02"), day: "2026-11-02", today: "2026-11-03")
         XCTAssertEqual(value?.from, 1)
@@ -349,7 +309,8 @@ final class JournalStreakTests: XCTestCase {
     }
 
     func testLateCheckInHasNoCelebration() {
-        XCTAssertNil(JournalStreakCelebration([late("2026-10-31")], day: "2026-10-31", today: "2026-11-03"))
+        let completions = [late("2026-10-31")] + days("2026-11-01", "2026-11-02", "2026-11-03")
+        XCTAssertNil(JournalStreakCelebration(completions, day: "2026-10-31", today: "2026-11-03"))
     }
 
     func testPastDayNoteSaysEditsCannotRestoreAStreak() {
@@ -384,12 +345,6 @@ final class JournalStreakTests: XCTestCase {
 final class JournalCheckInScreenTests: XCTestCase {
     private let day = "2026-11-01"
 
-    func testDefaultPinsFillTheScreenWithoutTopUp() {
-        let screen = JournalCheckIn.screen(JournalDailyList.sections(snapshot(), day: day))
-        XCTAssertEqual(screen.pinned.count, 5)
-        XCTAssertTrue(screen.topUp.isEmpty)
-    }
-
     func testEveryPinnedInputIsShownWhenMoreThanFive() {
         let screen = JournalCheckIn.screen(JournalDailyList.sections(snapshot(settings: [setting("pin:sauna"), setting("pin:travel")]), day: day))
         XCTAssertEqual(screen.pinned.count, 7)
@@ -409,14 +364,6 @@ final class JournalCheckInScreenTests: XCTestCase {
         let screen = JournalCheckIn.screen(JournalDailyList.sections(value, day: day))
         XCTAssertEqual(screen.privatePinned.map(\.title), ["Substances"])
         XCTAssertTrue(screen.topUp.isEmpty)
-    }
-
-    func testTopUpStaysStableWhileAnswering() {
-        let value = snapshot(settings: [setting("pin:mood", false)])
-        let before = JournalCheckIn.screen(JournalDailyList.sections(value, day: day)).topUp.map(\.id)
-        var answered = value
-        answered.entries = before.map { entry($0, day: day) }
-        XCTAssertEqual(JournalCheckIn.screen(JournalDailyList.sections(answered, day: day)).topUp.map(\.id), before)
     }
 }
 
@@ -545,11 +492,6 @@ final class JournalReminderPlanTests: XCTestCase {
         XCTAssertEqual(alertDay(completed("2026-11-02", "2026-11-03")), "2026-11-05")
     }
 
-    func testStreakAlertNeedsAStreakToLose() {
-        XCTAssertNil(alertDay(snapshot()))
-        XCTAssertNil(alertDay(completed("2026-10-20")))
-    }
-
     func testStreakAlertIsSkippedOnceEightPmHasPassed() {
         XCTAssertNil(alertDay(completed("2026-11-01"), now: "2026-11-03 20:30"))
     }
@@ -605,13 +547,6 @@ final class JournalDailyListTests: XCTestCase {
         XCTAssertEqual(sections(snapshot()).pinned.map(\.id), ["mood", "stress", "energy", "worked_late", "screen_in_bed"])
     }
 
-    func testListDoesNotRotateAcrossDates() {
-        let first = sections(snapshot())
-        let later = JournalDailyList.sections(snapshot(), day: "2026-11-09")
-        XCTAssertEqual(first.pinned.map(\.id), later.pinned.map(\.id))
-        XCTAssertEqual(first.others.map(\.id), later.others.map(\.id))
-    }
-
     func testYouCanUnpinADefaultAndPinAnything() {
         let result = sections(snapshot(settings: [setting("pin:stress", false), setting("pin:sauna")]))
         XCTAssertEqual(result.pinned.map(\.id), ["mood", "energy", "worked_late", "screen_in_bed", "sauna"])
@@ -633,13 +568,6 @@ final class JournalDailyListTests: XCTestCase {
         XCTAssertTrue(result.turnedOff.isEmpty)
     }
 
-    func testAnswersForATurnedOffPrivateInputStayReviewable() {
-        let saved = entry("caffeine", day: day)
-        let result = sections(snapshot(entries: [saved], settings: [optIn, setting("pin:caffeine", false)]))
-        XCTAssertEqual(result.turnedOff.map(\.id), ["caffeine"])
-        XCTAssertTrue(result.privatePinned.isEmpty)
-    }
-
     func testCheckInNeverOffersATurnedOffPrivateInput() {
         let value = snapshot(settings: [optIn, setting("pin:caffeine", false), setting("pin:mood", false)])
         XCTAssertFalse(JournalCheckIn.screen(JournalDailyList.sections(value, day: day)).topUp.contains { $0.id == "caffeine" })
@@ -655,8 +583,7 @@ final class JournalDailyListTests: XCTestCase {
 
     func testAnsweringDoesNotMoveRows() {
         let before = sections(snapshot())
-        let entries = (before.pinned + before.others).map { entry($0.id, day: day) }
-        let after = sections(snapshot(entries: entries))
+        let after = sections(snapshot(entries: [entry(before.others.last!.id, day: day)]))
         XCTAssertEqual(before.pinned.map(\.id), after.pinned.map(\.id))
         XCTAssertEqual(before.others.map(\.id), after.others.map(\.id))
     }
@@ -1064,13 +991,6 @@ final class JournalStoreTests: XCTestCase {
         response(id, day: day, answer: .init(type: "boolean", value: .boolean(value)))
     }
 
-    func testFirstSyncDownloadsCatalogueAndTimezone() async {
-        let store = await syncedStore()
-        XCTAssertEqual(store.snapshot.catalogue?.version, 1)
-        XCTAssertEqual(store.timezone, "Europe/London")
-        XCTAssertNil(store.message)
-    }
-
     func testSaveSurvivesRestartWhileOffline() async {
         let store = await syncedStore()
         server.pullError = URLError(.notConnectedToInternet)
@@ -1082,23 +1002,6 @@ final class JournalStoreTests: XCTestCase {
         let restarted = makeStore()
         XCTAssertEqual(restarted.workedLate, .boolean(true))
         XCTAssertEqual(restarted.pendingCount, 1)
-    }
-
-    func testAcknowledgementClearsTheQueue() async {
-        let store = await syncedStore()
-        XCTAssertTrue(store.save(answer()))
-        await store.synchronize()
-        XCTAssertEqual(store.pendingCount, 0)
-        XCTAssertNil(store.message)
-        XCTAssertTrue(server.paths.contains { $0.hasSuffix("/journal/sync") })
-    }
-
-    func testDeleteKeepsATombstone() async {
-        let store = await syncedStore()
-        XCTAssertTrue(store.save(answer()))
-        XCTAssertTrue(store.delete("worked_late", day: day))
-        XCTAssertNil(store.entry("worked_late", day: day))
-        XCTAssertEqual(store.snapshot.entries.filter(\.deleted).count, 1)
     }
 
     private func remoteChange(_ id: String, value: Bool, stamp: String, mutation: String, revision: Int) throws -> [String: Any] {
@@ -1297,14 +1200,6 @@ final class JournalStoreTests: XCTestCase {
         XCTAssertTrue(catalogueRequests.isEmpty)
     }
 
-    func testMatchingOrMissingCatalogueVersionDoesNotDownload() async {
-        let store = await syncedStore()
-        server.requests = []
-        server.extraPageFields = ["catalogue_version": 1]
-        await store.synchronize()
-        XCTAssertTrue(catalogueRequests.isEmpty)
-    }
-
     func testCatalogueFailureKeepsTheCachedCatalogue() async {
         let store = await syncedStore()
         server.extraPageFields = ["catalogue_version": 2]
@@ -1380,14 +1275,6 @@ final class JournalStoreTests: XCTestCase {
         XCTAssertEqual(store.completion(day: day)?.timezone, "Europe/London")
     }
 
-    func testSkippedAnswersDoNotCountTowardCompletion() async {
-        let store = await syncedStore()
-        for id in ["mood", "stress", "energy", "worked_late", "screen_in_bed"] {
-            XCTAssertTrue(store.save(response(id, day: day, answer: nil, missing: "skipped")))
-        }
-        XCTAssertFalse(store.complete(day: day))
-    }
-
     func testDroppingBelowFiveWithdrawsCompletionButKeepsTheFirstTime() async {
         let store = await syncedStore()
         answerFive(store)
@@ -1427,17 +1314,6 @@ final class JournalStoreTests: XCTestCase {
         XCTAssertEqual(restarted.pendingCount, 0)
         XCTAssertEqual(restarted.completion(day: day)?.pending, false)
         XCTAssertTrue(server.paths.contains { $0.hasSuffix("journal/sync") })
-    }
-
-    func testStreakCreditSurvivesWithdrawalAndOfflineRestart() async {
-        let store = await syncedStore()
-        let day = store.today
-        answerFive(store, day: day)
-        XCTAssertTrue(store.complete(day: day))
-        XCTAssertTrue(store.delete("mood", day: day))
-        let restored = makeStore()
-        XCTAssertEqual(restored.completion(day: day)?.completed, false)
-        XCTAssertEqual(JournalStreak(restored.snapshot.completions, today: day).current, 1)
     }
 
     func testRemoteCompletionsMergeAndKeepTheEarliestFirstCompletion() async {

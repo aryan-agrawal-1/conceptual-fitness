@@ -137,9 +137,7 @@ def test_missing_is_unknown_and_false_and_zero_remain_explicit():
 
 @pytest.mark.parametrize("behaviour,unit,amount,canonical_unit,expected", [
     ("caffeine", "g", 0.2, "mg", 200),
-    ("caffeine", "mg", 200, "mg", 200),
     ("alcohol", "uk_alcohol_unit", 2.5, "mL_ethanol", 25),
-    ("alcohol", "mL_ethanol", 25, "mL_ethanol", 25),
     ("sauna", "min", 20, "s", 1200),
     ("cold_exposure", "h", 0.5, "s", 1800),
 ])

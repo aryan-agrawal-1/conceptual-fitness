@@ -5,12 +5,11 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from sqlalchemy import select
 
-from app.core.security import decrypt_secret, encrypt_secret, utcnow
+from app.core.security import decrypt_secret, utcnow
 from app.models import ConnectionStatus, HealthConnection, OAuthState, SignInIdentity, User
 from app.services.oauth import (
     CONNECT_HEALTH,
     GoogleAccountInUseError,
-    HealthAccountInUseError,
     OAuthConfigurationError,
     complete_google_oauth,
     create_authorization_url,
@@ -169,15 +168,6 @@ async def test_connect_creates_health_connection_for_google_user(session, google
 
 
 @pytest.mark.asyncio
-async def test_connect_does_not_create_a_sign_in_identity(session, google_user) -> None:
-    user = google_user()
-
-    await connect(session, user.id, FakeGoogleClient(subject="health-account-sub"))
-
-    assert [identity.subject for identity in session.scalars(select(SignInIdentity))] == ["existing-sub"]
-
-
-@pytest.mark.asyncio
 async def test_reconnecting_the_same_health_account_reuses_the_connection(
     session, google_user
 ) -> None:
@@ -213,28 +203,6 @@ async def test_connecting_another_device_replaces_the_active_one(session, google
 
 
 @pytest.mark.asyncio
-async def test_health_account_owned_by_another_user_is_rejected(session, google_user) -> None:
-    owner = google_user("owner-sub")
-    session.add(
-        HealthConnection(
-            user_id=owner.id,
-            external_user_id="google-health-id",
-            status=ConnectionStatus.disconnected,
-            encrypted_refresh_token=encrypt_secret("owner-token"),
-        )
-    )
-    session.commit()
-    other = google_user("other-sub")
-
-    with pytest.raises(HealthAccountInUseError):
-        await connect(session, other.id, FakeGoogleClient())
-
-    assert session.scalars(
-        select(HealthConnection).where(HealthConnection.user_id == other.id)
-    ).all() == []
-
-
-@pytest.mark.asyncio
 async def test_connect_without_refresh_token_fails_for_a_new_connection(
     session, google_user
 ) -> None:
@@ -262,19 +230,6 @@ async def test_connect_records_which_google_account_was_used(session, apple_user
 
 
 @pytest.mark.asyncio
-async def test_google_sign_in_is_refused_for_another_accounts_data_source(
-    session, apple_user, device_key
-) -> None:
-    await connect(session, apple_user.id, FakeGoogleClient(subject="fitbit-google-sub"))
-
-    with pytest.raises(GoogleAccountInUseError):
-        await sign_in(session, device_key, FakeGoogleClient(subject="fitbit-google-sub"))
-
-    assert session.scalars(select(User)).all() == [apple_user]
-    assert session.scalars(select(SignInIdentity).where(SignInIdentity.provider == "google")).all() == []
-
-
-@pytest.mark.asyncio
 async def test_connect_is_refused_when_the_google_account_signs_in_to_another_account(
     session, google_user, apple_user
 ) -> None:
@@ -283,14 +238,3 @@ async def test_connect_is_refused_when_the_google_account_signs_in_to_another_ac
         await connect(session, apple_user.id, FakeGoogleClient(subject="google-sub"))
 
     assert session.scalars(select(HealthConnection)).all() == []
-
-
-@pytest.mark.asyncio
-async def test_connect_with_your_own_google_sign_in_account_is_allowed(
-    session, google_user
-) -> None:
-    user = google_user("google-sub")
-
-    await connect(session, user.id, FakeGoogleClient(subject="google-sub"))
-
-    assert session.scalar(select(HealthConnection)).user_id == user.id

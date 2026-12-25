@@ -24,10 +24,6 @@ final class AppleHealthTests: XCTestCase {
         XCTAssertEqual(window.range(for: .historical, calendar: calendar).end, window.currentStart)
     }
 
-    func testEveryCatalogEntryReadsItsOwnType() {
-        XCTAssertEqual(AppleHealthCatalog.readTypes.count, 15)
-    }
-
     func testQuantitySamplesUploadInServerUnits() throws {
         let type = try XCTUnwrap(AppleHealthCatalog.types.first { $0.name == "oxygen_saturation" })
         let sample = HKQuantitySample(

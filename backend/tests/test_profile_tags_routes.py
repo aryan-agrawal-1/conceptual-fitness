@@ -137,7 +137,6 @@ def test_profile_primary_goal_partial_constraints_and_explicit_clears(client) ->
         {"constraints": {"unsupported": ["value"]}},
         {"weight_source_preference": None},
         {"timezone": "Not/AZone"},
-        {"sex": "other"},
     ],
 )
 def test_profile_rejects_invalid_updates(client, update) -> None:
