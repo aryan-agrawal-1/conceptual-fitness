@@ -54,7 +54,8 @@ FastAPI backend for Conceptual Fitness. It handles Google Health API OAuth, encr
 ## Sync and calibration
 
 Run `celery -A app.tasks.celery_app worker --loglevel=info` alongside the API for
-background imports. The initial import covers 14 calendar days; the historical
+background imports. In Docker the worker runs one job at a time to save memory; set
+`CELERY_WORKER_CONCURRENCY` in the env file to run more. The initial import covers 14 calendar days; the historical
 job then covers a fixed 90-day range with separate cursors for each source.
 Completed sources are preserved when a failed or interrupted job is retried.
 The hourly task also queues unfinished calibration work. Interrupted work becomes
