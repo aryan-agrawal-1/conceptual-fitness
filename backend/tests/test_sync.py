@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.api.routes import sync as sync_routes
 from app.core.config import GOOGLE_HEALTH_SCOPES
 from app.core.security import encrypt_secret
-from app.google_health.client import GoogleHealthAPIError
+from app.google_health.client import GoogleHealthAPIError, GoogleHealthClient
 from app.google_health.data_types import MVP_SYNC_DATA_TYPES
 from app.main import app
 from app.models import (
@@ -594,6 +594,19 @@ async def test_sync_discards_daily_points_outside_requested_range(session, accou
     assert result.records_seen == 2
     assert result.records_stored == 1
     assert session.scalars(select(RawHealthRecord.civil_date)).all() == [JUNE_18]
+
+
+@pytest.mark.asyncio
+async def test_every_data_type_syncs_through_the_real_google_client(
+    session, account, google_api
+) -> None:
+    result = await sync_days(
+        session, account, GoogleHealthClient(), JUNE_18, JUNE_18, *MVP_SYNC_DATA_TYPES
+    )
+
+    assert result.data_types == list(MVP_SYNC_DATA_TYPES)
+    requested = [request.url.path.split("/")[5] for request in google_api.requests[1:]]
+    assert requested == list(MVP_SYNC_DATA_TYPES)
 
 
 @pytest.mark.asyncio
