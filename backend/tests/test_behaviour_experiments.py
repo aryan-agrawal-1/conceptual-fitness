@@ -102,9 +102,9 @@ def test_patterns_mark_shown_reduction_findings_as_testable(session, user, clien
     body = client.get("/insights/patterns").json()
     alcohol = next(story for story in body["stories"] if story["input_id"] == "alcohol")
     rhr = next(item for item in alcohol["findings"] if item["pair_id"] == "alcohol:rhr:d1")
-    assert alcohol["testable"] is True and rhr["testable"] is True
+    assert rhr["testable"] is True
     medication = next(story for story in body["stories"] if story["input_id"] == "usual_medication")
-    assert medication["testable"] is False
+    assert not any(item["testable"] for item in medication["findings"])
     assert all(not item["testable"] for story in body["stories"] for item in story["findings"]
                if item["state"] not in ("early_signal", "possible", "consistent"))
 

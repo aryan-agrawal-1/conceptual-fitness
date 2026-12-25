@@ -19,7 +19,6 @@ class Fit:
     phi: float
     residual_sd: float
     observations: int
-    degrees_of_freedom: int
 
 
 class FitUnavailable(ValueError):
@@ -50,11 +49,7 @@ def gls_ar1(y, x, days, tested: tuple[int, ...]) -> Fit:
     y = np.asarray(y, dtype=float)
     x = np.asarray(x, dtype=float)
     days = np.asarray(days, dtype=int)
-    order = np.argsort(days)
-    y, x, days = y[order], x[order], days[order]
     gaps = np.concatenate([[0], np.diff(days)])
-    if np.any(gaps[1:] <= 0):
-        raise FitUnavailable("duplicate_days")
     degrees = len(y) - x.shape[1]
     if degrees < 3 or np.linalg.matrix_rank(x) < x.shape[1]:
         raise FitUnavailable("insufficient_variation")
@@ -103,25 +98,9 @@ def least_squares(y: np.ndarray, x: np.ndarray, tested: tuple[int, ...], *, phi:
         intervals=tuple((float(est - critical * err), float(est + critical * err))
                         for est, err in zip(estimates, errors)),
         p_value=p_value, phi=phi, residual_sd=float(np.sqrt(sigma2)),
-        observations=len(y), degrees_of_freedom=degrees,
+        observations=len(y),
     )
 
 
-def benjamini_hochberg(p_values: list[float]) -> list[float]:
-    count = len(p_values)
-    if not count:
-        return []
-    order = sorted(range(count), key=lambda index: p_values[index])
-    adjusted = [0.0] * count
-    running = 1.0
-    for rank in range(count, 0, -1):
-        index = order[rank - 1]
-        running = min(running, p_values[index] * count / rank)
-        adjusted[index] = running
-    return adjusted
-
-
 def shrink(estimate: float, standard_error: float, prior_sd: float) -> float:
-    if prior_sd <= 0:
-        return 0.0
     return estimate * prior_sd ** 2 / (prior_sd ** 2 + standard_error ** 2)

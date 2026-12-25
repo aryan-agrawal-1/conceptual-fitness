@@ -6,17 +6,18 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 import numpy as np
+from scipy import stats
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.security import utcnow
 from app.models import BehaviourAnalysisResult, BehaviourAnalysisRun, BehaviourPatternView, JournalState
-from app.services.behaviour_map import BEHAVIOUR_MAP_V1, BehaviourMap, Pair, tested_pairs
+from app.services.behaviour_map import BEHAVIOUR_MAP_V1, BehaviourMap, Pair
 from app.services.behaviour_series import (
     RATING_OUTCOMES, TRAINING_INPUTS, Exposure, UserData, exposure_for, load_user_data,
     outcome_for, shift_pattern, sick_days, usual_bedtime,
 )
-from app.services.behaviour_stats import FitUnavailable, benjamini_hochberg, gls_ar1, ols, shrink
+from app.services.behaviour_stats import FitUnavailable, gls_ar1, ols, shrink
 from app.services.health_dates import get_or_create_profile, local_date_for_profile
 
 
@@ -66,7 +67,6 @@ class PairResult:
     coding: str
     stage: str = "counts"
     suppression_reason: str | None = None
-    held_reason: str | None = None
     exposed_days: int = 0
     comparison_days: int = 0
     estimates: list[dict] = field(default_factory=list)
@@ -226,8 +226,7 @@ def analyse_pair(context: Context, pair: Pair, stratum: str, window_end: date,
                  overlap: list[tuple[str, float]]) -> PairResult:
     definition = context.mapping.input(pair.input_id)
     exposure = context.exposures[pair.input_id]
-    result = PairResult(pair=pair, stratum=stratum, coding=exposure.coding,
-                        held_reason=definition.held_reason)
+    result = PairResult(pair=pair, stratum=stratum, coding=exposure.coding)
     if definition.two_way:
         result.labels.append("may_run_both_ways")
     if definition.favourable_review:
@@ -281,12 +280,10 @@ def analyse_pair(context: Context, pair: Pair, stratum: str, window_end: date,
         result.checks["reverse"] = reverse
         if reverse.get("p_value") is not None and reverse["p_value"] < REVERSE_CHECK_P:
             result.labels.append("may_run_both_ways")
-    for lag in pair.sensitivity_lags:
-        result.checks[f"d{lag}_sensitivity"] = alternative(context, pair, stratum, lag)
     if definition.favourable_review:
         before = result.checks.get("reverse") or alternative(context, pair, stratum, 0, reverse=True)
         result.checks["before_exposure"] = before
-        result.checks["favourable_review"] = favourable_review(design, fit, before,
+        result.checks["favourable_review"] = favourable_review(fit, before,
                                                                result.checks["without_sick_day_removal"])
     result.labels = sorted(set(result.labels))
     return result
@@ -303,7 +300,7 @@ def agrees_with(fit, estimates):
                for main, value, error in zip(fit.estimates, estimates, fit.standard_errors))
 
 
-def favourable_review(design, fit, before, without_sick):
+def favourable_review(fit, before, without_sick):
     failed = []
     if before.get("status") != "fitted" or before.get("p_value") is None:
         failed.append("unavailable")
@@ -314,11 +311,7 @@ def favourable_review(design, fit, before, without_sick):
         failed.append("unavailable")
     elif not stable:
         failed.append("sick_days")
-    weekend_adjusted = "journal_weekend_night" in design.columns or len(
-        {day.weekday() in (4, 5) for day in design.days}) < 2
-    if not weekend_adjusted:
-        failed.append("weekend")
-    return dict(passed=not failed, failed=sorted(set(failed)), weekend_adjusted=weekend_adjusted)
+    return dict(passed=not failed, failed=sorted(set(failed)))
 
 
 def alternative(context: Context, pair: Pair, stratum: str, lag: int, **options) -> dict:
@@ -340,16 +333,10 @@ def check_agreement(design: Design, fit) -> dict:
                 agrees=agrees_with(fit, check.estimates))
 
 
-def assign_stage(result: PairResult, tracking_day: int, earlier: dict | None) -> str:
+def assign_stage(result: PairResult, tracking_day: int) -> str:
     smallest = min(result.exposed_days, result.comparison_days)
     if smallest >= FINDING_DAYS and result.q_value <= FINDING_Q:
-        stage = "possible"
-        direction = np.sign(result.estimates[0]["estimate"])
-        if tracking_day >= CONSISTENT_DAYS or (
-            earlier is not None and earlier["stage"] in ("possible", "consistent")
-            and earlier["direction"] == direction and earlier["non_overlapping"]
-        ):
-            stage = "consistent"
+        stage = "consistent" if tracking_day >= CONSISTENT_DAYS else "possible"
     elif result.q_value <= PRELIMINARY_Q:
         stage = "preliminary"
     else:
@@ -363,8 +350,9 @@ def assign_stage(result: PairResult, tracking_day: int, earlier: dict | None) ->
 def correct(results: list[PairResult]) -> None:
     for tier in ("main", "exploratory"):
         family = [result for result in results if result.tested and result.pair.tier == tier]
-        for result, adjusted in zip(family, benjamini_hochberg([item.p_value for item in family])):
-            result.q_value = adjusted
+        adjusted_values = stats.false_discovery_control([item.p_value for item in family])
+        for result, adjusted in zip(family, adjusted_values):
+            result.q_value = float(adjusted)
 
 
 def build_context(data: UserData, mapping: BehaviourMap) -> Context:
@@ -372,7 +360,7 @@ def build_context(data: UserData, mapping: BehaviourMap) -> Context:
     exposures = {
         definition.id: exposure_for(data, definition, bedtime, mapping)
         for definition in mapping.inputs
-        if definition.id not in data.turned_off and not definition.description_only
+        if definition.id not in data.turned_off
     }
     shift_mode, shifts, removed = shift_pattern(data, mapping)
     loads = [data.training_load[day] for day in data.days() if day in data.training_load]
@@ -394,14 +382,11 @@ def capped_after_seen(result: PairResult, stage: str, seen_stage: str | None) ->
 
 
 def analyse(data: UserData, *, tracking_day: int, checkpoint: bool,
-            previous: dict[tuple[str, str], dict], earlier: dict[tuple[str, str], dict],
-            mapping: BehaviourMap = BEHAVIOUR_MAP_V1,
-            seen: dict[tuple[str, str], str] | None = None) -> list[PairResult]:
-    seen = seen or {}
-    context = build_context(data, mapping)
+            previous: dict[tuple[str, str], str], seen: dict[tuple[str, str], str]) -> list[PairResult]:
+    context = build_context(data, BEHAVIOUR_MAP_V1)
     overlap = overlaps(context)
     results = []
-    for pair in tested_pairs(mapping):
+    for pair in BEHAVIOUR_MAP_V1.pairs:
         if pair.input_id not in context.exposures:
             continue
         strata = ("shift", "off") if context.shift_mode == "frequent" and pair.input_id != "night_shift" else ("all",)
@@ -411,12 +396,11 @@ def analyse(data: UserData, *, tracking_day: int, checkpoint: bool,
     for result in results:
         if not result.tested:
             continue
-        fresh = capped_after_seen(result, assign_stage(result, tracking_day, earlier.get(result.key)),
-                                  seen.get(result.key))
+        fresh = capped_after_seen(result, assign_stage(result, tracking_day), seen.get(result.key))
         if checkpoint:
             result.stage = fresh
         else:
-            carried = previous.get(result.key, {}).get("stage", "awaiting_checkpoint")
+            carried = previous.get(result.key, "awaiting_checkpoint")
             result.stage = carried if carried in STAGE_ORDER else "awaiting_checkpoint"
             if fresh == "no_link" and carried in STAGE_ORDER[1:]:
                 result.add_label("weaker_since_checkpoint")
@@ -433,14 +417,11 @@ def latest_runs(session: Session, user_id: str) -> tuple[BehaviourAnalysisRun | 
     return (runs[0] if runs else None), checkpoints
 
 
-def stage_lookup(session: Session, run: BehaviourAnalysisRun | None) -> dict[tuple[str, str], dict]:
+def stage_lookup(session: Session, run: BehaviourAnalysisRun | None) -> dict[tuple[str, str], str]:
     if run is None:
         return {}
     return {
-        (row.pair_id, row.stratum): dict(
-            stage=row.stage,
-            direction=np.sign(row.estimates[0]["estimate"]) if row.estimates else 0,
-        )
+        (row.pair_id, row.stratum): row.stage
         for row in session.scalars(select(BehaviourAnalysisResult).where(
             BehaviourAnalysisResult.run_id == run.id,
         ))
@@ -475,10 +456,6 @@ def run_analysis(session: Session, user_id: str, *, trigger: str, today: date | 
     is_checkpoint = checkpoint_day is not None and (
         last_checkpoint is None or last_checkpoint.checkpoint_day < checkpoint_day
     )
-    earlier_run = next((run for run in checkpoints
-                        if run.window_end <= window_start - timedelta(days=1)), None)
-    earlier = {key: {**value, "non_overlapping": True}
-               for key, value in stage_lookup(session, earlier_run).items()}
     run = BehaviourAnalysisRun(
         user_id=user_id, algorithm_version=ALGORITHM_VERSION, map_version=BEHAVIOUR_MAP_V1.version,
         catalogue_version=BEHAVIOUR_MAP_V1.catalogue_version,
@@ -493,7 +470,7 @@ def run_analysis(session: Session, user_id: str, *, trigger: str, today: date | 
     try:
         results = analyse(
             data, tracking_day=tracking_day, checkpoint=is_checkpoint,
-            previous=stage_lookup(session, last_checkpoint), earlier=earlier,
+            previous=stage_lookup(session, last_checkpoint),
             seen=seen_stages(session, user_id),
         )
     except Exception:
@@ -506,7 +483,7 @@ def run_analysis(session: Session, user_id: str, *, trigger: str, today: date | 
             run_id=run.id, user_id=user_id, pair_id=result.pair.id, input_id=result.pair.input_id,
             outcome_id=result.pair.outcome_id, lag_days=result.pair.lag_days, tier=result.pair.tier,
             stratum=result.stratum, stage=result.stage, suppression_reason=result.suppression_reason,
-            held_reason=result.held_reason, coding=result.coding, exposed_days=result.exposed_days,
+            coding=result.coding, exposed_days=result.exposed_days,
             comparison_days=result.comparison_days, estimates=result.estimates,
             p_value=result.p_value, q_value=result.q_value, checks=result.checks,
             labels=result.labels, included_dates=result.included_dates,

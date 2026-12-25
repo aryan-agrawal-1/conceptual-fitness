@@ -21,7 +21,7 @@ def estimate(term, value, error, prior=10.0, **extra):
 def row(input_id="nicotine", outcome_id="sleep_minutes", stage="preliminary", **fields):
     values = dict(
         pair_id=f"{input_id}:{outcome_id}:d1", input_id=input_id, outcome_id=outcome_id, lag_days=1,
-        tier="exploratory", stratum="all", stage=stage, suppression_reason=None, held_reason=None,
+        tier="exploratory", stratum="all", stage=stage, suppression_reason=None,
         coding="binary", exposed_days=12, comparison_days=40, estimates=[estimate("yes", -25.0, 6.0)],
         labels=[], included_dates=["2026-10-01"] * 52, excluded_days=[{"reason": "sick_day", "date": "x"}],
         checks=dict(model=dict(columns=["intercept", "yes", "recent", "drift", "journal_weekend_night"])),
@@ -105,19 +105,13 @@ def test_beneficial_looking_alcohol_results_are_held_without_numbers_until_check
 
 
 def test_beneficial_looking_alcohol_that_passes_the_checks_is_shown_with_the_reviewed_wording():
-    story = present([favourable_alcohol(dict(passed=True, failed=[], weekend_adjusted=True))],
+    story = present([favourable_alcohol(dict(passed=True, failed=[]))],
                     RUN, {}, frozenset())["stories"][0]
     result = story["findings"][0]
     assert result["state"] == "early_signal" and result["effects"]
     assert any(text.startswith("People often drink on days that are already going well") for text in
                result["limitations"])
     assert story["safety_note"] == "This is an observation from your own logs, not medical advice."
-
-
-def test_held_results_show_no_numbers():
-    result = finding(row(input_id="usual_medication", held_reason="awaiting_review"))
-    assert result["state"] == "held" and result["effects"] == [] and result["unseen"] is False
-    assert result["summary"] == "This result is not shown yet."
 
 
 def test_medication_results_are_shown_with_wording_that_never_suggests_changing_treatment():

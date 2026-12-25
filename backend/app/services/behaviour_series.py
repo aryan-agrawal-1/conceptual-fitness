@@ -121,13 +121,10 @@ def load_user_data(session: Session, user_id: str, start: date, end: date) -> Us
         JournalEntry.journal_date.between(lookback, lookahead),
     ))
     for entry in entries:
-        recorded = (entry.response or {}).get("recorded_at")
-        if not recorded:
-            continue
         data.answers[(entry.journal_date, entry.behaviour_id)] = Answer(
             value=answer_value(entry.normalized),
             details=(entry.normalized or {}).get("canonical_details") or {},
-            recorded_at=datetime.fromisoformat(recorded),
+            recorded_at=datetime.fromisoformat(entry.response["recorded_at"]),
         )
     data.first_day = session.scalar(select(JournalEntry.journal_date).where(
         JournalEntry.user_id == user_id, JournalEntry.deleted.is_(False),
