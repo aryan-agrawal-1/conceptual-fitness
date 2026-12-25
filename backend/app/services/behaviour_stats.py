@@ -44,6 +44,13 @@ def profile_log_likelihood(phi: float, y: np.ndarray, x: np.ndarray, gaps: np.nd
     return 0.5 * len(y) * np.log(sigma2) + float(np.sum(np.log(scale)))
 
 
+def require_separable_columns(x: np.ndarray) -> None:
+    if len(x) - x.shape[1] < 3:
+        raise FitUnavailable("insufficient_variation")
+    if np.linalg.matrix_rank(x) < x.shape[1]:
+        raise FitUnavailable("overlaps_with_adjustments")
+
+
 def gls_ar1(y, x, days, tested: tuple[int, ...]) -> Fit:
     from scipy import optimize
 
@@ -51,9 +58,7 @@ def gls_ar1(y, x, days, tested: tuple[int, ...]) -> Fit:
     x = np.asarray(x, dtype=float)
     days = np.asarray(days, dtype=int)
     gaps = np.concatenate([[0], np.diff(days)])
-    degrees = len(y) - x.shape[1]
-    if degrees < 3 or np.linalg.matrix_rank(x) < x.shape[1]:
-        raise FitUnavailable("insufficient_variation")
+    require_separable_columns(x)
     found = optimize.minimize_scalar(
         profile_log_likelihood, bounds=(0.0, MAX_PHI), args=(y, x, gaps), method="bounded",
     )
@@ -66,8 +71,7 @@ def gls_ar1(y, x, days, tested: tuple[int, ...]) -> Fit:
 def ols(y, x, tested: tuple[int, ...]) -> Fit:
     y = np.asarray(y, dtype=float)
     x = np.asarray(x, dtype=float)
-    if len(y) - x.shape[1] < 3 or np.linalg.matrix_rank(x) < x.shape[1]:
-        raise FitUnavailable("insufficient_variation")
+    require_separable_columns(x)
     return least_squares(y, x, tested, phi=0.0)
 
 
