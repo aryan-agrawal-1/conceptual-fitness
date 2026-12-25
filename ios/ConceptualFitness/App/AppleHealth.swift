@@ -159,7 +159,9 @@ enum AppleHealthEncoder {
         )
         if type.isFood {
             let parts = (sample as? HKCorrelation).map { Array($0.objects) } ?? [sample]
-            upload.nutrients = nutrients(in: parts)
+            let amounts = nutrients(in: parts)
+            guard !amounts.isEmpty else { return nil }
+            upload.nutrients = amounts
             if !(sample is HKCorrelation) { upload.standalone = true }
             if let name = sample.metadata?[HKMetadataKeyFoodType] as? String {
                 upload.metadata = [HKMetadataKeyFoodType: name]

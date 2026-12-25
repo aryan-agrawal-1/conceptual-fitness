@@ -132,6 +132,16 @@ final class AppleHealthTests: XCTestCase {
         XCTAssertNil(upload.standalone)
     }
 
+    func testADrinkSavedAsAFoodIsNotUploadedAsAnEmptyFood() throws {
+        let type = try XCTUnwrap(AppleHealthCatalog.types.first { $0.name == "food" })
+        let drink = HKCorrelation(
+            type: HKCorrelationType(.food), start: day("2026-12-20"), end: day("2026-12-20"),
+            objects: [nutrient(.dietaryWater, 250, .literUnit(with: .milli))]
+        )
+
+        XCTAssertNil(AppleHealthEncoder.upload(for: drink, type: type))
+    }
+
     func testANutrientSavedOnItsOwnIsMarkedStandalone() throws {
         let type = try XCTUnwrap(AppleHealthCatalog.types.first { $0.name == "food" })
 
