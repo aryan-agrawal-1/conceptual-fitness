@@ -13,7 +13,6 @@ from app.models import (
     DailyScore,
     MetricDailyRollup,
     MetricHourlyRollup,
-    MetricInterval,
     MetricMinuteRollup,
     ScoreStatus,
     SleepSession,
@@ -21,7 +20,7 @@ from app.models import (
     UserProfile,
     Workout,
 )
-from app.services.scores import BASELINE_VERSION, SCORE_VERSIONS
+from app.services.score_data import BASELINE_VERSION, SCORE_VERSIONS
 from tests.health_data import (
     add_hrv_baseline,
     add_minute,
@@ -201,31 +200,6 @@ def test_activity_metric_detail_includes_hourly_intraday_points(
     assert payload["intraday"]["available"] is True
     assert payload["intraday"]["retention_days"] == 90
     assert [point["value"] for point in payload["intraday"]["points"]] == hourly_values
-    assert payload["intraday"]["points"][0]["source_platform"] == "FITBIT"
-
-
-def test_metric_detail_prefers_fitbit_activity_interval_totals(session, auth_headers) -> None:
-    user = add_user(session)
-    day = date(2026, 6, 19)
-    for hour, value, platform in ((8, 1609.344, "FITBIT"), (9, 3218.688, "HEALTH_KIT")):
-        session.add(
-            MetricInterval(
-                user_id=user.id,
-                metric="distance",
-                start_time=moment(day, hour),
-                end_time=moment(day, hour, 30),
-                civil_date=day,
-                value=value,
-                unit="meters",
-                source_platform=platform,
-            )
-        )
-    session.commit()
-
-    payload = get_payload(auth_headers(user), "/metrics/distance/detail", date=day, timeframe="day")
-
-    assert payload["current"] == {"date": "2026-06-19", "value": 1609.34, "unit": "meters"}
-    assert payload["series"][0]["value"] == 1609.34
 
 
 def test_metric_detail_handles_missing_data_and_unknown_metric(session, auth_headers) -> None:

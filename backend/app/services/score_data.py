@@ -7,7 +7,7 @@ from functools import wraps
 from operator import attrgetter
 from typing import Any
 
-from sqlalchemy import Select, and_, func, inspect, literal, or_, select, union_all
+from sqlalchemy import and_, func, inspect, or_, select
 from sqlalchemy.orm import Session, join, load_only
 from sqlalchemy.orm.attributes import InstrumentedAttribute, flag_modified
 
@@ -65,17 +65,6 @@ SOURCE_COLUMNS = (
     RawHealthRecord.source_platform,
     RawHealthRecord.source_device,
 )
-ORDERED_SOURCE_COLUMNS = (
-    MetricSample.source_platform,
-    MetricSample.source_device,
-    *(
-        select(column)
-        .where(RawHealthRecord.id == MetricSample.raw_record_id)
-        .correlate(MetricSample)
-        .scalar_subquery()
-        for column in SOURCE_COLUMNS[2:]
-    ),
-)
 SourceKey = tuple[str, str | None, Any]
 IDENTITY_COLUMNS = {
     "id",
@@ -109,7 +98,6 @@ class ScoreData:
         self.metric_sources: dict[SourceKey, Counter[str]] = {}
         self.sleep_sdnn_sources: dict[str, Counter[str]] = {}
         self.skin_temperatures: dict[date, list[float]] = defaultdict(list)
-        self.average_skin_temperatures: dict[date, float] = {}
         self.scores: dict[tuple[date, str], Any] = {}
         self.baselines: dict[tuple[date, str], Any] = {}
         self.strain_targets: dict[date, StrainTarget] = {}
@@ -226,22 +214,12 @@ class ScoreData:
         self.first_sleep_day = min(self.sleeps, default=None)
 
     def load_metric_sources(self, start: date, end: date) -> None:
-        sources, tied = self.counted_sources_by(
+        sources = self.counted_sources_by(
             MetricSample.civil_date,
             MetricSample,
             MetricSample.metric.in_(SOURCED_METRICS),
             *self.between(MetricSample.civil_date, start, end),
         )
-        if tied:
-            rows = self.session.execute(
-                samples_in_stored_order(MetricSample.civil_date).where(
-                    MetricSample.user_id == self.user_id,
-                    MetricSample.metric.in_({metric for metric, _, _ in tied}),
-                    MetricSample.civil_date.in_({day for _, _, day in tied}),
-                )
-            )
-            in_stored_order = counted_sources(rows)
-            sources.update((key, in_stored_order[key]) for key in tied)
         self.metric_sources.update(sources)
         if any(
             summary.hrv_sdnn is not None
@@ -262,17 +240,11 @@ class ScoreData:
                 MetricSample.observed_at <= SleepSession.end_time,
             ),
         )
-        sources, tied = self.counted_sources_by(
+        sources = self.counted_sources_by(
             SleepSession.id,
             samples_during_sleep,
             *self.between(SleepSession.civil_date, start, end),
         )
-        if tied:
-            samples = samples_in_stored_order(SleepSession.id).select_from(samples_during_sleep)
-            rows = self.session.execute(
-                union_all(*(samples.where(SleepSession.id == sleep_id) for _, _, sleep_id in tied))
-            )
-            sources.update(counted_sources(rows))
         self.sleep_sdnn_sources.update(
             (sleep_id, counts) for (_, _, sleep_id), counts in sources.items()
         )
@@ -282,7 +254,7 @@ class ScoreData:
         key: InstrumentedAttribute,
         samples: Any,
         *conditions: Any,
-    ) -> tuple[dict[SourceKey, Counter[str]], list[SourceKey]]:
+    ) -> dict[SourceKey, Counter[str]]:
         group = (MetricSample.metric, MetricSample.measurement_type, key, *SOURCE_COLUMNS)
         rows = self.session.execute(
             select(*group, func.count())
@@ -291,24 +263,16 @@ class ScoreData:
             .where(*conditions)
             .group_by(*group)
         )
-        sources = counted_sources(rows)
-        return sources, [source for source, counts in sources.items() if is_tied(counts)]
+        return counted_sources(rows)
 
     def load_skin_temperatures(self, start: date, end: date) -> None:
-        in_range = (
-            MetricSample.metric == SKIN_TEMPERATURE,
-            *self.between(MetricSample.civil_date, start, end),
-        )
         for day, value in self.session.execute(
-            select(MetricSample.civil_date, MetricSample.value).where(*in_range)
+            select(MetricSample.civil_date, MetricSample.value).where(
+                MetricSample.metric == SKIN_TEMPERATURE,
+                *self.between(MetricSample.civil_date, start, end),
+            )
         ):
             self.skin_temperatures[day].append(value)
-        averages = self.session.execute(
-            select(MetricSample.civil_date, func.avg(MetricSample.value))
-            .where(*in_range)
-            .group_by(MetricSample.civil_date)
-        )
-        self.average_skin_temperatures.update(tuple(row) for row in averages)
 
     def load_strain_history(self, history_start: date, start: date, end: date) -> None:
         rows = self.session.execute(
@@ -528,16 +492,6 @@ def append_by(attribute: str, items: Iterable[Any], target: dict[Any, list[Any]]
         target[key(item)].append(item)
 
 
-def samples_in_stored_order(key: InstrumentedAttribute) -> Select:
-    return select(
-        MetricSample.metric,
-        MetricSample.measurement_type,
-        key,
-        *ORDERED_SOURCE_COLUMNS,
-        literal(1),
-    )
-
-
 def counted_sources(rows: Iterable[Any]) -> dict[SourceKey, Counter[str]]:
     sources: dict[SourceKey, Counter[str]] = defaultdict(Counter)
     for metric, measurement_type, key, platform, device, connection_id, *record, count in rows:
@@ -550,11 +504,6 @@ def counted_sources(rows: Iterable[Any]) -> dict[SourceKey, Counter[str]]:
         signature = f"{connection_id or 'unknown_account'}:{source or 'google_health'}"
         sources[metric, measurement_type, key][signature] += count
     return sources
-
-
-def is_tied(counts: Counter[str]) -> bool:
-    leaders = counts.most_common(2)
-    return len(leaders) == 2 and leaders[0][1] == leaders[1][1]
 
 
 def cached_during_rebuild(calculate: Callable[..., Any]) -> Callable[..., Any]:

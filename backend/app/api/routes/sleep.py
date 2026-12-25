@@ -21,7 +21,6 @@ from app.services.detail_payloads import (
     baseline_relation,
     component_averages,
     component_items,
-    date_range,
     latest_score,
     nested,
     number,
@@ -37,18 +36,18 @@ from app.services.detail_payloads import (
 )
 from app.services.detail_scores import (
     DETAIL_SCORE_FIELDS,
-    base_sleep_need_minutes,
     daily_scores,
     score_values_by_type,
     sleep_sessions as sleep_session_rows,
     sleep_targets_by_date,
 )
 from app.services.health_dates import (
+    date_range,
     get_or_create_profile,
     local_date_for_profile,
     timezone_for_profile,
 )
-from app.services.score_helpers import _local_minute, _longest_main_sleep
+from app.services.score_helpers import _core_sleep_need_minutes, _local_minute, _longest_main_sleep
 from app.services.sleep_scores import _parse_stage_datetime
 
 
@@ -116,7 +115,7 @@ def sleep_detail(
     profile = get_or_create_profile(session, user.id)
     sessions = sleep_session_rows(session, user.id, start, end, stages_from=start)
     sleeps = main_sleeps_by_date(sessions)
-    score_fields = (*DETAIL_SCORE_FIELDS, "value_unit", "inputs", "computed_at")
+    score_fields = (*DETAIL_SCORE_FIELDS, "value_unit", "inputs")
     scores = {
         score.score_date: score
         for score in daily_scores(session, user.id, "sleep", start, end, fields=score_fields)
@@ -210,7 +209,7 @@ def sleep_period_stats(
         else None,
         "target_sleep_minutes": round(mean(target for _, target in nights), 1)
         if nights
-        else base_sleep_need_minutes(profile),
+        else _core_sleep_need_minutes(profile, max(targets)),
         "target_met_nights": sum(minutes >= target for minutes, target in nights),
         "slept_nights": len(nights),
         "sleep_debt_minutes": sum(max(0, target - minutes) for minutes, target in nights),
@@ -417,7 +416,6 @@ def _sleep_detail_context(
     context_sleeps: dict[date, SleepSession],
 ) -> dict[str, object]:
     physiology = nested(latest.components, "physiology") if latest else {}
-    base_need = base_sleep_need_minutes(period.profile)
     context_stats = sleep_period_stats(period.profile, period.targets, context_sleeps)
     return {
         "adjusted_sleep_need_minutes": period.targets[period.start]
@@ -427,7 +425,8 @@ def _sleep_detail_context(
         "target_met_nights": context_stats["target_met_nights"],
         "slept_nights": context_stats["slept_nights"],
         "strain_adjusted_nights": sum(
-            sleep.minutes_asleep is not None and period.targets[day] > base_need
+            sleep.minutes_asleep is not None
+            and period.targets[day] > _core_sleep_need_minutes(period.profile, day)
             for day, sleep in context_sleeps.items()
         ),
         "hrv_baseline_relation": _physiology_relation(physiology, "hrv"),

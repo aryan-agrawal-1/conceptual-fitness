@@ -57,6 +57,10 @@ def local_week_start(day: date) -> date:
     return date.fromordinal(day.toordinal() - day.weekday())
 
 
+def date_range(start: date, end: date) -> list[date]:
+    return [date.fromordinal(day) for day in range(start.toordinal(), end.toordinal() + 1)]
+
+
 def age_on(profile: UserProfile, day: date) -> int | None:
     if profile.date_of_birth:
         years = day.year - profile.date_of_birth.year

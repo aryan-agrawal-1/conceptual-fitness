@@ -41,12 +41,12 @@ from app.services.health_dates import (
     local_date_for_profile,
     local_week_start,
 )
-from app.services.scores import (
+from app.services.score_data import (
     READINESS_SCORE_VERSION,
     SCORE_VERSIONS,
     STRAIN_LOAD_VERSION,
-    rebuild_derived_scores,
 )
+from app.services.scores import rebuild_derived_scores
 
 
 router = APIRouter(tags=["scores"])

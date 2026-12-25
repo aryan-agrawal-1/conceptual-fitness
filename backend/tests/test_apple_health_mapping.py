@@ -15,8 +15,7 @@ from app.models import (
     SleepSession,
 )
 from app.services.apple_health_mapping import rebuild_apple_health_derived
-from app.services.health_dates import get_or_create_profile
-from app.services.score_baselines import rebuild_daily_baselines
+from app.services.scores import rebuild_derived_scores
 from app.services.summaries import rebuild_daily_summaries
 from app.tasks import sync as sync_tasks
 from tests.test_device_uploads import batch, connected, post_batch, rebuilds  # noqa: F401
@@ -333,14 +332,12 @@ def test_apple_temperature_reference_is_not_re_centred(session) -> None:
     rebuild_apple_health_derived(session, user_id=user.id, start=date(2026, 10, 1), end=date(2026, 10, 31))
     rebuild_daily_summaries(session, user_id=user.id, start=date(2026, 10, 1), end=date(2026, 10, 31))
 
-    profile = get_or_create_profile(session, user.id)
-    rebuild_daily_baselines(session, user_id=user.id, profile=profile, baseline_date=date(2026, 11, 1))
+    rebuild_derived_scores(session, user_id=user.id, start=date(2026, 11, 1), end=date(2026, 11, 1))
     [baseline] = rows_for(
         session, DailyBaseline, user, DailyBaseline.metric == "skin_temperature_variation"
     )
 
     assert baseline.median_value == 0
-    assert baseline.metadata_json["reference_centre_fixed"] is True
     assert baseline.lower_bound == -baseline.upper_bound
 
 
@@ -383,8 +380,7 @@ def test_switching_to_apple_watch_restarts_device_measured_baselines(session) ->
     )
     rebuild_daily_summaries(session, user_id=user.id, start=date(2026, 10, 1), end=date(2026, 10, 20))
 
-    profile = get_or_create_profile(session, user.id)
-    rebuild_daily_baselines(session, user_id=user.id, profile=profile, baseline_date=date(2026, 10, 21))
+    rebuild_derived_scores(session, user_id=user.id, start=date(2026, 10, 21), end=date(2026, 10, 21))
     baselines = {item.metric: item for item in rows_for(session, DailyBaseline, user)}
 
     assert baselines["resting_heart_rate"].valid_day_count == 10

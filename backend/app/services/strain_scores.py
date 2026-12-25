@@ -19,7 +19,8 @@ from app.models import (
     WorkoutExercise,
     WorkoutSet,
 )
-from app.services.health_dates import estimated_max_heart_rate, local_date_for_profile
+from app.services.detail_payloads import to_float
+from app.services.health_dates import date_range, estimated_max_heart_rate, local_date_for_profile
 from app.services.score_data import (
     PRIOR_SET_WINDOW,
     STRAIN_LOAD_VERSION,
@@ -29,7 +30,6 @@ from app.services.score_data import (
 from app.services.score_helpers import (
     _clamp,
     _comparable_datetime,
-    _date_range,
     _days_before,
     _ewma,
     _phase_for_count,
@@ -125,7 +125,7 @@ def _upsert_strain_score(data: ScoreData, day: date) -> DailyScore:
         samples, workouts, *estimated_max_heart_rate(profile, day)
     )
     rhr, rhr_source = _resting_hr_for_strain(data, day, samples)
-    movement_minutes = _movement_minutes(data, day)
+    movement_minutes = data.movement_minutes.get(day, set())
     cardio = _cardio_load_from_hr(
         samples,
         workouts,
@@ -196,7 +196,7 @@ def _upsert_strain_score(data: ScoreData, day: date) -> DailyScore:
 def _upsert_strain_target(data: ScoreData, week_start: date) -> StrainTarget:
     week_end = week_start + timedelta(days=6)
     prior_loads = _strain_loads(data, _days_before(week_start, 60))
-    current_loads = _strain_loads(data, _date_range(week_start, week_end))
+    current_loads = _strain_loads(data, date_range(week_start, week_end))
     chronic = _chronic_load([load for _, load in prior_loads])
     progress = sum(load for _, load in current_loads)
     target_points = None if chronic is None else round(chronic * 7, 2)
@@ -238,19 +238,7 @@ def _cardio_load_from_hr(
     sex: str | None,
 ) -> dict[str, Any]:
     if len(samples) < 2 or rhr is None or max_hr is None or max_hr <= rhr + 20:
-        return {
-            "load_points": 0.0,
-            "covered_minutes": 0.0,
-            "hr_covered_minutes": 0.0,
-            "long_gap_count": 0,
-            "workout_coverage_ratio": 0.0,
-            "confidence": "weak",
-            "workouts": [],
-            "workout_load_points": 0.0,
-            "general_activity_load_points": 0.0,
-            "workout_coverage": {},
-            "covered_minute_starts": set(),
-        }
+        samples = []
     sorted_samples = sorted(samples, key=lambda item: item.observed_at)
     load = LoadTally()
     eligible_seconds = 0.0
@@ -334,10 +322,6 @@ def _cardio_dose(hrr: float, k: float) -> float:
     if hrr < HRR_FULL_CREDIT:
         eligibility = (hrr - HRR_ELIGIBILITY_START) / (HRR_FULL_CREDIT - HRR_ELIGIBILITY_START)
     return 0.64 * hrr * exp(k * hrr) * eligibility
-
-
-def _movement_minutes(data: ScoreData, day: date) -> set[datetime]:
-    return data.movement_minutes.get(day, set())
 
 
 def _resting_hr_for_strain(
@@ -619,7 +603,6 @@ def _generic_muscular_load(
         "active_minutes": round(active_minutes, 1),
         "points_per_active_minute": round(rate, 3),
         "session_effort_modifier": round(modifier, 3),
-        "e1rm_coverage": 0.0,
     }
 
 
@@ -683,14 +666,12 @@ def _source_zone_load(
     *,
     sex: str | None,
 ) -> dict[str, Any] | None:
-    total = 0.0
+    load = LoadTally()
     zones_seen = 0
     hrr_midpoints = [*ZONE_HRR_MIDPOINTS.values()]
     k = _cardio_k(sex)
-    contributing: list[dict[str, Any]] = []
     counted: list[Workout] = []
     for workout in workouts:
-        workout_total = 0.0
         uncovered_ratio = _uncounted_share(workout, counted, workout_coverage)
         if uncovered_ratio <= 0:
             continue
@@ -699,29 +680,19 @@ def _source_zone_load(
             if minutes is None:
                 continue
             midpoint = hrr_midpoints[min(index, len(hrr_midpoints) - 1)]
-            contribution = minutes * _cardio_dose(midpoint, k) * uncovered_ratio
-            total += contribution
-            workout_total += contribution
+            load.add(minutes * _cardio_dose(midpoint, k) * uncovered_ratio, workout)
             zones_seen += 1
-        if workout_total > 0:
+        if load.by_workout.get(workout.id, 0.0) > 0:
             counted.append(workout)
-            contributing.append(
-                {
-                    "workout_id": workout.id,
-                    "workout_type": workout.workout_type,
-                    "load_points": round(workout_total, 2),
-                }
-            )
     if zones_seen == 0:
         return None
     return {
-        "load_points": round(total, 2),
+        "load_points": round(load.total, 2),
         "zones_seen": zones_seen,
         "source": "provider_zones",
-        "workout_load_points": round(total, 2),
+        "workout_load_points": round(load.total, 2),
         "general_activity_load_points": 0.0,
-        "covered_workout_ids": [item["workout_id"] for item in contributing],
-        "workouts": contributing,
+        "workouts": load.workouts(),
     }
 
 
@@ -739,18 +710,11 @@ def _extract_zone_summaries(payload: Any) -> list[dict[str, Any]]:
 
 def _zone_minutes(zone: dict[str, Any]) -> float | None:
     for key in ("minutes", "minute", "durationMinutes"):
-        value = _to_float(zone.get(key))
+        value = to_float(zone.get(key))
         if value is not None:
             return value
-    seconds = _to_float(zone.get("seconds") or zone.get("durationSeconds"))
+    seconds = to_float(zone.get("seconds") or zone.get("durationSeconds"))
     return seconds / 60 if seconds is not None else None
-
-
-def _to_float(value: Any) -> float | None:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _source_zone_load_from_intervals(

@@ -19,8 +19,9 @@ from app.services import hrv
 from app.services.hrv import RMSSD, SDNN, hrv_measurement, selected_hrv_type
 from app.services.normalization import upsert_raw_and_normalized
 from app.services.readiness_scores import _autonomic_metric_component
-from app.services.score_baselines import _metric_source_for_day, rebuild_daily_baselines
+from app.services.score_baselines import _metric_source_for_day
 from app.services.score_data import BASELINE_VERSION, ScoreData
+from app.services.scores import rebuild_derived_scores
 from app.services.summaries import rebuild_daily_summaries
 
 NIGHT = date(2026, 6, 15)
@@ -284,9 +285,7 @@ def test_baselines_are_built_from_the_selected_type_only(session) -> None:
         )
     )
     session.flush()
-    profile = session.scalar(select(UserProfile).where(UserProfile.user_id == account.user_id))
-
-    rebuild_daily_baselines(session, user_id=account.user_id, profile=profile, baseline_date=baseline_day)
+    rebuild_derived_scores(session, user_id=account.user_id, start=baseline_day, end=baseline_day)
 
     baseline = session.scalar(
         select(DailyBaseline).where(

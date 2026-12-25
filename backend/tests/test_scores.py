@@ -33,11 +33,8 @@ from app.services.readiness_scores import (
     _load_recovery_component,
     _readiness_sleep_component,
 )
-from app.services.score_baselines import rebuild_daily_baselines
-from app.services.score_data import ScoreData
+from app.services.score_data import BASELINE_VERSION, SCORE_VERSIONS, ScoreData
 from app.services.scores import (
-    BASELINE_VERSION,
-    SCORE_VERSIONS,
     rebuild_after_health_edit,
     rebuild_derived_scores,
 )
@@ -51,7 +48,6 @@ from app.services.strain_scores import (
     _cardio_k,
     _cardio_load_from_hr,
     _exercise_e1rm,
-    _movement_minutes,
     _upsert_strain_score,
 )
 
@@ -353,7 +349,7 @@ def _rebuilt_strain(session, user: User, day: date) -> DailyScore:
 
 def _rebuilt_baseline(session, user: User, day: date, metric: str) -> DailyBaseline:
     session.flush()
-    rebuild_daily_baselines(session, user_id=user.id, profile=user.profile, baseline_date=day)
+    rebuild_derived_scores(session, user_id=user.id, start=day, end=day)
     return _baseline(session, user.id, day, metric)
 
 
@@ -520,7 +516,6 @@ def test_sleep_duration_uses_full_shortfall_anchors() -> None:
     assert _duration_score(450, 480)["score"] == 94
     assert _duration_score(390, 480)["score"] == 70
     assert _duration_score(270, 480)["score"] == 20
-    assert _duration_score(450, 480)["allowance_minutes"] == 0
     assert _duration_score(600, 480)["unusually_long"] is False
     assert _duration_score(601, 480)["unusually_long"] is True
 
@@ -671,7 +666,6 @@ def test_personal_baselines_use_metric_specific_calculations(session, user) -> N
     hrv = _baseline(session, user.id, baseline_day, "heart_rate_variability")
     assert hrv.metadata_json["transform"] == "natural_log_rmssd"
     assert round(hrv.median_value, 4) == 50
-    assert hrv.metadata_json["recent_trend"]["valid_readings"] == 7
 
 
 def test_oxygen_baseline_uses_lower_tail_not_symmetric_bounds(session, user) -> None:
@@ -684,7 +678,6 @@ def test_oxygen_baseline_uses_lower_tail_not_symmetric_bounds(session, user) -> 
     assert baseline.median_value == 97
     assert baseline.lower_bound == 92.4
     assert baseline.upper_bound == 100
-    assert baseline.metadata_json["one_sided"] == "lower"
 
 
 def test_strain_uses_observed_resting_hr_when_daily_rhr_missing(session) -> None:
@@ -1192,7 +1185,7 @@ def test_strain_requires_same_minute_movement_except_inside_workouts(session, us
     ]
     replace_high_volume_rollups(session, account=account, metric="steps", records=records,
                                 range_start=start, range_end=start + timedelta(hours=1))
-    movement = _movement_minutes(_loaded(session, user, day), day)
+    movement = _loaded(session, user, day).movement_minutes[day]
     assert len(movement) == 1
     # SQLite returns naive timestamps; keep the test samples aligned with stored evidence.
     start = next(iter(movement))
@@ -1308,7 +1301,7 @@ def test_one_day_rebuild_query_count_does_not_grow_with_history(session) -> None
     assert _rebuild_query_count(session, 84) == three_weeks
 
 
-def test_equally_common_sources_resolve_to_the_first_stored_sample(session, user) -> None:
+def test_equally_common_sources_resolve_by_name(session, user) -> None:
     day = date(2026, 6, 1)
     _add_summary(session, user, day)
     for device in ("Zephyr", "Aria"):
@@ -1325,4 +1318,4 @@ def test_equally_common_sources_resolve_to_the_first_stored_sample(session, user
     next_day = day + timedelta(days=1)
     _rebuild(session, user, next_day, next_day)
     baseline = _baseline(session, user.id, next_day, "resting_heart_rate")
-    assert baseline.metadata_json["source"] == "unknown_account:FITBIT:Zephyr"
+    assert baseline.metadata_json["source"] == "unknown_account:FITBIT:Aria"

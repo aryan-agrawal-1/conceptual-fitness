@@ -17,7 +17,7 @@ from app.services.health_dates import (
     local_date_for_profile,
     local_week_start,
 )
-from app.services.scores import SCORE_VERSIONS, STRAIN_LOAD_VERSION
+from app.services.score_data import SCORE_VERSIONS, STRAIN_LOAD_VERSION
 
 
 router = APIRouter(tags=["dashboard"])
@@ -27,7 +27,7 @@ RECENT_WORKOUTS = 3
 
 
 def _summary_payload(summary: DailySummary) -> dict[str, object]:
-    return {"date": summary.summary_date, **attributes(summary, *SUMMARY_FIELDS)}
+    return attributes(summary, *SUMMARY_FIELDS)
 
 
 def _scores_for_day(session: DbSession, user_id: str, day: date) -> dict[str, object]:
@@ -93,7 +93,7 @@ def _dashboard_snapshot(
         "data_quality": summary.data_quality if summary else "missing",
         "metrics": _summary_payload(summary) if summary else None,
         "scores": _scores_for_day(session, user_id, day),
-        "strain_target": attributes(target, "week_start_date", *TARGET_FIELDS) if target else None,
+        "strain_target": attributes(target, *TARGET_FIELDS) if target else None,
     }
 
 

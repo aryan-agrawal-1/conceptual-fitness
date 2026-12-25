@@ -20,9 +20,7 @@ from app.services.detail_metrics import (
 )
 from app.services.detail_payloads import (
     Period,
-    attributes,
     average,
-    date_range,
     period_window,
     rounded,
 )
@@ -33,7 +31,7 @@ from app.services.detail_scores import (
     sleep_targets_by_date,
 )
 from app.services.detail_workouts import completed_workouts
-from app.services.health_dates import get_or_create_profile, local_date_for_profile
+from app.services.health_dates import date_range, get_or_create_profile, local_date_for_profile
 from app.services.metric_rollups import (
     ACTIVITY_HOURLY_RETENTION_DAYS,
     HEART_RATE_MINUTE_RETENTION_DAYS,
@@ -48,7 +46,7 @@ class MetricDetailConfig:
     metric: str
     unit: str
     summary_field: str | None = None
-    uses_intervals: bool = False
+    is_daily_total: bool = False
     higher_is_better: bool | None = None
     has_baseline: bool = False
 
@@ -56,9 +54,9 @@ class MetricDetailConfig:
 METRIC_DETAIL_CONFIGS = {
     config.metric: config
     for config in (
-        MetricDetailConfig("steps", "count", "steps", uses_intervals=True, higher_is_better=True),
-        MetricDetailConfig("total_calories", "kcal", "total_calories", uses_intervals=True),
-        MetricDetailConfig("distance", "meters", "distance_meters", uses_intervals=True),
+        MetricDetailConfig("steps", "count", "steps", is_daily_total=True, higher_is_better=True),
+        MetricDetailConfig("total_calories", "kcal", "total_calories", is_daily_total=True),
+        MetricDetailConfig("distance", "meters", "distance_meters", is_daily_total=True),
         MetricDetailConfig("heart_rate", "bpm"),
         MetricDetailConfig("skin_temperature_variation", "celsius", has_baseline=True),
         MetricDetailConfig(
@@ -92,7 +90,6 @@ METRIC_DETAIL_CONFIGS = {
     )
 }
 ACTIVITY_HOUR_METRICS = ("steps", "total_calories", "distance")
-SOURCE_FIELDS = ("unit", "source_platform", "source_device")
 
 
 @router.get("/metrics/{metric}/detail")
@@ -205,7 +202,7 @@ def _heart_rate_points(
         {
             "date": minute.bucket_start,
             "value": rounded(minute.avg_value),
-            "unit": minute.unit,
+            "unit": "bpm",
             "data_quality": _point_quality(
                 reads.summaries.get(minute.civil_date), minute.avg_value
             ),
@@ -274,9 +271,7 @@ def _heart_rate_detail_extras(
             "points": [
                 {
                     "observed_at": minute.bucket_start,
-                    "date": minute.civil_date,
                     "value": rounded(minute.avg_value),
-                    **attributes(minute, *SOURCE_FIELDS),
                 }
                 for minute in minutes
             ],
@@ -296,9 +291,7 @@ def _activity_hour_points(hours: list[Any]) -> list[dict[str, object]]:
     return [
         {
             "bucket_start": hour.bucket_start,
-            "date": hour.civil_date,
             "value": rounded(hour.sum_value),
-            **attributes(hour, *SOURCE_FIELDS),
         }
         for hour in hours
     ]
@@ -339,7 +332,6 @@ def _daily_metric_points(
         for day in days
         if day in rollups and rollups[day].avg_value is not None
     } or reads.samples.get(config.metric, {})
-    interval_totals = reads.interval_totals.get(config.metric, {})
     points = []
     for day in days:
         summary = reads.summaries.get(day)
@@ -347,8 +339,6 @@ def _daily_metric_points(
         value = getattr(summary, config.summary_field) if summary and config.summary_field else None
         if value is None and samples:
             value = samples[0] if len(samples) == 1 else mean(samples)
-        if value is None:
-            value = interval_totals.get(day)
         point = {
             "date": day,
             "value": rounded(value),

@@ -11,20 +11,17 @@ from app.models import (
     DailySummary,
     MetricDailyRollup,
     MetricHourlyRollup,
-    MetricInterval,
     MetricMinuteRollup,
     MetricSample,
 )
-from app.services.interval_totals import interval_totals_by_metric
 from app.services.metric_rollups import HIGH_VOLUME_METRICS
-from app.services.scores import BASELINE_VERSION
+from app.services.score_data import BASELINE_VERSION
 
 
 BASELINE = DailyBaseline.__table__
 SUMMARY = DailySummary.__table__
 DAILY_ROLLUP = MetricDailyRollup.__table__
 HOURLY_ROLLUP = MetricHourlyRollup.__table__
-INTERVAL = MetricInterval.__table__
 MINUTE_ROLLUP = MetricMinuteRollup.__table__
 SAMPLE = MetricSample.__table__
 SUMMARY_FIELDS = (
@@ -39,7 +36,6 @@ SUMMARY_FIELDS = (
     "sleep_minutes",
     "workout_count",
     "data_quality",
-    "updated_at",
 )
 
 
@@ -48,7 +44,6 @@ class DailyMetricReads:
     summaries: dict = field(default_factory=dict)
     rollups: dict = field(default_factory=dict)
     samples: dict = field(default_factory=dict)
-    interval_totals: dict = field(default_factory=dict)
     baselines: dict = field(default_factory=dict)
 
 
@@ -67,34 +62,28 @@ def load_daily_metrics(session, user_id, windows):
         [
             window
             for window in windows
-            if window[0].metric in HIGH_VOLUME_METRICS and not window[0].uses_intervals
+            if window[0].metric in HIGH_VOLUME_METRICS and not window[0].is_daily_total
         ],
     )
     sample_days = {}
-    interval_days = {}
     for config, window_start, window_end in windows:
+        if config.is_daily_total:
+            continue
         covered = {
             day
             for day, summary in summaries.items()
             if config.summary_field and getattr(summary, config.summary_field) is not None
         }
-        if not config.uses_intervals:
-            covered |= {
-                day
-                for day, row in rollups.get(config.metric, {}).items()
-                if row.avg_value is not None
-            }
-        uncovered = interval_days if config.uses_intervals else sample_days
-        add_uncovered_days(uncovered, config.metric, window_start, window_end, covered)
+        covered |= {
+            day
+            for day, row in rollups.get(config.metric, {}).items()
+            if row.avg_value is not None
+        }
+        add_uncovered_days(sample_days, config.metric, window_start, window_end, covered)
     return DailyMetricReads(
         summaries=summaries,
         rollups=rollups,
         samples=samples_by_metric(session, user_id, sample_days),
-        interval_totals=interval_totals_by_metric(
-            session, user_id, uncovered_days_filter(INTERVAL, interval_days)
-        )
-        if interval_days
-        else {},
         baselines=rows_by_metric_and_day(
             session,
             BASELINE,
@@ -179,9 +168,6 @@ def heart_rate_minutes_query(user_id, start, end):
         MINUTE_ROLLUP.c.bucket_start,
         MINUTE_ROLLUP.c.civil_date,
         MINUTE_ROLLUP.c.avg_value,
-        MINUTE_ROLLUP.c.unit,
-        MINUTE_ROLLUP.c.source_platform,
-        MINUTE_ROLLUP.c.source_device,
     ).where(
         MINUTE_ROLLUP.c.user_id == user_id,
         MINUTE_ROLLUP.c.metric == "heart_rate",
@@ -209,11 +195,7 @@ def activity_hours_by_metric(session, user_id, metrics, day):
         select(
             HOURLY_ROLLUP.c.metric,
             HOURLY_ROLLUP.c.bucket_start,
-            HOURLY_ROLLUP.c.civil_date,
             HOURLY_ROLLUP.c.sum_value,
-            HOURLY_ROLLUP.c.unit,
-            HOURLY_ROLLUP.c.source_platform,
-            HOURLY_ROLLUP.c.source_device,
         )
         .where(
             HOURLY_ROLLUP.c.user_id == user_id,

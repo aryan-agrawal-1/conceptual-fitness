@@ -19,7 +19,7 @@ The rebuild entry point is `rebuild_derived_scores`.
 For each day in the requested range, it will:
 
 1. Detect automatic timezone-shift context using `_detect_timezone_shift_context`.
-2. Rebuilds daily baselines using `rebuild_daily_baselines`.
+2. Rebuilds daily baselines using `_upsert_daily_baselines`.
 3. Writes the Sleep score with `_upsert_sleep_score`.
 4. Writes the Strain score with `_upsert_strain_score`.
 5. Writes the Readiness score with `_upsert_readiness_score`.
@@ -99,9 +99,9 @@ Wake after sleep onset (WASO) drives continuity. Maintenance efficiency and awak
 
 Maintenance efficiency below 85%, 75%, and 65% caps continuity at 80, 40, and 20 respectively. Two or three long awakenings cap it at 85, except two do not cap somebody aged 65+. Four or more cap it at 60.
 
-### Timing and Sleep Onset
+### Timing
 
-The timing component supports sleep latency and circadian alignment. Google Health currently supplies detected sleep start rather than a separate "trying to sleep" timestamp, so latency remains missing and alignment carries the component. Alignment compares actual midsleep with the circular midpoint of the learned sleep window for the matching day type.
+Timing scores circadian alignment. Sleep latency is not scored, because Google Health supplies detected sleep start and no separate "trying to sleep" timestamp. Alignment compares actual midsleep with the circular midpoint of the learned sleep window for the matching day type.
 
 | Midsleep drift | Alignment score |
 | ---: | ---: |
@@ -110,8 +110,6 @@ The timing component supports sleep latency and circadian alignment. Google Heal
 | 90 min | 75 |
 | 120 min | 50 |
 | 180+ min | 0 |
-
-If a future source supplies latency, its anchors are 100 through 30 minutes, 75 at 45, 40 at 60, and 0 at 90 minutes; latency and alignment are then averaged equally.
 
 ### Overnight Physiology
 
@@ -472,7 +470,7 @@ These levels map to `personalized`, `calibrating`, and `provisional` phases and 
 
 ## Baselines
 
-Functions: `rebuild_daily_baselines`, `_calculate_personal_baseline`, `_metric_value_for_baseline`
+Functions: `_upsert_daily_baselines`, `_calculate_personal_baseline`, `_metric_value_for_baseline`
 
 Baselines are how the app learns what is normal for the user. They are rebuilt daily for these metrics:
 
@@ -491,9 +489,9 @@ Baselines are how the app learns what is normal for the user. They are rebuilt d
 
 The baseline for a date only uses earlier days. It never uses the current day, so a bad night or a hard workout can affect today's score without immediately redefining what "normal" means.
 
-### Reference and Recent Windows
+### Reference Windows
 
-Sleep duration and timing use the prior 28 calendar days. The physiological, efficiency, and strain references can use up to 60 days because they are either sparser or intended to move slowly. Every baseline also stores a recent trend from its latest seven valid comparable readings. The stable reference and recent trend have separate jobs: the reference describes normal, while the recent trend helps identify a short sustained change without immediately redefining normal.
+Sleep duration and timing use the prior 28 calendar days. The physiological, efficiency, and strain references can use up to 60 days because they are either sparser or intended to move slowly.
 
 Only prior dates are included. The current measurement can therefore be compared with the reference without leaking into it.
 
@@ -511,7 +509,7 @@ Certain days are excluded from baseline learning because they are not good examp
 - non-wear
 - overload or overreaching
 
-Altitude is also excluded for oxygen saturation, respiratory rate, and resting heart rate. Menstrual-cycle context is not discarded from temperature blindly; the baseline records that cycle-aware modelling is unavailable so it does not pretend an unexplained temperature shift is cycle-adjusted.
+Altitude is also excluded for oxygen saturation, respiratory rate, and resting heart rate. Temperature is not adjusted for the menstrual cycle.
 
 `_detect_timezone_shift_context` automatically creates a `travel_timezone_shift` context when consecutive sleep sessions show a timezone offset change of at least two hours.
 
@@ -529,7 +527,7 @@ Function: `_metric_value_for_baseline`
 
 Each metric gets its value from the most appropriate source:
 
-- Sleep duration uses only the main sleep session; naps remain separate. Workdays and free days have separate references, and the personal value is stored beside the independent adequacy target so chronically short sleep cannot redefine sufficient sleep.
+- Sleep duration uses only the main sleep session; naps remain separate. Workdays and free days have separate references. Sufficient sleep is judged against the sleep target instead, so chronically short sleep cannot redefine it.
 - Sleep start and end use circular medians and circular robust spread for the matching workday/free-day pattern. Times around midnight therefore stay close together.
 - Sleep efficiency uses a provider-specific rolling median and robust spread.
 - HRV uses like-for-like rMSSD measurements on the natural-log scale. The stored centre and bounds are converted back to milliseconds for consumers, while scoring uses the log-scale spread.
@@ -537,7 +535,7 @@ Each metric gets its value from the most appropriate source:
 - Skin temperature variation is treated as a provider-relative measurement. The app does not mistake a provider's deviation-from-baseline metric for absolute body temperature.
 - Respiratory rate uses a provider-specific sleep-window reference.
 - Oxygen saturation uses the personal median and tenth percentile as a one-sided lower boundary, with 100% as the upper ceiling. It is not treated as a symmetric bell-shaped metric.
-- Strain uses a 28-day-half-life exponentially weighted reference across up to 60 days. Recorded zero-load rest days remain zero, while missing days remain absent. The baseline metadata also retains the matching weekday mean rather than presenting an acute:chronic ratio as an injury threshold.
+- Strain uses a 28-day-half-life exponentially weighted reference across up to 60 days. Recorded zero-load rest days remain zero, while missing days remain absent.
 - Cardio and muscular residual exposure use separate median and robust-spread references. They start with the latest 28 calendar days and extend to 60 when fewer than 28 valid residual observations are available.
 
 If a daily summary is marked as missing, the app excludes most summary-based metrics. Sleep timing, sleep efficiency, and strain load are exceptions because they come from their own sleep or score records.
@@ -556,10 +554,8 @@ For each baseline, the app stores:
 - Exclusions.
 - Confidence phase.
 - Calculation method.
-- Recent trend and valid-reading count.
-- Latest-observation recency.
-- Source identity, consistency, and source-run start.
-- Metric-specific context such as day type, HRV transform, oxygen lower tail, or strain weekday reference.
+- Source identity and consistency.
+- Metric-specific context such as day type or HRV transform.
 
 The robust spread is median absolute deviation scaled by 1.4826. In plain English: it measures typical variation around the median in a way that is less sensitive to weird outlier days than standard deviation.
 
@@ -586,7 +582,7 @@ Baselines are rebuilt from the rolling historical window each time scores are re
 - Tomorrow's baseline may include today unless context, missingness, source comparability, or metric-specific quality rules exclude it.
 - One abnormal day can influence the future only if it is not excluded and not an extreme outlier, and even then it is diluted by the rest of the rolling window.
 
-Rolling robust references adapt slowly after a persistent structural change. Short anomalies remain in the recent trend or are excluded, while a genuinely stable new level eventually becomes part of the reference.
+Rolling robust references adapt slowly after a persistent structural change. Short anomalies have little effect or are excluded, while a genuinely stable new level eventually becomes part of the reference.
 
 ## Reasons
 

@@ -8,10 +8,10 @@ from statistics import mean, median
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy.orm import Session
+import numpy as np
 
 from app.core.security import aware
-from app.models import DailyBaseline, DailyContext, UserProfile
+from app.models import DailyBaseline, DailyContext
 from app.services.apple_health_mapping import APPLE_HEALTH_PLATFORM
 from app.services.health_dates import parse_utc_offset
 from app.services.hrv import HRV_METRIC, SDNN
@@ -27,7 +27,6 @@ from app.services.score_helpers import (
     _circular_median_minutes,
     _circular_minutes_diff,
     _circular_robust_spread,
-    _core_sleep_need_minutes,
     _day_type,
     _days_before,
     _ewma,
@@ -80,21 +79,6 @@ class BaselineObservation:
     source: str
 
 
-def rebuild_daily_baselines(
-    session: Session,
-    *,
-    user_id: str,
-    profile: UserProfile,
-    baseline_date: date,
-) -> int:
-    session.flush()
-    data = ScoreData(session, profile, baseline_date)
-    data.load_through(baseline_date)
-    count = _upsert_daily_baselines(data, baseline_date)
-    data.write_results()
-    return count
-
-
 def _upsert_daily_baselines(data: ScoreData, day: date) -> int:
     for metric in BASELINE_METHODS:
         calculation = _calculate_personal_baseline(data, day, metric)
@@ -120,29 +104,12 @@ def _calculate_personal_baseline(data: ScoreData, day: date, metric: str) -> dic
     observations, source_metadata = _source_consistent_observations(observations)
     observations = _drop_observation_outliers(observations, metric)
     values = [item.value for item in observations]
-    latest_day = observations[-1].day if observations else None
     metadata: dict[str, Any] = {
         "method": BASELINE_METHODS[metric].format(hrv_type=hrv_type),
-        "reference_window_days": window_days,
-        "recent_trend": _recent_baseline_trend(values, metric),
-        "latest_observation_date": latest_day.isoformat() if latest_day else None,
-        "days_since_latest_observation": (day - latest_day).days if latest_day else None,
         **source_metadata,
     }
     if metric in DAY_TYPE_METRICS:
         metadata["day_type"] = _day_type(day)
-    if metric == "sleep_minutes":
-        metadata["adequacy_target_minutes"] = _core_sleep_need_minutes(data.profile, day)
-        metadata["naps_included"] = False
-    if metric == SKIN_TEMPERATURE:
-        metadata["provider_relative_measurement"] = True
-        metadata["cycle_aware"] = False
-    if metric == "strain_load":
-        metadata["weekday"] = day.weekday()
-        metadata["weekday_recent_mean"] = _weekday_mean(observations, day.weekday())
-    if metric == "strain_load" or metric in RESIDUAL_METRICS:
-        metadata["missing_days_are_zero"] = False
-        metadata["genuine_rest_days_are_zero"] = True
 
     statistics = (None,) * 5
     if values:
@@ -193,18 +160,14 @@ def _baseline_statistics(
     if metric == SKIN_TEMPERATURE and APPLE_HEALTH_PLATFORM in (metadata["source"] or ""):
         spread = float(median(abs(value) for value in values) * 1.4826)
         metadata["method"] = "apple_wrist_temperature_rolling_median_reference"
-        metadata["reference_centre_fixed"] = True
         return average, 0.0, spread, -2 * spread, 2 * spread
 
     centre = float(median(values))
     spread = _robust_spread(values)
     if metric == "oxygen_saturation":
-        metadata["lower_tail_percentile"] = 10
-        metadata["one_sided"] = "lower"
-        return average, centre, spread, _percentile(values, 0.10), 100.0
+        return average, centre, spread, np.percentile(values, 10), 100.0
     if metric == "strain_load":
         centre = _ewma(values, 1 - exp(log(0.5) / EWMA_HALF_LIFE_DAYS))
-        metadata["ewma_half_life_days"] = EWMA_HALF_LIFE_DAYS
         return average, centre, spread, max(0.0, centre - 2 * spread), centre + 2 * spread
     lower = centre - 2 * spread if spread > 0 else centre
     upper = centre + 2 * spread if spread > 0 else centre
@@ -316,7 +279,7 @@ def _metric_source_for_day(
         sources = data.sleep_sdnn_sources.get(sleep.id)
     else:
         sources = data.metric_sources.get((metric, hrv_type, day))
-    return sources.most_common(1)[0][0] if sources else "unknown"
+    return min(sources, key=lambda source: (-sources[source], source)) if sources else "unknown"
 
 
 def _source_consistent_observations(
@@ -330,7 +293,6 @@ def _source_consistent_observations(
     return comparable, {
         "source": latest_source,
         "source_consistent": latest_source != "unknown",
-        "source_run_start": comparable[0].day.isoformat(),
     }
 
 
@@ -356,33 +318,6 @@ def _drop_observation_outliers(
     return [
         item for item, distance in zip(observations, distances) if distance <= 4 * spread
     ]
-
-
-def _recent_baseline_trend(values: list[float], metric: str) -> dict[str, Any]:
-    recent = values[-7:]
-    if not recent:
-        return {"valid_readings": 0, "value": None}
-    if metric in CLOCK_METRICS:
-        value = _circular_mean_minutes(recent)
-    elif metric == HRV_METRIC:
-        value = exp(mean([log(item) for item in recent]))
-    else:
-        value = mean(recent)
-    return {"valid_readings": len(recent), "value": round(float(value), 4)}
-
-
-def _weekday_mean(observations: list[BaselineObservation], weekday: int) -> float | None:
-    values = [item.value for item in observations if item.day.weekday() == weekday]
-    return round(float(mean(values)), 4) if values else None
-
-
-def _percentile(values: list[float], quantile: float) -> float:
-    ordered = sorted(values)
-    position = (len(ordered) - 1) * quantile
-    lower_index = int(position)
-    upper_index = min(lower_index + 1, len(ordered) - 1)
-    fraction = position - lower_index
-    return ordered[lower_index] + fraction * (ordered[upper_index] - ordered[lower_index])
 
 
 def _detect_timezone_shift_context(data: ScoreData, day: date) -> None:

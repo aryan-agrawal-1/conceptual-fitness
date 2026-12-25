@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from app.models import DailyScore, ScoreStatus, SleepSession, User
-from app.services.scores import SLEEP_SCORE_VERSION
+from app.services.score_data import SLEEP_SCORE_VERSION
 from tests.health_data import add_user_with_profile, get_payload, moment
 
 

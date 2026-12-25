@@ -40,13 +40,16 @@ class CurrentBody:
     weight_kg: float | None
 
 
-def current_body(session: Session, profile: UserProfile) -> CurrentBody:
+def current_body(
+    session: Session, profile: UserProfile, *, end: date | None = None
+) -> CurrentBody:
     height, weight = (
         preferred_body_sample(
             session,
             user_id=profile.user_id,
             metric=metric,
             preference=getattr(profile, f"{metric}_source_preference"),
+            end=end,
         )
         for metric in ("height", "weight")
     )

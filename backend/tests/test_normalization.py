@@ -108,7 +108,7 @@ def assert_fitbit_totals(summary: DailySummary) -> None:
     assert summary.total_calories == 2300
 
 
-def test_normalizes_interval_and_rebuilds_daily_summary(session, account, ingest) -> None:
+def test_normalizes_an_interval_once(session, account, ingest) -> None:
     source = {"platform": "FITBIT", "device": {"displayName": "Charge 6"}}
     for _ in range(2):
         ingest(
@@ -118,13 +118,9 @@ def test_normalizes_interval_and_rebuilds_daily_summary(session, account, ingest
             dataSource=source,
         )
 
-    summary = rebuilt_summary(session, account)
-
     stored = only(session, MetricInterval)
     assert stored.value == 320
     assert stored.source_device == "Charge 6"
-    assert summary.steps == 320
-    assert summary.data_quality == "weak"
 
 
 def test_normalizes_sample_and_sleep(session, account, ingest) -> None:
@@ -252,13 +248,10 @@ def test_normalizes_daily_rollup_interval(session, account, ingest) -> None:
         },
     )
 
-    summary = rebuilt_summary(session, account)
-
     stored = only(session, MetricInterval)
     assert stored.metric == "total_calories"
     assert stored.civil_date == DAY
     assert stored.value == 2210.5
-    assert summary.total_calories == 2210.5
 
 
 def test_normalizes_distance_millimeters_to_meters(session, account, ingest) -> None:
@@ -269,32 +262,10 @@ def test_normalizes_distance_millimeters_to_meters(session, account, ingest) -> 
         dataSource={"platform": "HEALTH_KIT"},
     )
 
-    summary = rebuilt_summary(session, account)
-
     stored = only(session, MetricInterval)
     assert stored.metric == "distance"
     assert stored.value == 123.456
     assert stored.unit == "meters"
-    assert summary.distance_meters == 123.456
-
-
-def test_daily_summary_prefers_fitbit_activity_totals(session, account) -> None:
-    for metric, unit, fitbit_value, healthkit_value in ACTIVITY_TOTALS:
-        for platform, value in (("FITBIT", fitbit_value), ("HEALTH_KIT", healthkit_value)):
-            session.add(
-                MetricInterval(
-                    user_id=account.user_id,
-                    metric=metric,
-                    start_time=at(8),
-                    end_time=at(8),
-                    civil_date=DAY,
-                    value=value,
-                    unit=unit,
-                    source_platform=platform,
-                )
-            )
-
-    assert_fitbit_totals(rebuilt_summary(session, account))
 
 
 def test_high_volume_daily_rollups_prefer_fitbit_activity_totals(session, account) -> None:

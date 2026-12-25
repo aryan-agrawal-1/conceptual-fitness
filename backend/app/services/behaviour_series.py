@@ -12,10 +12,10 @@ from sqlalchemy.orm import Session
 
 from app.models import DailyScore, DailySummary, JournalEntry, JournalPreference, SleepSession, Workout
 from app.services.behaviour_map import BehaviourMap, InputDefinition, Pair
-from app.services.health_dates import get_or_create_profile, timezone_for_profile
+from app.services.health_dates import date_range, get_or_create_profile, timezone_for_profile
 from app.services.hrv import hrv_value_of_type
 from app.services.journal_catalogue import CATALOGUE_V1, SENSITIVE_CATEGORIES
-from app.services.score_helpers import READINESS_SCORE_VERSION, STRAIN_LOAD_VERSION
+from app.services.score_data import READINESS_SCORE_VERSION, STRAIN_LOAD_VERSION
 from app.services.strain_scores import _is_strength_workout
 
 
@@ -71,8 +71,7 @@ class UserData:
     first_day: date | None = None
 
     def days(self) -> list[date]:
-        return [self.start + timedelta(days=offset)
-                for offset in range((self.end - self.start).days + 1)]
+        return date_range(self.start, self.end)
 
 
 @dataclass(frozen=True)

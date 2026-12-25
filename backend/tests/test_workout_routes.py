@@ -123,9 +123,6 @@ def test_workout_detail_uses_time_in_zone_intervals_when_provider_zones_missing(
         {
             "observed_at": "2026-06-19T08:12:00",
             "value": 155.0,
-            "unit": "bpm",
-            "source_platform": None,
-            "source_device": None,
         }
     ]
 
@@ -225,7 +222,6 @@ def test_workout_detail_includes_canonical_strength_session_and_states(
     unavailable = get_payload(headers, f"/workouts/{wearable.id}")
 
     assert structured["session_structure_status"] == "available"
-    assert structured["awaiting_wearable"] is True
     assert structured["strength_session"]["summary"] == {
         "exercise_count": 1,
         "completed_set_count": 1,
@@ -237,7 +233,6 @@ def test_workout_detail_includes_canonical_strength_session_and_states(
         "muscle": "chest",
         "set_equivalents": 1.0,
     }
-    assert structured["origin"] == "manual"
     assert pending_payload["session_structure_status"] == "pending"
     assert pending_payload["strength_session"] is None
     assert unavailable["session_structure_status"] == "unavailable"

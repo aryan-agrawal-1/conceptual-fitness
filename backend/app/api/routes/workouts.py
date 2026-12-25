@@ -12,10 +12,10 @@ from app.models import UserProfile, Workout
 from app.services.detail_payloads import attributes, band, rounded, to_float
 from app.services.detail_workouts import (
     HeartRateStats,
-    activity_totals_by_workout,
     heart_rate_samples_by_workout,
     heart_rate_stats,
     heart_rate_stats_by_workout,
+    minute_totals_by_workout,
     overlap_seconds,
     resting_heart_rates_by_date,
     strain_loads_by_workout,
@@ -100,7 +100,7 @@ def workout_detail(
     return {
         **payload,
         "heart_rate_samples": [
-            attributes(sample, "observed_at", "value", "unit", "source_platform", "source_device")
+            attributes(sample, "observed_at", "value")
             for sample in samples
         ],
         "session_structure_status": "available" if has_structure else missing_structure,
@@ -130,9 +130,8 @@ def workout_summary_payloads(
         fields = _numeric_fields(workout.raw_summary, WORKOUT_TOTAL_KEYS)
         distances[workout.id] = _workout_distance_from_raw(fields)
         calories[workout.id] = _first_numeric(fields, WORKOUT_CALORIE_KEYS)
-    for totals, metric in ((distances, "distance"), (calories, "active_calories")):
-        unmatched = [workout for workout in workouts if totals[workout.id] is None]
-        totals.update(activity_totals_by_workout(session, user_id, unmatched, metric))
+    unmatched = [workout for workout in workouts if distances[workout.id] is None]
+    distances.update(minute_totals_by_workout(session, user_id, unmatched, "distance"))
     strain_loads = strain_loads_by_workout(
         session, user_id, [workout for workout in workouts if workout.id not in known_strain_loads]
     )
@@ -146,9 +145,7 @@ def workout_summary_payloads(
             "start_time": workout.start_time,
             "end_time": workout.end_time,
             "date": workout.civil_date,
-            **attributes(
-                workout, "duration_seconds", "title", "status", "origin", "awaiting_wearable"
-            ),
+            **attributes(workout, "duration_seconds", "title"),
             "distance_meters": rounded(distances[workout.id]),
             "active_calories": rounded(calories[workout.id]),
             "heart_rate": {

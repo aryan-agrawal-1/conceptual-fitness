@@ -13,7 +13,7 @@ from app.models import (
     User,
     UserProfile,
 )
-from app.services.scores import BASELINE_VERSION
+from app.services.score_data import BASELINE_VERSION
 
 
 def moment(day: date, hour: int, minute: int = 0) -> datetime:

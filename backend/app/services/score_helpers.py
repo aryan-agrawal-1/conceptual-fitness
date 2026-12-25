@@ -7,12 +7,9 @@ from typing import Any
 
 from app.core.security import utcnow
 from app.models import DailyScore, ScoreStatus, SleepSession, UserProfile
-from app.services.health_dates import age_on, timezone_for_profile
+from app.services.health_dates import age_on, date_range, timezone_for_profile
 from app.services.score_data import (
-    BASELINE_VERSION as BASELINE_VERSION,
-    READINESS_SCORE_VERSION as READINESS_SCORE_VERSION,
     SCORE_VERSIONS,
-    STRAIN_LOAD_VERSION as STRAIN_LOAD_VERSION,
     ScoreData,
     cached_during_rebuild,
 )
@@ -183,12 +180,8 @@ def _phase_for_count(count: int) -> str:
     return "personalized"
 
 
-def _date_range(start: date, end: date) -> list[date]:
-    return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
-
-
 def _days_before(day: date, count: int) -> list[date]:
-    return _date_range(day - timedelta(days=count), day - timedelta(days=1))
+    return date_range(day - timedelta(days=count), day - timedelta(days=1))
 
 
 def _day_type(day: date) -> str:
