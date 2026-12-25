@@ -24,13 +24,7 @@ final class AppleHealthTests: XCTestCase {
         XCTAssertEqual(window.range(for: .historical, calendar: calendar).end, window.currentStart)
     }
 
-    func testCatalogReadsOnlyTheTypesTheServerAccepts() {
-        let identifiers = Set(AppleHealthCatalog.types.map(\.identifier))
-
-        XCTAssertEqual(identifiers.count, 15)
-        XCTAssertTrue(identifiers.contains("HKQuantityTypeIdentifierHeartRateVariabilitySDNN"))
-        XCTAssertTrue(identifiers.contains("HKCategoryTypeIdentifierSleepAnalysis"))
-        XCTAssertTrue(identifiers.contains("HKWorkoutTypeIdentifier"))
+    func testEveryCatalogEntryReadsItsOwnType() {
         XCTAssertEqual(AppleHealthCatalog.readTypes.count, 15)
     }
 

@@ -531,15 +531,9 @@ final class WorkoutSavingTests: XCTestCase {
     }
 
     private func makeAuthStore() -> AuthStore {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [AuthStubProtocol.self]
         let keychain = MemoryKeychain()
         keychain.refreshToken = "refresh"
-        return AuthStore(
-            baseURL: URL(string: "http://auth.test")!,
-            session: URLSession(configuration: configuration),
-            keychain: keychain
-        )
+        return .stubbed(keychain: keychain)
     }
 
     private func saved(revision: Int, status: String = "active", exercises: [String] = []) -> String {

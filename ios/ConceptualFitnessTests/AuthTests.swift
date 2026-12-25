@@ -25,6 +25,12 @@ final class OnDemandFrameworkTests: XCTestCase {
 
 extension AuthStore {
     static var signedOut: AuthStore { AuthStore(keychain: KeychainStore(service: "com.conceptualfitness.tests.signed-out")) }
+
+    static func stubbed(keychain: MemoryKeychain) -> AuthStore {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AuthStubProtocol.self]
+        return AuthStore(baseURL: URL(string: "http://auth.test")!, session: URLSession(configuration: configuration), keychain: keychain)
+    }
 }
 
 final class AuthTests: XCTestCase {
@@ -43,9 +49,7 @@ final class AuthTests: XCTestCase {
     }
 
     func testSessionDecodesASignedInUserWithoutAHealthConnection() throws {
-        let session = try decodeSession(
-            user: #"{"id": "user-1", "email": "person@example.com", "first_name": null, "last_name": null}"#
-        )
+        let session = try decodeSession()
 
         XCTAssertNil(session.healthConnection.provider)
         XCTAssertEqual(session.healthConnection.status, .disconnected)
@@ -316,11 +320,7 @@ final class OptimisticStartTests: XCTestCase {
         String(decoding: try JSONEncoder().encode(session), as: UTF8.self)
     }
 
-    private func makeStore() -> AuthStore {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [AuthStubProtocol.self]
-        return AuthStore(baseURL: baseURL, session: URLSession(configuration: configuration), keychain: keychain)
-    }
+    private func makeStore() -> AuthStore { .stubbed(keychain: keychain) }
 }
 
 final class MemoryKeychain: KeychainStore {

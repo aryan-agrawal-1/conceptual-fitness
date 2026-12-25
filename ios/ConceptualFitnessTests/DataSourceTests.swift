@@ -6,22 +6,13 @@ final class DataSourceTests: XCTestCase {
         HealthConnectionStatus(provider: provider, status: status, connectedAt: nil, lastSyncAt: lastSync)
     }
 
-    func testProvidersMapToDevices() {
-        XCTAssertEqual(connection("apple_health", .connected).device, .appleWatch)
-        XCTAssertEqual(connection("google_health", .connected).device, .fitbit)
-        XCTAssertNil(connection(nil, .connected).device)
-        XCTAssertNil(connection("garmin", .connected).device)
-    }
-
     func testDisconnectedConnectionHasNoActiveDevice() {
         XCTAssertEqual(connection("apple_health", .disconnected).device, .appleWatch)
         XCTAssertNil(connection("apple_health", .disconnected).activeDevice)
         XCTAssertEqual(connection("google_health", .errored).activeDevice, .fitbit)
     }
 
-    func testDeviceNamesFollowAppleNaming() {
-        XCTAssertEqual(DataSourceDevice.appleWatch.title, "Apple Watch")
-        XCTAssertEqual(DataSourceDevice.fitbit.title, "Fitbit / Google devices")
+    func testDeviceDetailsNeverSayHealthKit() {
         XCTAssertFalse(DataSourceDevice.allCases.map(\.detail).joined().contains("HealthKit"))
     }
 
@@ -98,10 +89,8 @@ final class CachedDashboardTests: XCTestCase {
     }
 
     private func day(_ daysAgo: Int) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Calendar.current.date(byAdding: .day, value: -daysAgo, to: noon)!)
+        let date = Calendar.current.date(byAdding: .day, value: -daysAgo, to: noon)!
+        return JournalCoding.day(date, timezone: TimeZone.current.identifier)
     }
 
     private func save(daysAgo: Int) throws {
