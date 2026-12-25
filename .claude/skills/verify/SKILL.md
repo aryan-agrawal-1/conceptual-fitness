@@ -13,6 +13,7 @@ Done means you used the changed part the way a person would, tried something tha
 scripts/check.sh
 scripts/verify.sh start
 scripts/verify.sh api /dashboard/bundle
+scripts/verify.sh look dashboard sleep
 scripts/verify.sh open
 scripts/verify.sh restart
 scripts/verify.sh stop
@@ -22,6 +23,7 @@ scripts/verify.sh stop
 - `restart` loads changed backend code and new migrations in 3 to 4 seconds. It keeps the data, the session and the open app. Run `start` instead after editing a migration that has already run, or after changing how stored summaries, scores or test data are made.
 - `api PATH` signs in for you and passes extra arguments to curl. Quote paths that contain `?` or `&`.
 - `open` builds the app and installs it as a separate app called Verify. Pass launch arguments to land on a screen: `-OpenFitnessTab`, `-OpenInsightsTab`, `-OpenInsightsTab -OpenPatterns`, `-OpenFitnessTab -OpenWorkoutEditor`.
+- `look SCREEN...` builds the app, shows each screen you name and saves a screenshot of every page in light and dark mode to `tmp/verify/screens`. Use it whenever you only need to see a screen, instead of tapping, waiting and taking screenshots yourself. It waits until each screen has loaded. With no names it shows them all. Run `open` for gestures, typing, animations and screens it does not know.
 - `open` uses the newest installed iPhone 17. Set `VERIFY_SIMULATOR` to a name or UDID to use another. Open the simulator panel first. If two simulators are already running it stops instead of booting a third, because three at once overload the Mac. `stop` shuts down the simulator if `open` started it.
 - `check.sh`, `test-ios.sh` and `open` run one at a time across all worktrees, at low priority. "Waiting for other heavy work" means another one is running: leave it to finish. Run any other full build or test suite as `scripts/one-at-a-time.py COMMAND` so it takes its turn too.
 - The daily check-in opens over the dashboard. Tap Not now to see the numbers.

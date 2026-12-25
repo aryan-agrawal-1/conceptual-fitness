@@ -9,6 +9,7 @@ struct AppShellView: View {
     @State private var dashboardPath: [AppRoute] = []
     @State private var fitnessPath: [AppRoute] = []
     @State private var insightsPath: [AppRoute] = []
+    @State private var insightsSegment = InsightsSegment.journal
     @StateObject private var syncCoordinator: AppSyncCoordinator
     @StateObject private var profileStore: ProfileStore
     @StateObject private var journalStore: JournalStore
@@ -41,6 +42,7 @@ struct AppShellView: View {
                 ? .fitness
                 : .dashboard
         )
+        _insightsSegment = State(initialValue: LaunchArguments.contains("-OpenPatterns") ? .patterns : .journal)
         #endif
         _syncCoordinator = StateObject(
             wrappedValue: AppSyncCoordinator(
@@ -72,7 +74,7 @@ struct AppShellView: View {
             }
             tab(.insights, path: $insightsPath, client: appClient) {
                 InsightsView(journal: journalStore, reminders: journalReminders, patterns: patternsStore,
-                             onboardedAt: onboardedAt)
+                             onboardedAt: onboardedAt, segment: $insightsSegment)
             }
         }
         .tint(HealthTheme.color(for: .activity))
@@ -102,6 +104,9 @@ struct AppShellView: View {
         .onChange(of: profileStore.revision) { _, _ in syncCoordinator.profileDidChange() }
         .onChange(of: session.healthConnection) { _, connection in syncCoordinator.updateConnection(connection) }
         .task { await syncCoordinator.monitorHistory() }
+        #if DEBUG
+        .task { await ScreenTour.run { await show($0, client: appClient) } }
+        #endif
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .background { syncCoordinator.scheduleHistoryCheck() }
             guard phase == .active else { return }
@@ -139,7 +144,38 @@ struct AppShellView: View {
             .rootViewController?.presentedViewController != nil
     }
 
+    #if DEBUG
+    private func show(_ screen: String, client: DashboardAPIClient) async -> Bool {
+        checkIn = nil
+        dashboardPath = []
+        switch screen {
+        case "dashboard":
+            selectedTab = .dashboard
+        case "fitness":
+            selectedTab = .fitness
+        case "journal", "patterns":
+            selectedTab = .insights
+            insightsSegment = screen == "journal" ? .journal : .patterns
+        case "check-in":
+            checkIn = JournalCheckInSelection(day: JournalDay.previous(journalStore.today))
+        case "workout":
+            guard let latest = try? await client.loadDashboard().bundle.recentWorkouts.first else { return false }
+            selectedTab = .dashboard
+            dashboardPath = [.workout(latest.id)]
+        default:
+            guard !screen.contains("/"),
+                  DetailResource(rawValue: screen) ?? DetailResource(rawValue: "metrics/\(screen)") != nil else { return false }
+            selectedTab = .dashboard
+            dashboardPath = [.metric(screen)]
+        }
+        return true
+    }
+    #endif
+
     private func presentCheckInIfNeeded() {
+        #if DEBUG
+        guard !ScreenTour.isRunning else { return }
+        #endif
         let snapshot = journalStore.snapshot
         guard checkIn == nil, snapshot.catalogue != nil, snapshot.timezone != nil, !isPresentingElsewhere else { return }
         if notificationRouter.openRequested {

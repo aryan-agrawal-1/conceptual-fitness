@@ -20,6 +20,10 @@ api_url=http://127.0.0.1:$api_port
 bundle_id=com.aryan.conceptualfitness.verify
 simulator_name=${VERIFY_SIMULATOR:-iPhone 17}
 started_simulator_file=$state/simulator
+screenshots=$checkout/tmp/verify/screens
+all_screens="dashboard fitness journal patterns check-in workout strain readiness sleep
+  heart_rate_variability resting_heart_rate skin_temperature_variation oxygen_saturation
+  respiratory_rate vo2_max heart_rate steps total_calories distance"
 . "$checkout/scripts/simulators.sh"
 
 usage() {
@@ -28,6 +32,7 @@ scripts/verify.sh start [test|real]   start a fresh backend with a signed-in acc
 scripts/verify.sh restart             load changed backend code, keeping the data and the open app
 scripts/verify.sh api PATH [CURL...]  call the backend as that account
 scripts/verify.sh open [ARGUMENT...]  build the app and open it as that account
+scripts/verify.sh look [SCREEN...]    build the app and save screenshots of whole screens
 scripts/verify.sh copy-real           replace the local copy of the real database
 scripts/verify.sh stop                stop everything start launched
 USAGE
@@ -303,6 +308,45 @@ open_app() {
     -FitnessTestSession "$@"
 }
 
+look() {
+  local simulator folder app_process names request attempt unknown=0
+  [ $# -gt 0 ] || set -- $all_screens
+  [ -n "${HEAVY_WORK_QUEUED:-}" ] ||
+    exec "$checkout/scripts/one-at-a-time.py" "$checkout/scripts/verify.sh" look "$@"
+
+  names=$(IFS=,; echo "$*")
+  app_process=$(open_app -ShowScreens "$names" -ScreensFolder "screens-$$")
+  app_process=${app_process##* }
+  simulator=$(find_simulator "$simulator_name")
+  folder=$(xcrun simctl get_app_container "$simulator" "$bundle_id" data)/tmp/screens-$$
+  rm -rf "$screenshots"
+  mkdir -p "$screenshots"
+
+  while :; do
+    for attempt in {1..600}; do
+      [ ! -f "$folder/request" ] || break
+      kill -0 "$app_process" 2>/dev/null || fail "The app stopped"
+      sleep 0.05
+    done
+    request=$(cat "$folder/request" 2>/dev/null) || fail "The app did not show its next screen within 30 seconds"
+    case $request in
+      photo\ *)
+        xcrun simctl io "$simulator" screenshot "$screenshots/${request#* }.png" >/dev/null 2>&1 ||
+          fail "The simulator could not take a screenshot"
+        ;;
+      unknown\ *)
+        echo "No screen to show for ${request#* }. Choose from: $all_screens" >&2
+        unknown=1
+        ;;
+    esac
+    rm "$folder/request"
+    [ "$request" != done ] || break
+  done
+  rm -r "$folder"
+  ls "$screenshots"/*.png 2>/dev/null || true
+  return "$unknown"
+}
+
 mkdir -p "$logs"
 require_ownership
 
@@ -313,6 +357,7 @@ case $command in
   restart) restart ;;
   api) call_api "$@" ;;
   open) open_app "$@" ;;
+  look) look "$@" ;;
   copy-real) copy_real ;;
   stop)
     stop_services
