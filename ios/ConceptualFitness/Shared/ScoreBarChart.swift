@@ -16,6 +16,7 @@ struct ScoreBarStyle {
     var spacing: CGFloat = 6
     var axisSpacing: CGFloat = 7
     var axisLabelHeight: CGFloat?
+    var labelsOverflowBars = false
     var outlinesSelection = false
     let fullBarHeight: (_ availableHeight: CGFloat) -> CGFloat
     var targetFraction: Double?
@@ -130,6 +131,8 @@ struct ScoreBarChart: View {
             .foregroundStyle(isSelected ? .primary : .secondary)
             .lineLimit(1)
             .minimumScaleFactor(0.55)
+            .fixedSize(horizontal: style.labelsOverflowBars, vertical: false)
+            .frame(minWidth: 0, maxWidth: .infinity)
             .frame(height: style.axisLabelHeight)
     }
 
