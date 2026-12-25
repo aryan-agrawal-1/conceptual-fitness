@@ -15,6 +15,7 @@ enum ScreenTour {
         guard isRunning, !hasStarted else { return }
         hasStarted = true
         UIView.setAnimationsEnabled(false)
+        await waitUntilLoaded()
         for screen in screens {
             guard await show(screen) else {
                 await askScript(for: "unknown \(screen)")

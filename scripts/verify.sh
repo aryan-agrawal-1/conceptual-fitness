@@ -279,7 +279,7 @@ open_app() {
   simulator=$(find_simulator "$simulator_name")
   [ -n "$simulator" ] || fail "No installed simulator is called $simulator_name"
   if [ -z "${HEAVY_WORK_QUEUED:-}" ]; then
-    exec "$checkout/scripts/one-at-a-time.py" "$checkout/scripts/verify.sh" "$command" "$@"
+    exec "$checkout/scripts/one-at-a-time.py" "$checkout/scripts/verify.sh" open "$@"
   fi
   require_free_simulator "$simulator"
 

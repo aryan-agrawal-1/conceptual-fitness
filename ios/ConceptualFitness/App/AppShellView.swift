@@ -163,7 +163,8 @@ struct AppShellView: View {
             selectedTab = .dashboard
             dashboardPath = [.workout(latest.id)]
         default:
-            guard DetailResource(rawValue: screen) ?? DetailResource(rawValue: "metrics/\(screen)") != nil else { return false }
+            guard !screen.contains("/"),
+                  DetailResource(rawValue: screen) ?? DetailResource(rawValue: "metrics/\(screen)") != nil else { return false }
             selectedTab = .dashboard
             dashboardPath = [.metric(screen)]
         }
