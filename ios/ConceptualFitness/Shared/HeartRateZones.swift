@@ -221,34 +221,39 @@ struct HeartRateZoneBreakdown: View {
     }
 
     private func row(for zone: WorkoutHeartRateZone) -> some View {
-        HStack(spacing: 12) {
+        let stacks = typeSize >= .accessibility3
+        return HStack(spacing: 12) {
             Circle()
                 .fill(heartRateZoneColor(zone.zone))
                 .frame(width: 10, height: 10)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title(zone))
-                    .font(.subheadline.weight(.bold))
-                if let thresholdText = threshold(zone) {
-                    Text(thresholdText)
-                        .font(.caption)
+            AdaptiveStack(spacing: 12, largeSpacing: 4, stacksFrom: .accessibility3) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title(zone))
+                        .font(.subheadline.weight(.bold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let thresholdText = threshold(zone) {
+                        Text(thresholdText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            .minimumScaleFactor(0.7)
+                    }
+                }
+
+                Spacer(minLength: stacks ? 0 : nil)
+
+                VStack(alignment: stacks ? .leading : .trailing, spacing: 2) {
+                    Text(duration(zone.seconds))
+                        .font(.subheadline.weight(.bold))
+                        .monospacedDigit()
+                    Text("\(Int((share(of: zone) * 100).rounded()))%")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                        .minimumScaleFactor(0.7)
+                        .monospacedDigit()
                 }
             }
-
-            Spacer()
-
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(duration(zone.seconds))
-                    .font(.subheadline.weight(.bold))
-                    .monospacedDigit()
-                Text("\(Int((share(of: zone) * 100).rounded()))%")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
