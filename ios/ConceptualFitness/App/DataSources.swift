@@ -139,7 +139,8 @@ struct DataSourcesView: View {
         Form {
             Section {
                 DeviceChoiceList(selection: $selection, connected: connection?.connectedDevice)
-                    .listRowInsets(EdgeInsets())
+                    // The list rounds the row's corners, which would cut into the outer cards without the gap.
+                    .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
                     .listRowBackground(Color.clear)
             } footer: {
                 Text("One device at a time.")
