@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.security import aware
 from app.google_health.client import GoogleHealthClient
 from app.google_health.data_types import DataTypeSpec
@@ -30,6 +31,7 @@ from app.services.normalization import (
     record_identity,
     upsert_raw_and_normalized,
 )
+from app.services.nutrition_import import remove_imported_nutrition
 from app.services.workout_records import remove_provider_workouts
 
 Point = dict[str, object]
@@ -167,7 +169,7 @@ class SourceSync:
     async def _sync_listed_chunks(self) -> None:
         spec, bounds = self.spec, self.bounds
         is_high_volume = spec.data_type in HIGH_VOLUME_DATA_TYPES
-        stores_whole_chunk = is_high_volume or spec.data_type == "exercise"
+        stores_whole_chunk = is_high_volume or spec.prune_missing
         chunks = (
             _timestamp_chunks(bounds.start_at, bounds.end_at, chunk_days=spec.chunk_days)
             if bounds.uses_timestamp
@@ -208,7 +210,7 @@ class SourceSync:
                     )
                 else:
                     self.records_stored += self._store_points(chunk_points)
-                    self._prune_missing_exercises(chunk_points, first_day, last_day)
+                    self._prune_missing_records(chunk_points, first_day, last_day)
             self.advance_cursor(bounds.start_at, chunk_end)
             self._save_cursor(page_token=None)
 
@@ -259,7 +261,7 @@ class SourceSync:
             )
         return len(points)
 
-    def _prune_missing_exercises(self, points: list[Point], start: date, end: date) -> None:
+    def _prune_missing_records(self, points: list[Point], start: date, end: date) -> None:
         kept_ids = {record_identity(self.spec.data_type, point)[0] for point in points}
         records = self.session.execute(
             select(RawHealthRecord.id, RawHealthRecord.source_record_id).where(
@@ -272,11 +274,14 @@ class SourceSync:
         stale_ids = [record_id for record_id, source_id in records if source_id not in kept_ids]
         if stale_ids:
             remove_provider_workouts(self.session, raw_record_ids=stale_ids)
+            remove_imported_nutrition(self.session, self.account.user_id, stale_ids)
             self.session.execute(delete(RawHealthRecord).where(RawHealthRecord.id.in_(stale_ids)))
 
     def _points_in_range(self, points: list[Point], start: date, end: date) -> list[Point]:
         filtered: list[Point] = []
         for point in points:
+            if _written_by_this_app(point):
+                continue
             payload = point.get(self.spec.payload_key)
             point_date = _record_civil_date(payload) if isinstance(payload, dict) else None
             if point_date is None or start <= point_date <= end:
@@ -293,6 +298,12 @@ class SourceSync:
         if isinstance(value, datetime):
             return self._range_start(value)
         return self._range_start(value + timedelta(days=1))
+
+
+def _written_by_this_app(point: Point) -> bool:
+    source = point.get("dataSource") or {}
+    client_id = (source.get("application") or {}).get("googleWebClientId")
+    return client_id is not None and client_id == get_settings().google_health_client_id
 
 
 def account_timezone(session: Session, account: HealthConnection) -> ZoneInfo:

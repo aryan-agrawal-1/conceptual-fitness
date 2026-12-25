@@ -65,12 +65,14 @@ struct HealthConnectionStatus: Codable, Equatable {
     let status: HealthConnectionState
     let connectedAt: String?
     let lastSyncAt: String?
+    var nutritionGranted: Bool?
 
     enum CodingKeys: String, CodingKey {
         case provider
         case status
         case connectedAt = "connected_at"
         case lastSyncAt = "last_sync_at"
+        case nutritionGranted = "nutrition_granted"
     }
 }
 

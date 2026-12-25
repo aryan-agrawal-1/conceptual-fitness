@@ -32,13 +32,18 @@ from app.services.apple_health_mapping import (
 )
 from app.services.health_dates import get_or_create_profile, local_date_for_profile
 from app.services.normalization import _content_hash, remove_normalized_records
+from app.services.nutrition_import import (
+    APPLE_NUTRITION_TYPES,
+    import_apple_nutrition,
+    remove_apple_nutrition,
+)
 from app.services.oauth import disconnect_other_connections, revoke_replaced_tokens
 from app.services.workout_records import remove_provider_workouts
 
 logger = logging.getLogger(__name__)
 
 APPLE_HEALTH_PROVIDER = "apple_health"
-APPLE_HEALTH_DATA_TYPES = ROLLUP_DATA_TYPES | SAMPLE_MAPPINGS.keys() | {SLEEP_ANALYSIS, WORKOUT}
+APPLE_HEALTH_DATA_TYPES = ROLLUP_DATA_TYPES | SAMPLE_MAPPINGS.keys() | {SLEEP_ANALYSIS, WORKOUT} | APPLE_NUTRITION_TYPES
 RecordId = Annotated[str, StringConstraints(min_length=1, max_length=64)]
 ShortText = Annotated[str, StringConstraints(max_length=255)]
 
@@ -61,6 +66,8 @@ class DeviceSample(BaseModel):
     end: AwareDatetime
     value: float | None = Field(default=None, allow_inf_nan=False)
     unit: Annotated[str, StringConstraints(max_length=32)] | None = None
+    nutrients: dict[ShortText, float] | None = Field(default=None, max_length=20)
+    standalone: bool | None = None
     category_value: int | None = None
     source: DeviceSampleSource | None = None
     metadata: dict[ShortText, str | float | int | bool] = Field(default_factory=dict, max_length=50)
@@ -72,7 +79,7 @@ class DeviceSample(BaseModel):
             raise ValueError("end must not be before start")
         return self
 
-    @field_validator("metadata", "workout")
+    @field_validator("metadata", "workout", "nutrients")
     @classmethod
     def finite_numbers(cls, values: dict[str, Any] | None) -> dict[str, Any] | None:
         if values and any(isinstance(value, float) and not math.isfinite(value) for value in values.values()):
@@ -203,8 +210,12 @@ def ingest_device_batch(session: Session, connection: HealthConnection, batch: D
         changed_records.append(record)
         stored += 1
     session.flush()
-    for record in changed_records:
-        normalize_apple_sample(session, connection, record)
+    is_nutrition = batch.data_type in APPLE_NUTRITION_TYPES
+    if is_nutrition:
+        import_apple_nutrition(session, changed_records)
+    else:
+        for record in changed_records:
+            normalize_apple_sample(session, connection, record)
 
     new_tombstones = [record_id for record_id in dict.fromkeys(batch.deleted_ids) if record_id not in tombstoned]
     deleted_records = session.scalars(
@@ -224,6 +235,7 @@ def ingest_device_batch(session: Session, connection: HealthConnection, batch: D
                 )
             )
         )
+        remove_apple_nutrition(session, deleted_records)
         remove_provider_workouts(session, raw_record_ids=deleted_record_ids)
         remove_normalized_records(session, deleted_record_ids)
         session.execute(delete(RawHealthRecord).where(RawHealthRecord.id.in_(deleted_record_ids)))
@@ -235,7 +247,8 @@ def ingest_device_batch(session: Session, connection: HealthConnection, batch: D
     progress = progress_for(session, connection, batch)
     progress.samples_received += len(samples)
     progress.deletions_received += len(batch.deleted_ids)
-    if affected_dates:
+    # Food and water feed no summary or score, so they need no rebuild.
+    if affected_dates and not is_nutrition:
         pending = affected_dates | {
             day for day in (progress.pending_rebuild_start, progress.pending_rebuild_end) if day
         }

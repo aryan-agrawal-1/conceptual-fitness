@@ -10,7 +10,17 @@ struct AppleHealthType: Sendable {
     let unit: HKUnit?
     let unitLabel: String?
 
+    var isNutrition: Bool { isFood || identifier == HKQuantityTypeIdentifier.dietaryWater.rawValue }
+    var isFood: Bool { identifier == HKCorrelationTypeIdentifier.food.rawValue }
+
+    /// Apple Health raises an exception when an app asks to read or observe a food itself rather than its nutrients.
+    var readTypes: [HKSampleType] {
+        isFood ? AppleHealthCatalog.nutrients.map { HKQuantityType($0.identifier) } : [sampleType]
+    }
+    var observedType: HKSampleType { isFood ? HKQuantityType(.dietaryEnergyConsumed) : sampleType }
+
     var sampleType: HKSampleType {
+        if isFood { return HKCorrelationType(.food) }
         if identifier == HKWorkoutTypeIdentifier { return .workoutType() }
         if identifier == HKCategoryTypeIdentifier.sleepAnalysis.rawValue {
             return HKCategoryType(.sleepAnalysis)
@@ -40,9 +50,26 @@ enum AppleHealthCatalog {
         quantity(.height, "height", .meter(), "m"),
         AppleHealthType(identifier: HKCategoryTypeIdentifier.sleepAnalysis.rawValue, name: "sleep", unit: nil, unitLabel: nil),
         AppleHealthType(identifier: HKWorkoutTypeIdentifier, name: "workouts", unit: nil, unitLabel: nil),
+        AppleHealthType(identifier: HKCorrelationTypeIdentifier.food.rawValue, name: "food", unit: nil, unitLabel: nil),
+        quantity(.dietaryWater, "water", .literUnit(with: .milli), "mL"),
     ]
 
-    static var readTypes: Set<HKObjectType> { Set(types.map(\.sampleType)) }
+    static let nutrients: [(identifier: HKQuantityTypeIdentifier, name: String, unit: HKUnit)] = [
+        (.dietaryEnergyConsumed, "calories_kcal", .kilocalorie()),
+        (.dietaryProtein, "protein_g", .gram()),
+        (.dietaryCarbohydrates, "carbs_g", .gram()),
+        (.dietaryFatTotal, "fat_g", .gram()),
+        (.dietaryFiber, "fiber_g", .gram()),
+        (.dietarySugar, "sugar_g", .gram()),
+        (.dietarySodium, "sodium_mg", .gramUnit(with: .milli)),
+    ]
+
+    static var readTypes: Set<HKObjectType> { Set(types.flatMap(\.readTypes)) }
+    static var nutritionReadTypes: Set<HKObjectType> { Set(types.filter(\.isNutrition).flatMap(\.readTypes)) }
+
+    static func types(includingNutrition: Bool) -> [AppleHealthType] {
+        includingNutrition ? types : types.filter { !$0.isNutrition }
+    }
 
     private static func quantity(
         _ identifier: HKQuantityTypeIdentifier, _ name: String, _ unit: HKUnit, _ label: String
@@ -88,12 +115,14 @@ struct DeviceSampleUpload: Encodable, Equatable {
     var value: Double?
     var unit: String?
     var categoryValue: Int?
+    var nutrients: [String: Double]?
+    var standalone: Bool?
     var metadata: [String: String]?
     let source: DeviceSampleSource
     var workout: DeviceWorkoutDetails?
 
     enum CodingKeys: String, CodingKey {
-        case id, start, end, value, unit, metadata, source, workout
+        case id, start, end, value, unit, nutrients, standalone, metadata, source, workout
         case categoryValue = "category_value"
     }
 }
@@ -128,7 +157,16 @@ enum AppleHealthEncoder {
             end: timestamp(sample.endDate),
             source: source(for: sample)
         )
-        if let quantity = sample as? HKQuantitySample, let unit = type.unit {
+        if type.isFood {
+            let parts = (sample as? HKCorrelation).map { Array($0.objects) } ?? [sample]
+            let amounts = nutrients(in: parts)
+            guard !amounts.isEmpty else { return nil }
+            upload.nutrients = amounts
+            if !(sample is HKCorrelation) { upload.standalone = true }
+            if let name = sample.metadata?[HKMetadataKeyFoodType] as? String {
+                upload.metadata = [HKMetadataKeyFoodType: name]
+            }
+        } else if let quantity = sample as? HKQuantitySample, let unit = type.unit {
             guard quantity.quantity.is(compatibleWith: unit) else { return nil }
             let value = quantity.quantity.doubleValue(for: unit)
             guard value.isFinite else { return nil }
@@ -151,6 +189,18 @@ enum AppleHealthEncoder {
             return nil
         }
         return upload
+    }
+
+    private static func nutrients(in samples: [HKSample]) -> [String: Double] {
+        var totals: [String: Double] = [:]
+        for case let sample as HKQuantitySample in samples {
+            guard let nutrient = AppleHealthCatalog.nutrients.first(where: {
+                HKQuantityType($0.identifier) == sample.quantityType
+            }) else { continue }
+            let amount = sample.quantity.doubleValue(for: nutrient.unit)
+            if amount.isFinite { totals[nutrient.name, default: 0] += amount }
+        }
+        return totals
     }
 
     static func source(for sample: HKSample) -> DeviceSampleSource {
@@ -247,9 +297,10 @@ struct AppleHealthWindow: Equatable, Sendable {
 
 struct AppleHealthProgress: Equatable {
     var completed: Set<String> = []
+    var includesNutrition = true
 
     func backfillStatus(window: AppleHealthWindow, failedType: String?) -> HistoricalBackfillStatus {
-        let types = AppleHealthCatalog.types
+        let types = AppleHealthCatalog.types(includingNutrition: includesNutrition)
         let range = window.dayRange(for: .historical)
         let current = window.dayRange(for: .current)
         let sources = types.map { type in
@@ -308,9 +359,18 @@ struct AppleHealthState {
     }
 
     var progress: AppleHealthProgress {
-        AppleHealthProgress(completed: Set(
-            AppleHealthCatalog.types.map(\.identifier).filter { defaults.bool(forKey: key("done.historical.\($0)")) }
-        ))
+        AppleHealthProgress(
+            completed: Set(
+                AppleHealthCatalog.types.map(\.identifier).filter { defaults.bool(forKey: key("done.historical.\($0)")) }
+            ),
+            includesNutrition: nutritionWasRequested
+        )
+    }
+
+    var nutritionWasRequested: Bool { defaults.bool(forKey: key("nutritionRequested")) }
+
+    func setNutritionRequested(_ requested: Bool) {
+        defaults.set(requested, forKey: key("nutritionRequested"))
     }
 
     func markHistoryComplete(_ type: String) {
@@ -353,13 +413,21 @@ final class AppleHealthSync {
 
     func enable(authStore: AuthStore, userID: String) {
         UserDefaults.standard.set(userID, forKey: Self.backgroundUserKey)
+        stopObserving()
         startObserving(authStore: authStore)
+    }
+
+    /// False when nutrition was added after this person last answered the Apple Health permission sheet.
+    func nutritionWasRequested() async -> Bool {
+        let status = try? await store.statusForAuthorizationRequest(
+            toShare: [], read: AppleHealthCatalog.nutritionReadTypes
+        )
+        return status == .unnecessary
     }
 
     func disable() {
         UserDefaults.standard.removeObject(forKey: Self.backgroundUserKey)
-        observers.forEach(store.stop)
-        observers = []
+        stopObserving()
         store.disableAllBackgroundDelivery { _, _ in }
     }
 
@@ -383,8 +451,11 @@ final class AppleHealthSync {
     private func performSync(authStore: AuthStore, userID: String, types: [AppleHealthType]) async throws {
         let state = AppleHealthState(userID: userID)
         let window = state.window()
+        let includesNutrition = await nutritionWasRequested()
+        state.setNutritionRequested(includesNutrition)
+        let readable = types.filter { includesNutrition || !$0.isNutrition }
         for phase in AppleHealthPhase.allCases {
-            for type in types where phase == .current || !state.progress.completed.contains(type.identifier) {
+            for type in readable where phase == .current || !state.progress.completed.contains(type.identifier) {
                 try await sync(type, phase: phase, window: window, state: state, authStore: authStore)
             }
         }
@@ -403,8 +474,10 @@ final class AppleHealthSync {
         var anchor = state.anchor(type.identifier, phase)
         logger.info("Reading type=\(type.name, privacy: .public) phase=\(phase.rawValue, privacy: .public)")
         while true {
-            let page = try await anchoredPage(type: type.sampleType, predicate: predicate, anchor: anchor)
-            let samples = page.samples.compactMap { AppleHealthEncoder.upload(for: $0, type: type) }
+            let page = try await anchoredPage(type: type, predicate: predicate, anchor: anchor)
+            let samples = page.samples.filter {
+                !type.isNutrition || $0.sourceRevision.source.bundleIdentifier != Bundle.main.bundleIdentifier
+            }.compactMap { AppleHealthEncoder.upload(for: $0, type: type) }
             let final = page.samples.count + page.deleted.count < Self.batchLimit
             let batch = DeviceBatchUpload(
                 dataType: type.identifier,
@@ -438,27 +511,51 @@ final class AppleHealthSync {
     }
 
     private func anchoredPage(
-        type: HKSampleType, predicate: NSPredicate, anchor: HKQueryAnchor?
+        type: AppleHealthType, predicate: NSPredicate, anchor: HKQueryAnchor?
     ) async throws -> (samples: [HKSample], deleted: [HKDeletedObject], anchor: HKQueryAnchor?) {
         try await withCheckedThrowingContinuation { continuation in
-            let query = HKAnchoredObjectQuery(
-                type: type, predicate: predicate, anchor: anchor, limit: Self.batchLimit
-            ) { _, samples, deleted, newAnchor, error in
+            let finish: @Sendable (HKAnchoredObjectQuery, [HKSample]?, [HKDeletedObject]?, HKQueryAnchor?, Error?) -> Void = {
+                _, samples, deleted, newAnchor, error in
                 if let error {
                     continuation.resume(throwing: error)
                 } else {
                     continuation.resume(returning: (samples ?? [], deleted ?? [], newAnchor))
                 }
             }
-            store.execute(query)
+            store.execute(type.isFood
+                ? HKAnchoredObjectQuery(
+                    queryDescriptors: Self.foodQueries(predicate), anchor: anchor, limit: Self.batchLimit,
+                    resultsHandler: finish
+                )
+                : HKAnchoredObjectQuery(
+                    type: type.sampleType, predicate: predicate, anchor: anchor, limit: Self.batchLimit,
+                    resultsHandler: finish
+                ))
         }
+    }
+
+    /// Some apps save whole foods and others save loose nutrients. A whole food's nutrients also match on their
+    /// own, so the loose ones are limited to those outside any food.
+    private static func foodQueries(_ predicate: NSPredicate) -> [HKQueryDescriptor] {
+        let loose = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            predicate, HKQuery.predicateForObjectsWithNoCorrelation(),
+        ])
+        return [HKQueryDescriptor(sampleType: HKCorrelationType(.food), predicate: predicate)]
+            + AppleHealthCatalog.nutrients.map {
+                HKQueryDescriptor(sampleType: HKQuantityType($0.identifier), predicate: loose)
+            }
+    }
+
+    private func stopObserving() {
+        observers.forEach(store.stop)
+        observers = []
     }
 
     private func startObserving(authStore: AuthStore) {
         guard Self.isAvailable, observers.isEmpty else { return }
         self.authStore = authStore
         for type in AppleHealthCatalog.types {
-            let query = HKObserverQuery(sampleType: type.sampleType, predicate: nil) { [weak self] _, completion, error in
+            let query = HKObserverQuery(sampleType: type.observedType, predicate: nil) { [weak self] _, completion, error in
                 guard error == nil else {
                     completion()
                     return
@@ -470,7 +567,7 @@ final class AppleHealthSync {
             }
             store.execute(query)
             observers.append(query)
-            store.enableBackgroundDelivery(for: type.sampleType, frequency: .hourly) { [logger] success, _ in
+            store.enableBackgroundDelivery(for: type.observedType, frequency: .hourly) { [logger] success, _ in
                 if !success { logger.error("Background delivery unavailable type=\(type.name, privacy: .public)") }
             }
         }

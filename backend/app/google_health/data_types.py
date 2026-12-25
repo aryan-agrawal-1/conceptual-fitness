@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.core.config import NUTRITION_SCOPE
+
 
 GOOGLE_HEALTH_API_BASE_URL = "https://health.googleapis.com/v4"
 GOOGLE_OAUTH_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -31,10 +33,12 @@ class DataTypeSpec:
     fail_sync_on_error: bool = True
     resume_page_tokens: bool = True
     use_timestamp_cursor: bool = False
+    prune_missing: bool = False
+    optional_scope: str | None = None
 
 
 def _spec(
-    data_type: str, metric: str, storage: str, unit: str, time_field: str, **options: int | bool
+    data_type: str, metric: str, storage: str, unit: str, time_field: str, **options: int | bool | str
 ) -> DataTypeSpec:
     first_word, *other_words = data_type.split("-")
     return DataTypeSpec(
@@ -103,7 +107,7 @@ SPECS = (
         PHYSICAL_TIME,
     ),
     _spec("sleep", "sleep", "sleep", "minutes", CIVIL_END, prefer_reconcile=True, page_size=25),
-    _spec("exercise", "workout", "workout", "session", CIVIL_START, page_size=25),
+    _spec("exercise", "workout", "workout", "session", CIVIL_START, page_size=25, prune_missing=True),
     _spec("daily-vo2-max", "vo2_max", "sample", "ml_per_kg_min", DATE),
     _spec(
         "run-vo2-max",
@@ -129,7 +133,26 @@ SPECS = (
         CIVIL_START,
         fail_sync_on_error=False,
     ),
-    _spec("nutrition-log", "nutrition_log", "raw", "log", CIVIL_START, fail_sync_on_error=False),
+    _spec(
+        "nutrition-log",
+        "nutrition_log",
+        "food",
+        "log",
+        CIVIL_START,
+        fail_sync_on_error=False,
+        prune_missing=True,
+        optional_scope=NUTRITION_SCOPE,
+    ),
+    _spec(
+        "hydration-log",
+        "hydration_log",
+        "water",
+        "ml",
+        CIVIL_START,
+        fail_sync_on_error=False,
+        prune_missing=True,
+        optional_scope=NUTRITION_SCOPE,
+    ),
     _spec("blood-glucose", "blood_glucose", "sample", "mg_dl", PHYSICAL_TIME, fail_sync_on_error=False),
     _spec("weight", "weight", "sample", "kg", PHYSICAL_TIME),
     _spec("height", "height", "sample", "meters", PHYSICAL_TIME),

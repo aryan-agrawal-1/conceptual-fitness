@@ -21,6 +21,7 @@ from app.services.sync import (
     SyncResult,
     account_has_running_sync,
     is_account_sync_fresh,
+    permitted_data_types,
     prepare_historical_backfill,
     sync_google_health_range,
     sync_window_from_cursors,
@@ -51,7 +52,7 @@ def current_sync(session: DbSession, user: CurrentUser) -> dict[str, object]:
     if fresh and not failed_types:
         return {**_current_status_payload(session, account, cursors), "status": "skipped_fresh"}
 
-    requested_types = failed_types if fresh else MVP_SYNC_DATA_TYPES
+    requested_types = failed_types if fresh else permitted_data_types(account)
     window = sync_window_from_cursors(
         session,
         account=account,
@@ -114,7 +115,7 @@ async def manual_sync(
     if account is None or account.user_id != user.id:
         raise HTTPException(status_code=404, detail="Google account not found")
     _require_google_connection(account)
-    requested_types = tuple(data_type or MVP_SYNC_DATA_TYPES)
+    requested_types = tuple(data_type or permitted_data_types(account))
     if start is None and end is None:
         window = sync_window_from_cursors(
             session,
@@ -271,8 +272,11 @@ def _historical_backfills(session: DbSession, account_id: str) -> list[Historica
 def _historical_backfill_payload(rows: list[HistoricalBackfill]) -> dict[str, object] | None:
     if not rows:
         return None
+    latest_by_type: dict[str, HistoricalBackfill] = {}
+    for row in rows:
+        latest_by_type.setdefault(row.data_type, row)
+    latest = list(latest_by_type.values())
     latest_end = rows[0].range_end
-    latest = [row for row in rows if row.range_end == latest_end]
     source_statuses = {
         row.id: "failed" if row.status.value in {"pending", "running"}
         and row.updated_at.replace(tzinfo=row.updated_at.tzinfo or UTC) < utcnow() - SYNC_LEASE

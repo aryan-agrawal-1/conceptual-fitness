@@ -23,6 +23,7 @@ from app.services.health_dates import (
     parse_utc_offset,
 )
 from app.services.metric_rollups import HighVolumeRecord
+from app.services.nutrition_import import import_google_nutrition
 from app.services.hrv import HRV_METRIC, hrv_measurement
 from app.services.workout_records import normalize_provider_workout
 
@@ -133,6 +134,8 @@ def upsert_raw_and_normalized(
             start_time=raw_record.start_time,
             end_time=raw_record.end_time,
         )
+    elif spec.storage in {"food", "water"}:
+        import_google_nutrition(session, raw_record, payload)
     return raw_record
 
 
