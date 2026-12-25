@@ -305,7 +305,7 @@ private struct WorkoutPanelHeader: View {
     var shrinksDetail = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        AdaptiveStack(alignment: .firstTextBaseline, largeSpacing: 2) {
             Text(title)
                 .font(titleFont)
             Spacer()
@@ -324,10 +324,7 @@ private struct WorkoutDetailHeader: View {
 
     var body: some View {
         let isLarge = typeSize.isAccessibilitySize
-        let layout = isLarge
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
-        layout {
+        AdaptiveStack(spacing: 14, largeSpacing: 14) {
             Image(systemName: detail.presentation.family.symbolName)
                 .font(.system(size: 28, weight: .semibold))
                 .foregroundStyle(.white)
@@ -420,7 +417,7 @@ private struct WorkoutHeartRatePanel: View {
         VStack(alignment: .leading, spacing: 16) {
             WorkoutPanelHeader(title: "Heart Rate", detail: detail.heartRateSampleText)
 
-            HStack(spacing: 16) {
+            AdaptiveStack(spacing: 16) {
                 WorkoutHeartRateStat(label: "Avg", value: detail.heartRate?.averageBPM)
                 WorkoutHeartRateStat(label: "Min", value: detail.heartRate?.minBPM)
                 WorkoutHeartRateStat(label: "Max", value: detail.heartRate?.maxBPM)
@@ -462,6 +459,8 @@ private struct WorkoutHeartRateStat: View {
                 Text(value?.clean ?? "--")
                     .font(.title3.weight(.bold))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 if value != nil {
                     Text("bpm")
                         .font(.caption2.weight(.bold))

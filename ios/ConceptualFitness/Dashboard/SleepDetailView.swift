@@ -350,6 +350,7 @@ private struct StageLaneTimelineChart: View {
                         }
                 )
             }
+            .chartTextSize()
         }
     }
 
@@ -362,7 +363,7 @@ private struct StageLaneTimelineChart: View {
                     detail: "\(clockRange) · \(minutesText(point.durationMinutes))"
                 )
             },
-            valueTint: stageColor(selectedPoint?.stage),
+            valueTint: stageColor(selectedPoint?.stage).forText,
             detailScale: 0.72,
             emptyText: "Drag across the chart to inspect sleep stages."
         )
@@ -530,7 +531,7 @@ private struct SleepStageTotalsPanel: View {
                         Spacer()
                         Text(minutesText(item.minutes))
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(stageColor(item.type))
+                            .foregroundStyle(stageColor(item.type).forText)
                             .lineLimit(1)
                     }
 
@@ -598,7 +599,7 @@ private struct StageLegend: View {
     let stages: [String]
 
     var body: some View {
-        HStack(spacing: 10) {
+        AdaptiveStack(spacing: 10) {
             ForEach(stages, id: \.self) { stage in
                 HStack(spacing: 5) {
                     Circle()
@@ -686,6 +687,7 @@ private struct WeeklySleepPatternChart: View {
                     .padding(.leading, 44)
                 }
             }
+            .chartTextSize()
         }
     }
 

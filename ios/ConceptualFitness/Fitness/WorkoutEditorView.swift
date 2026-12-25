@@ -782,7 +782,6 @@ private struct MuscleMapView: View {
 }
 
 private struct FinishWorkoutSheet: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var store: FitnessStore
     @Environment(\.dismiss) private var dismiss
     @State private var saveAsRoutine = false
@@ -880,10 +879,7 @@ private struct FinishWorkoutSheet: View {
     }
 
     private var summaryCard: some View {
-        let statLayout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-            : AnyLayout(HStackLayout(spacing: 8))
-        return VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(store.draft?.displayTitle ?? FitnessWorkout.defaultTitle)
                     .font(.system(.title2, design: .rounded, weight: .bold))
@@ -892,7 +888,7 @@ private struct FinishWorkoutSheet: View {
                         .secondaryInk(.subheadline)
                 }
             }
-            statLayout {
+            AdaptiveStack(spacing: 8, largeSpacing: 12) {
                 summaryStat(duration, label: "Duration")
                 summaryStat("\(store.draft?.completedSetCount ?? 0)", label: "Sets")
                 summaryStat("\(store.draft?.exercises.count ?? 0)", label: "Exercises")

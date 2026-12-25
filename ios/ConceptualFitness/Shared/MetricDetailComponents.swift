@@ -46,23 +46,26 @@ struct DetailSection<Content: View>: View {
 struct MetricSummaryRow: View {
     let title: String
     let value: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack {
+        let isLarge = typeSize.isAccessibilitySize
+        AdaptiveStack(largeSpacing: 2) {
             Text(title)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(isLarge ? 2 : 1)
                 .minimumScaleFactor(0.78)
                 .layoutPriority(1)
             Spacer()
             Text(value ?? "--")
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(.primary)
-                .multilineTextAlignment(.trailing)
-                .lineLimit(1)
+                .multilineTextAlignment(isLarge ? .leading : .trailing)
+                .lineLimit(isLarge ? 2 : 1)
                 .minimumScaleFactor(0.72)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

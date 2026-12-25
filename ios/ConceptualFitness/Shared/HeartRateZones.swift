@@ -292,6 +292,7 @@ struct HeartRatePlotInspector<Value: View>: View {
                         }
                 )
             }
+            .chartTextSize()
         }
     }
 

@@ -373,10 +373,7 @@ private struct FitnessHomeView: View {
         )
         let extra = weekStore.week.workouts[workout.id]
         let isLarge = typeSize.isAccessibilitySize
-        let layout = isLarge
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
+        return AdaptiveStack(spacing: 12) {
             rowIcon(presentation.family.symbolName, tint: presentation.family.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text(rowTitle(workout))

@@ -242,6 +242,7 @@ private struct ReadinessLineChart: View {
                         }
                 )
             }
+            .chartTextSize()
         }
     }
 

@@ -36,16 +36,55 @@ extension Color {
         })
     }
 
-    // Chart colours are too pale for small text on a light page, so light mode text uses a darker shade of the same hue.
+    // Chart colours are too pale for small text in light mode, so text darkens the same hue until it reads clearly on its own tinted pill.
     var forText: Color {
         Color(uiColor: UIColor { traits in
             let color = UIColor(self).resolvedColor(with: traits)
-            guard traits.userInterfaceStyle != .dark else { return color }
-            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-            color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-            let shade = 0.74
-            return UIColor(red: red * shade, green: green * shade, blue: blue * shade, alpha: alpha)
+            return traits.userInterfaceStyle == .dark ? color : color.darkenedForText()
         })
+    }
+}
+
+extension UIColor {
+    static let minimumTextContrast = 4.5
+
+    func darkenedForText() -> UIColor {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        let pill = tintedPill()
+        var shade: CGFloat = 1
+        var text = self
+        while text.contrast(with: pill) < Self.minimumTextContrast, shade > 0 {
+            shade -= 0.02
+            text = UIColor(red: red * shade, green: green * shade, blue: blue * shade, alpha: alpha)
+        }
+        return text
+    }
+
+    func tintedPill() -> UIColor {
+        let page = UIColor(HealthTheme.page).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        var tint = (red: CGFloat(0), green: CGFloat(0), blue: CGFloat(0), alpha: CGFloat(0))
+        var base = tint
+        getRed(&tint.red, green: &tint.green, blue: &tint.blue, alpha: &tint.alpha)
+        page.getRed(&base.red, green: &base.green, blue: &base.blue, alpha: &base.alpha)
+        func mix(_ over: CGFloat, _ under: CGFloat) -> CGFloat { 0.18 * over + 0.82 * under }
+        return UIColor(
+            red: mix(tint.red, base.red), green: mix(tint.green, base.green), blue: mix(tint.blue, base.blue), alpha: 1
+        )
+    }
+
+    func contrast(with other: UIColor) -> Double {
+        let lighter = max(luminance, other.luminance), darker = min(luminance, other.luminance)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    private var luminance: Double {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        func linear(_ channel: CGFloat) -> Double {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
     }
 }
 

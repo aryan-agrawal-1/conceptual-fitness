@@ -361,6 +361,7 @@ private struct WeeklyStrainLineChart: View {
                         }
                 )
             }
+            .chartTextSize()
         }
     }
 
@@ -540,7 +541,7 @@ private struct ComponentStackBar: View {
             }
             .frame(height: 32)
 
-            HStack(spacing: 10) {
+            AdaptiveStack(spacing: 10) {
                 ForEach(items) { item in
                     Button {
                         selectedKey = item.key
@@ -576,7 +577,7 @@ private struct StrainComponentPanel: View {
                 VStack(spacing: 10) {
                     ForEach(items) { item in
                         let style = strainComponentStyle(for: item.key)
-                        HStack {
+                        AdaptiveStack(largeSpacing: 2) {
                             Label(item.label, systemImage: style.systemImage)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(style.color.forText)
@@ -584,6 +585,7 @@ private struct StrainComponentPanel: View {
                             Text("\(item.loadPoints.clean) load")
                                 .font(.subheadline.weight(.bold))
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }

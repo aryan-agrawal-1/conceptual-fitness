@@ -30,13 +30,9 @@ struct DailyBriefCard: View {
     let data: DashboardData
     var isSyncing = false
     var isStale = false
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let status = self.status
-        let scoreLayout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 16))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .center) {
                 Text(data.dateContext == .yesterday ? "Yesterday's scores" : "Daily status")
@@ -54,7 +50,7 @@ struct DailyBriefCard: View {
                     .background(HealthTheme.card.opacity(0.7), in: Capsule())
             }
 
-            scoreLayout {
+            AdaptiveStack(alignment: .top, spacing: 12, largeSpacing: 16) {
                 ScoreRingView(item: .readiness(from: data.snapshot))
                 ScoreRingView(item: .sleep(from: data.snapshot))
                 ScoreRingView(item: .strain(from: data.snapshot))
@@ -184,7 +180,7 @@ struct ScoreRingView: View {
             Text(item.title)
                 .font(.body.weight(.semibold))
                 .lineLimit(1)
-                .minimumScaleFactor(0.65)
+                .minimumScaleFactor(0.5)
             Spacer(minLength: 8)
             Text(item.valueText)
                 .font(.system(.title2, design: .rounded, weight: .bold))
@@ -260,23 +256,25 @@ struct WorkoutSummaryRow: View {
     @Environment(\.profileUnits) private var units
     let workout: WorkoutSummary
     var isCard = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: isCard ? 14 : 12) {
+        let isLarge = typeSize.isAccessibilitySize
+        AdaptiveStack(spacing: isCard ? 14 : 12) {
             icon
 
             VStack(alignment: .leading, spacing: isCard ? 5 : 4) {
                 Text(workout.summaryDisplayName)
                     .font(isCard ? .headline : .subheadline.weight(.bold))
-                    .lineLimit(1)
+                    .lineLimit(isLarge ? 2 : 1)
                 Text(workout.summarySubtitle(units: units))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(isLarge ? 3 : 1)
                     .minimumScaleFactor(0.75)
             }
 
-            Spacer(minLength: 10)
+            if !isLarge { Spacer(minLength: 10) }
 
             if let strain = workout.strainLoadPoints?.clean {
                 metric(strain, caption: "strain")
@@ -285,6 +283,7 @@ struct WorkoutSummaryRow: View {
                 metric(workout.summaryDurationText, caption: "duration")
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
@@ -314,7 +313,7 @@ struct WorkoutSummaryRow: View {
     }
 
     private func metric(_ value: String, caption: String) -> some View {
-        VStack(alignment: .trailing, spacing: 0) {
+        VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 0) {
             Text(value)
                 .font(.title3.weight(.bold))
                 .monospacedDigit()

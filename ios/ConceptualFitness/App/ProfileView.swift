@@ -132,7 +132,7 @@ struct ProfileView: View {
     }
 
     private func row(_ title: String, value: String? = nil) -> some View {
-        HStack(spacing: 12) {
+        AdaptiveStack(spacing: 12, largeSpacing: 0) {
             Text(title)
                 .foregroundStyle(HealthTheme.ink)
             Spacer(minLength: 8)

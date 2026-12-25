@@ -19,14 +19,8 @@ struct MetricHeroPanel: View {
 
     var body: some View {
         let isLarge = typeSize.isAccessibilitySize
-        let valueLayout = isLarge
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
-        let statLayout = isLarge
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         VStack(alignment: .leading, spacing: 14) {
-            valueLayout {
+            AdaptiveStack(spacing: 14, largeSpacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(eyebrow)
                         .font(.subheadline.weight(.semibold))
@@ -67,6 +61,7 @@ struct MetricHeroPanel: View {
 
                 if let ring {
                     ring.frame(width: ringSize, height: ringSize)
+                        .frame(maxWidth: isLarge ? .infinity : nil)
                 }
             }
 
@@ -74,7 +69,7 @@ struct MetricHeroPanel: View {
                 Rectangle()
                     .fill(HealthTheme.hairline)
                     .frame(height: 1)
-                statLayout {
+                AdaptiveStack(alignment: .top, spacing: 12, largeSpacing: 14) {
                     ForEach(Array(stats.enumerated()), id: \.offset) { _, stat in
                         stat
                     }

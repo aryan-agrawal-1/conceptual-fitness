@@ -13,22 +13,25 @@ struct MetricPatternDots: View {
     var diameter: CGFloat = 13
 
     var body: some View {
-        switch timeframe {
-        case .day, .week, .year:
-            HStack(spacing: timeframe == .year ? 8 : 9) {
-                ForEach(dots) { dot in
-                    dotView(dot)
-                        .frame(maxWidth: .infinity)
+        Group {
+            switch timeframe {
+            case .day, .week, .year:
+                HStack(spacing: timeframe == .year ? 8 : 9) {
+                    ForEach(dots) { dot in
+                        dotView(dot)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+            case .month:
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 7),
+                    spacing: 10
+                ) {
+                    ForEach(dots, content: dotView)
                 }
             }
-        case .month:
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 7),
-                spacing: 10
-            ) {
-                ForEach(dots, content: dotView)
-            }
         }
+        .chartTextSize()
     }
 
     private func dotView(_ dot: MetricPatternDot) -> some View {
@@ -50,7 +53,7 @@ struct MetricLegend: View {
     let items: [MetricStatus]
 
     var body: some View {
-        HStack(spacing: 12) {
+        AdaptiveStack(spacing: 12) {
             ForEach(items) { item in
                 HStack(spacing: 5) {
                     Circle()

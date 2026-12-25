@@ -249,6 +249,7 @@ private struct HeartRateRangeChart: View {
                         }
                 )
             }
+            .chartTextSize()
         }
     }
 }
