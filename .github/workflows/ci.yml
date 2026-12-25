@@ -13,8 +13,27 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.affected.outputs.backend }}
+      ios: ${{ steps.affected.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: affected
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/affected-checks.sh "$BASE" >> "$GITHUB_OUTPUT"
+
   backend:
     name: Backend
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.backend != 'false' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -30,8 +49,10 @@ jobs:
 
   ios:
     name: iOS
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.ios != 'false' }}
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 15
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
@@ -39,9 +60,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and test
-        run: |
-          xcodebuild test \
-            -project ios/ConceptualFitness.xcodeproj \
-            -scheme ConceptualFitness \
-            -destination "platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2" \
-            CODE_SIGNING_ALLOWED=NO
+        env:
+          TEST_SIMULATOR: iPhone 18 Pro
+        run: scripts/test-ios.sh

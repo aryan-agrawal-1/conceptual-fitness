@@ -48,7 +48,7 @@ services:
 
   worker:
     <<: *backend
-    command: celery -A app.tasks.celery_app worker --loglevel=info
+    command: celery -A app.tasks.celery_app worker --loglevel=info --concurrency=${CELERY_WORKER_CONCURRENCY:-1}
 
   beat:
     <<: *backend
