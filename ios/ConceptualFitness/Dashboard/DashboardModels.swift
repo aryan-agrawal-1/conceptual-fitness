@@ -639,7 +639,7 @@ struct ReadinessChartPoint: Decodable, Identifiable {
     }
 
     var id: String {
-        date ?? monthStartDate ?? key ?? "\(score ?? -1)-\(averageScore ?? -1)"
+        date ?? monthStartDate ?? "\(score ?? -1)-\(averageScore ?? -1)"
     }
 }
 

@@ -242,7 +242,7 @@ struct DashboardView: View {
 
                     if usesWeatherBackground {
                         WeatherStatusChip(
-                            title: weather.locationName ?? weatherStatus,
+                            title: weather.locationName ?? "Weather preview",
                             systemImage: locationProvider.location == nil ? "location.slash" : "location.fill",
                             isPresented: $showsLocation
                         )
