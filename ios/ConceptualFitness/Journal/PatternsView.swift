@@ -28,19 +28,7 @@ struct InsightsView: View {
     @ObservedObject var reminders: JournalReminders
     @ObservedObject var patterns: PatternsStore
     var onboardedAt: Date?
-    @State private var segment = InsightsSegment.journal
-
-    init(journal: JournalStore, reminders: JournalReminders, patterns: PatternsStore, onboardedAt: Date?) {
-        self.journal = journal
-        self.reminders = reminders
-        self.patterns = patterns
-        self.onboardedAt = onboardedAt
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-OpenPatterns") {
-            _segment = State(initialValue: .patterns)
-        }
-        #endif
-    }
+    @Binding var segment: InsightsSegment
 
     var body: some View {
         Group {
