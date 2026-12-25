@@ -282,10 +282,14 @@ struct DashboardView: View {
             .padding(.horizontal, 20)
         }
         .frame(height: heroHeight)
-        .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 84 } action: { skyBehindBar = $0 }
+        .onGeometryChange(for: Bool.self) {
+            // A long pull to refresh drags the top of the sky below the bar.
+            let frame = $0.frame(in: .global)
+            return frame.maxY > 84 && frame.minY - Self.skyOverscroll < 84
+        } action: { skyBehindBar = $0 }
     }
 
-    private static let skyOverscroll: CGFloat = 320
+    private nonisolated static let skyOverscroll: CGFloat = 320
 
     @ViewBuilder
     private var content: some View {
