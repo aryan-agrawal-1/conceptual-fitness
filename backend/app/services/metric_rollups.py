@@ -337,8 +337,6 @@ def _daily_aggregates_from_buckets(
         select(
             model.civil_date,
             model.unit,
-            model.source_platform,
-            model.source_device,
             model.sum_value,
             model.sample_count,
             model.min_value,
@@ -358,8 +356,8 @@ def _daily_aggregates_from_buckets(
                 metric=metric,
                 civil_date=row.civil_date,
                 unit=row.unit,
-                source_platform=row.source_platform,
-                source_device=row.source_device,
+                source_platform=None,
+                source_device=None,
             )
         aggregate.add(
             row.sum_value or 0.0,
