@@ -119,8 +119,8 @@ def test_sleep_detail_returns_current_score_consistency_series_and_sessions(
     assert payload["current"]["time_in_bed_minutes"] == 480
     assert payload["current"]["sleep_efficiency"] == 0.938
     assert payload["current"]["stages_summary"] == [
-        {"type": "DEEP", "minutes": 70, "count": 0},
-        {"type": "REM", "minutes": 90, "count": 0},
+        {"type": "DEEP", "minutes": 70},
+        {"type": "REM", "minutes": 90},
     ]
     assert payload["current"]["stages"] == current.stages
     assert payload["previous"]["id"] == first.id

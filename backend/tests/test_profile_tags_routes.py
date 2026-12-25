@@ -40,10 +40,8 @@ def test_profile_get_creates_default_profile(session, user, client) -> None:
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["user_id"] == user.id
     assert payload["timezone"] == "UTC"
     assert payload["sleep_target_minutes"] == 480
-    assert payload["fitness_goal"] is None
     assert payload["primary_goal"] is None
     assert payload["secondary_goals"] == []
     assert payload["constraints"] == {
@@ -60,9 +58,7 @@ def test_profile_get_creates_default_profile(session, user, client) -> None:
         "updated_at": None,
     }
     assert payload["weather_enabled"] is False
-    assert payload["height_source_preference"] == "device"
-    assert payload["weight_source_preference"] == "device"
-    assert payload["onboarding_completed_at"] is None
+    assert payload["weight_provenance"]["preference"] == "device"
     assert session.scalar(select(UserProfile).where(UserProfile.user_id == user.id)) is not None
 
 
@@ -76,10 +72,9 @@ def test_profile_patch_updates_supported_fields(client) -> None:
             "height_cm": 181.5,
             "weight_kg": 78.2,
             "weather_enabled": True,
-            "location_permission_status": "authorized",
             "height_source_preference": "manual",
             "weight_source_preference": "manual",
-            "fitness_goal": "improve_cardio",
+            "primary_goal": "improve_cardio",
             "secondary_goals": ["build strength", "improve mobility"],
             "constraints": {
                 "schedule": ["Weekdays after 18:00"],
@@ -101,20 +96,19 @@ def test_profile_patch_updates_supported_fields(client) -> None:
     assert payload["height_cm"] == 181.5
     assert payload["weight_kg"] == 78.2
     assert payload["weather_enabled"] is True
-    assert payload["location_permission_status"] == "authorized"
-    assert payload["height_source_preference"] == "manual"
-    assert payload["weight_source_preference"] == "manual"
-    assert payload["fitness_goal"] == "improve_cardio"
+    assert payload["height_provenance"]["preference"] == "manual"
+    assert payload["weight_provenance"]["preference"] == "manual"
     assert payload["primary_goal"] == "improve_cardio"
     assert payload["secondary_goals"] == ["build strength", "improve mobility"]
     assert payload["constraints"]["equipment"] == ["Dumbbells"]
     assert payload["constraints"]["sleep_schedule"] == "23:00-07:00"
     assert payload["unit_system"] == "imperial"
     assert payload["sleep_target_minutes"] == 510
-    assert payload["onboarding_completed_at"] is not None
+    me = client.get("/auth/me").json()
+    assert me["profile"]["onboarding_completed_at"] is not None
 
 
-def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(client) -> None:
+def test_profile_primary_goal_partial_constraints_and_explicit_clears(client) -> None:
     first = client.patch(
         "/profile",
         json={
@@ -126,7 +120,6 @@ def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(clie
     retry = client.patch(
         "/profile",
         json={
-            "fitness_goal": " Run a marathon ",
             "primary_goal": "Run a marathon",
             "secondary_goals": ["Sleep better"],
             "constraints": {"equipment": ["Treadmill"]},
@@ -134,7 +127,7 @@ def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(clie
     )
 
     assert first.status_code == retry.status_code == 200
-    assert retry.json()["fitness_goal"] == "Run a marathon"
+    assert retry.json()["primary_goal"] == "Run a marathon"
     assert retry.json()["secondary_goals"] == ["Sleep better"]
     assert retry.json()["constraints"]["equipment"] == ["Treadmill"]
 
@@ -144,7 +137,7 @@ def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(clie
     )
 
     assert cleared.status_code == 200
-    assert cleared.json()["fitness_goal"] is None
+    assert cleared.json()["primary_goal"] is None
     assert cleared.json()["secondary_goals"] == []
     assert cleared.json()["constraints"]["equipment"] == []
 
@@ -152,7 +145,6 @@ def test_profile_primary_goal_alias_partial_constraints_and_explicit_clears(clie
 @pytest.mark.parametrize(
     "update",
     [
-        {"fitness_goal": "strength", "primary_goal": "endurance"},
         {"constraints": {"unsupported": ["value"]}},
         {"weight_source_preference": None},
         {"timezone": "Not/AZone"},

@@ -48,18 +48,20 @@ from app.services.health_dates import (
     local_date_for_profile,
     timezone_for_profile,
 )
+from app.services.score_helpers import _local_minute, _longest_main_sleep
+from app.services.sleep_scores import _parse_stage_datetime
 
 
 router = APIRouter()
 
 SLEEP_STAGE_ORDER = ("AWAKE", "LIGHT", "DEEP", "REM")
 SLEEP_COMPONENTS = {
-    "duration": ("Duration", 0.4275),
-    "regularity": ("Regularity", 0.19),
-    "continuity": ("Continuity", 0.2375),
-    "timing": ("Timing", 0.095),
-    "physiology": ("Physiology", 0.0),
-    "stages": ("Stages", 0.05),
+    "duration": "Duration",
+    "regularity": "Regularity",
+    "continuity": "Continuity",
+    "timing": "Timing",
+    "physiology": "Physiology",
+    "stages": "Stages",
 }
 NO_SLEEP_GUIDANCE = (
     "Sleep detail will appear after a main sleep session is available for this period."
@@ -187,10 +189,7 @@ def main_sleeps_by_date(sessions: list[SleepSession]) -> dict[date, SleepSession
     for item in sessions:
         nights[item.civil_date].append(item)
     return {
-        day: max(
-            [item for item in items if item.is_main_sleep] or items,
-            key=lambda sleep: sleep.minutes_asleep or _time_in_bed_minutes(sleep),
-        )
+        day: _longest_main_sleep(items)
         for day, items in nights.items()
     }
 
@@ -221,7 +220,7 @@ def sleep_period_stats(
 def sleep_stages_summary(sleep: SleepSession) -> list[dict[str, object]]:
     stages = _timed_stages(sleep)
     if stages and _covers_sleep(sleep, stages):
-        return _stage_totals((stage, minutes, 1) for stage, _, _, minutes in stages)
+        return _stage_totals((stage, minutes) for stage, _, _, minutes in stages)
     provider_stages = {}
     for item in sleep.stages_summary:
         stage = item.get("type") or item.get("stage")
@@ -229,7 +228,7 @@ def sleep_stages_summary(sleep: SleepSession) -> list[dict[str, object]]:
             minutes, count = item.get("minutes"), item.get("count")
             provider_stages.setdefault(
                 (str(stage).upper(), str(minutes), str(count)),
-                (str(stage).upper(), to_float(minutes) or 0, int(to_float(count) or 0)),
+                (str(stage).upper(), to_float(minutes) or 0),
             )
     return _stage_totals(provider_stages.values())
 
@@ -263,13 +262,8 @@ def _sleep_score_detail(
         "summary": _sleep_detail_summary(period, latest, stats),
         "chart": _sleep_detail_chart(period),
         "components": {
-            "items": component_items(
-                latest, SLEEP_COMPONENTS, _sleep_component_message, _sleep_component_detail
-            ),
-            "average_items": [
-                {**item, "weight": SLEEP_COMPONENTS[item["key"]][1]}
-                for item in component_averages(period.scores, SLEEP_COMPONENTS)
-            ],
+            "items": component_items(latest, SLEEP_COMPONENTS, _sleep_component_message),
+            "average_items": component_averages(period.scores, SLEEP_COMPONENTS),
         },
         "context": _sleep_detail_context(period, latest, stats, context_sleeps),
         "guidance": {"message": _sleep_guidance(period, latest)},
@@ -291,20 +285,15 @@ def _sleep_detail_summary(
     latest: DailyScore | None,
     stats: dict[str, object],
 ) -> dict[str, object]:
-    score_values = [score.value for score in scored(period.scores)]
-    average_score = rounded(average(score_values), 1)
+    average_score = rounded(average([score.value for score in scored(period.scores)]), 1)
     primary = latest.value if period.is_day and latest else average_score
     summary: dict[str, object] = {
         "title": "Last night's sleep"
         if period.is_day
         else f"{PERIOD_ADJECTIVES[period.timeframe]} sleep",
         "primary_value": primary,
-        "average_score": average_score,
-        "latest_score": score_value(latest),
         "sleep_band": _sleep_band(primary),
         "status": score_status(latest),
-        "valid_days": len(score_values),
-        "period_days": period.day_count,
         **stats,
     }
     if period.is_day:
@@ -353,10 +342,7 @@ def _sleep_month_point(period: SleepPeriod, month: int) -> dict[str, object]:
         "month_start_date": date(period.start.year, month, 1),
         "average_sleep_minutes": stats["average_sleep_minutes"],
         "target_sleep_minutes": stats["target_sleep_minutes"],
-        "target_met_nights": stats["target_met_nights"],
-        "sleep_debt_minutes": stats["sleep_debt_minutes"],
         "average_score": rounded(average(values), 1),
-        "scored_days": len(values),
     }
 
 
@@ -367,19 +353,14 @@ def _sleep_daily_chart_point(
     sleep: SleepSession | None,
     score: DailyScore | None,
 ) -> dict[str, object]:
-    minutes = sleep.minutes_asleep if sleep else None
     return {
         "date": day,
         **_sleep_clock_times(profile, sleep),
         "sleep_start_minute": _local_minute(profile, sleep.start_time) if sleep else None,
         "sleep_end_minute": _local_minute(profile, sleep.end_time) if sleep else None,
-        "duration_minutes": minutes,
+        "duration_minutes": sleep.minutes_asleep if sleep else None,
         "target_sleep_minutes": target,
-        "sleep_debt_minutes": max(0, target - minutes) if minutes is not None else None,
-        "target_met": minutes is not None and minutes >= target,
-        "score": rounded(score_value(score)),
         "sleep_band": _sleep_band(score_value(score)),
-        "data_quality": score_quality(score, "weak" if sleep else "missing"),
     }
 
 
@@ -390,12 +371,9 @@ def _sleep_stage_timeline(profile: UserProfile, sleep: SleepSession) -> list[dic
     return [
         {
             "stage": stage,
-            "start_time": start,
-            "end_time": end,
             "start_clock": _local_clock_time(profile, start),
             "end_clock": _local_clock_time(profile, end),
             "start_minute": _local_minute(profile, start),
-            "end_minute": _local_minute(profile, end),
             "offset_start_minutes": round(max(0.0, _minutes_between(sleep.start_time, start)), 1),
             "offset_end_minutes": round(max(0.0, _minutes_between(sleep.start_time, end)), 1),
             "duration_minutes": round(minutes, 1),
@@ -432,14 +410,6 @@ def _sleep_component_message(key: str, component: dict[str, Any]) -> str | None:
     return None
 
 
-def _sleep_component_detail(key: str, component: dict[str, Any]) -> dict[str, object]:
-    return {
-        name: value
-        for name, value in component.items()
-        if name != "score" and isinstance(value, int | float | str)
-    }
-
-
 def _sleep_detail_context(
     period: SleepPeriod,
     latest: DailyScore | None,
@@ -450,13 +420,10 @@ def _sleep_detail_context(
     base_need = base_sleep_need_minutes(period.profile)
     context_stats = sleep_period_stats(period.profile, period.targets, context_sleeps)
     return {
-        "sleep_target_minutes": period.profile.sleep_target_minutes,
         "adjusted_sleep_need_minutes": period.targets[period.start]
         if period.is_day
         else stats["target_sleep_minutes"],
-        "base_sleep_need_minutes": base_need,
         "sleep_debt_minutes": context_stats["sleep_debt_minutes"],
-        "sleep_debt_period_days": 7 if period.is_day else period.day_count,
         "target_met_nights": context_stats["target_met_nights"],
         "slept_nights": context_stats["slept_nights"],
         "strain_adjusted_nights": sum(
@@ -466,7 +433,6 @@ def _sleep_detail_context(
         "hrv_baseline_relation": _physiology_relation(physiology, "hrv"),
         "rhr_baseline_relation": _physiology_relation(physiology, "rhr"),
         "confidence_phase": latest.confidence_phase if latest else None,
-        "data_quality": score_quality(latest, "weak" if period.sleeps else "missing"),
     }
 
 
@@ -599,27 +565,13 @@ def _covers_sleep(
     return covered >= expected * 0.65
 
 
-def _stage_totals(stages: Iterable[tuple[str, float, int]]) -> list[dict[str, object]]:
+def _stage_totals(stages: Iterable[tuple[str, float]]) -> list[dict[str, object]]:
     totals: dict[str, float] = defaultdict(float)
-    counts: dict[str, int] = defaultdict(int)
-    for stage, minutes, count in stages:
+    for stage, minutes in stages:
         totals[stage] += minutes
-        counts[stage] += count
     known = [stage for stage in SLEEP_STAGE_ORDER if stage in totals]
     other = sorted(totals.keys() - set(SLEEP_STAGE_ORDER))
-    return [
-        {"type": stage, "minutes": int(round(totals[stage])), "count": counts[stage]}
-        for stage in known + other
-    ]
-
-
-def _parse_stage_datetime(value: object) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
+    return [{"type": stage, "minutes": int(round(totals[stage]))} for stage in known + other]
 
 
 def _minutes_between(start: datetime, end: datetime) -> float:
@@ -637,8 +589,3 @@ def _local_clock_time(profile: UserProfile, value: datetime) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
     return value.astimezone(timezone_for_profile(profile)).strftime("%H:%M")
-
-
-def _local_minute(profile: UserProfile, value: datetime) -> int:
-    local = value.astimezone(timezone_for_profile(profile))
-    return local.hour * 60 + local.minute

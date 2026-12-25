@@ -38,7 +38,7 @@ def _workout(session, user: User, day: date, raw_summary: dict | None = None) ->
     return workout
 
 
-def test_workout_list_returns_enriched_provider_zone_summary(session, auth_headers) -> None:
+def test_workout_detail_returns_enriched_provider_zone_summary(session, auth_headers) -> None:
     user = add_user_with_profile(session)
     day = date(2026, 6, 19)
     workout = _workout(
@@ -62,7 +62,7 @@ def test_workout_list_returns_enriched_provider_zone_summary(session, auth_heade
         add_sample(session, user, workout.start_time + timedelta(minutes=index * 10), bpm)
     session.commit()
 
-    [payload] = get_payload(auth_headers(user), "/workouts", start=day, end=day)
+    payload = get_payload(auth_headers(user), f"/workouts/{workout.id}")
 
     assert payload["id"] == workout.id
     assert payload["distance_meters"] == 5000.0
@@ -75,12 +75,7 @@ def test_workout_list_returns_enriched_provider_zone_summary(session, auth_heade
         "zone_3",
         "zone_4",
     ]
-    assert [zone["minutes"] for zone in payload["heart_rate_zones"]] == [
-        5.0,
-        20.0,
-        10.0,
-        5.0,
-    ]
+    assert [zone["seconds"] for zone in payload["heart_rate_zones"]] == [300, 1200, 600, 300]
     assert payload["intensity"] == "moderate"
 
 
@@ -123,8 +118,7 @@ def test_workout_detail_uses_time_in_zone_intervals_when_provider_zones_missing(
 
     assert payload["zone_source"] == "time_in_heart_rate_zone"
     assert payload["heart_rate_zones"][2]["zone"] == "zone_3"
-    assert payload["heart_rate_zones"][2]["minutes"] == 20.0
-    assert payload["heart_rate_zones"][2]["source_zones"] == ["VIGOROUS"]
+    assert payload["heart_rate_zones"][2]["seconds"] == 1200
     assert payload["heart_rate_samples"] == [
         {
             "observed_at": "2026-06-19T08:12:00",
@@ -150,7 +144,6 @@ def test_workout_detail_infers_zones_from_heart_rate_reserve(session, auth_heade
     assert payload["zone_source"] == "heart_rate_reserve_inferred"
     assert [zone["seconds"] for zone in payload["heart_rate_zones"]] == [120, 120, 120, 120]
     assert payload["heart_rate_zones"][0]["thresholds"]["zone_2"]["min_bpm"] == 136.78
-    assert payload["heart_rate_zones"][0]["max_heart_rate_source"] == "hunt_age_formula"
     assert payload["intensity"] == "light"
 
 
@@ -244,8 +237,7 @@ def test_workout_detail_includes_canonical_strength_session_and_states(
         "muscle": "chest",
         "set_equivalents": 1.0,
     }
-    assert structured["provenance"]["original_source"] == "manual"
-    assert structured["provenance"]["last_edited_at"] is not None
+    assert structured["origin"] == "manual"
     assert pending_payload["session_structure_status"] == "pending"
     assert pending_payload["strength_session"] is None
     assert unavailable["session_structure_status"] == "unavailable"

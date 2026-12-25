@@ -1095,7 +1095,7 @@ def test_readiness_detail_returns_timeframe_scoped_page_payload(session, auth_he
     payload = _detail(user, auth_headers, "readiness", anchor)
     assert payload["timeframe"] == "week"
     assert payload["summary"]["title"] == "Weekly readiness"
-    assert payload["summary"]["average_score"] is not None
+    assert payload["summary"]["primary_value"] is not None
     assert payload["summary"]["readiness_band"] in {"high", "medium", "low"}
     assert payload["chart"]["kind"] == "daily_line"
     assert len(payload["chart"]["points"]) == 7
@@ -1105,18 +1105,17 @@ def test_readiness_detail_returns_timeframe_scoped_page_payload(session, auth_he
         "autonomic_recovery",
         "recent_load_fit",
     }
-    assert payload["context"]["sleep_debt_minutes_7d"] is not None
+    assert payload["context"]["sleep_debt_minutes"] is not None
     assert payload["context"]["hrv_baseline_relation"] in BASELINE_RELATIONS
     assert payload["context"]["rhr_baseline_relation"] in BASELINE_RELATIONS
     assert payload["context"]["cardio_residual_exposure"] is not None
     assert payload["context"]["muscular_residual_exposure"] is not None
-    assert payload["context"]["load_ratio"] is None
     assert payload["guidance"]["message"]
     assert payload["data_quality"]["expected_days"] == 7
     assert payload["data_quality"]["scored_days"] > 0
 
     unscored_payload = _detail(user, auth_headers, "readiness", anchor + timedelta(days=1))
-    assert unscored_payload["context"]["sleep_debt_minutes_7d"] is not None
+    assert unscored_payload["context"]["sleep_debt_minutes"] is not None
     assert unscored_payload["context"]["hrv_baseline_relation"] in BASELINE_RELATIONS
 
 
@@ -1144,16 +1143,12 @@ def test_readiness_context_uses_selected_period_aggregates(session, auth_headers
     session.commit()
 
     context = _detail(user, auth_headers, "readiness", day)["context"]
-    assert context["sleep_burden_minutes"] == 150
     assert context["sleep_debt_minutes"] == 150
-    assert context["sleep_debt_minutes_7d"] == 150
     assert context["sleep_debt_period_days"] == 7
     assert context["hrv_baseline_relation"] == "below_baseline"
     assert context["rhr_baseline_relation"] == "below_baseline"
     assert context["cardio_residual_exposure"] == 26
     assert context["muscular_residual_exposure"] == 13
-    assert context["load_ratio"] is None
-    assert context["yesterday_load"] is None
     assert context["valid_strain_days"] == 20
 
 

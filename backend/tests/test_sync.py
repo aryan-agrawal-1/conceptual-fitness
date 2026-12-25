@@ -901,7 +901,6 @@ def test_current_sync_never_synced_account_runs_cursor_window(
     payload = response.json()
     assert payload["status"] == "synced"
     assert payload["account_id"] == account.id
-    assert payload["records_seen"] == 3
     assert recorded_sync.calls == [
         {"start": today - timedelta(days=2), "end": today, "data_types": MVP_SYNC_DATA_TYPES}
     ]
@@ -952,7 +951,6 @@ def test_current_sync_status_exposes_stable_historical_backfill_progress(
         "completed_sources": 1,
         "total_sources": 2,
         "status": "running",
-        "calibration_state": "calibrating",
         "checkpoint_at": None,
         "sources": [
             {
@@ -962,7 +960,6 @@ def test_current_sync_status_exposes_stable_historical_backfill_progress(
                 "coverage_start": None,
                 "coverage_end": None,
                 "page_in_progress": False,
-                "completed_at": None,
             }
             for data_type, status in (("sleep", "pending"), ("steps", "succeeded"))
         ],

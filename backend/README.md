@@ -42,6 +42,8 @@ FastAPI backend for Conceptual Fitness. It handles Google Health API OAuth, encr
 - `GET /connections/google-health/start-url`
 - `POST /sync/current`
 - `GET /sync/current/status`
+- `POST /sync/manual`
+- `GET /sync/status`
 - `GET /dashboard/bundle?date=YYYY-MM-DD`
 
 ## Sync and calibration

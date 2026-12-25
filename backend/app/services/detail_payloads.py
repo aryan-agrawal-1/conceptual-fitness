@@ -171,24 +171,19 @@ def status_counts(scores):
     return value_counts(score.status.value for score in scores)
 
 
-def component_items(score, components, message_for, detail_for):
+def component_items(score, components, message_for):
     items = []
-    for key, (label, weight) in components.items():
+    for key, label in components.items():
         component = nested(score.components, key) if score else {}
         value = number(component, "score")
         if value is None:
             continue
-        item = {
+        items.append({
             "key": key,
             "label": label,
             "score": round(value, 1),
-            "weight": weight,
             "message": message_for(key, component),
-        }
-        detail = detail_for(key, component)
-        if detail:
-            item["detail"] = detail
-        items.append(item)
+        })
     return items
 
 
@@ -200,6 +195,6 @@ def component_averages(scores, components):
             if value is not None:
                 values_by_key[key].append(round(value, 1))
     return [
-        {"key": key, "label": components[key][0], "score": round(mean(values), 1)}
+        {"key": key, "label": components[key], "score": round(mean(values), 1)}
         for key, values in values_by_key.items()
     ]

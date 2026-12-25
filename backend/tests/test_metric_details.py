@@ -393,7 +393,8 @@ def test_workout_average_rounds_ties_from_the_exact_values(session, auth_headers
         add_minute(session, user, moment(day, 8, minute), value)
     session.commit()
 
-    [workout] = get_payload(auth_headers(user), "/workouts", start=day, end=day)
+    workout_id = session.query(Workout.id).scalar()
+    workout = get_payload(auth_headers(user), f"/workouts/{workout_id}")
 
     assert workout["heart_rate"] == {
         "average_bpm": 100.12,

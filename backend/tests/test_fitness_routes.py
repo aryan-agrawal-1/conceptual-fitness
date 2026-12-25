@@ -563,9 +563,7 @@ def test_manual_workout_enriches_high_confidence_wearable_match(
 
     detail = client.get(f"/workouts/{provider.id}").json()
     assert detail["strength_session"]["summary"]["completed_set_count"] == 2
-    assert detail["provenance"]["original_source"] == "google_health"
-    assert detail["provenance"]["current_origin"] == "mixed"
-    assert detail["provenance"]["last_edited_at"] is not None
+    assert detail["origin"] == "mixed"
 
 
 def test_deleted_workout_is_hidden_but_retains_source_tombstone(session, user, client) -> None:
