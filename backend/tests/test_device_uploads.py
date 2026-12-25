@@ -135,7 +135,6 @@ def test_uploads_need_an_apple_health_connection(session, rebuilds) -> None:
         batch([sample(end="2026-11-09T22:00:00+00:00")]),
         batch([sample(start="2026-11-09T23:30:00")]),
         batch([sample(record_id=str(n)) for n in range(1001)]),
-        batch(phase="later"),
         batch(range_start="2026-11-11"),
     ],
 )

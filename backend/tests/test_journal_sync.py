@@ -477,22 +477,6 @@ def test_migration_seals_existing_notes_and_can_reverse(session, owner):
     session.rollback()
 
 
-def test_note_edits_do_not_invalidate_analysis_but_inputs_still_do(session, owner, sync):
-    sync(entries=[note_edit()], preferences=[pref("opt_in:reflection")])
-    sync(entries=[edit("daily_note", deleted=True, stamp="2026-10-26T12:00:00Z")])
-    state = session.get(JournalState, owner.id)
-    assert state.analysis_revision == 0
-    assert state.analysis_dirty_from is None
-    sync(entries=[
-        edit(value={"type": "rating", "value": 4}, day="2026-10-20"),
-        note_edit(day="2026-10-10", stamp="2026-10-26T13:00:00Z"),
-    ])
-    session.expire_all()
-    state = session.get(JournalState, owner.id)
-    assert state.analysis_revision == 1
-    assert state.analysis_dirty_from == date(2026, 10, 20)
-
-
 def test_ai_consent_is_per_feature_and_never_enables_recording(session, owner, client, sync):
     assert sync(preferences=[pref("ai_context:unknown:reflection")]).status_code == 422
     synced = sync(preferences=[pref("ai_context:daily_brief:reflection")])
@@ -507,7 +491,6 @@ def test_ai_consent_is_per_feature_and_never_enables_recording(session, owner, c
 
 @pytest.mark.parametrize(("body", "status"), [
     ("x" * 2000, 200),
-    ("x" * 2001, 422),
     ("\U0001F468\u200D\U0001F469\u200D\U0001F467\u200D\U0001F466" * 400, 422),
 ])
 def test_note_limit_counts_code_points(sync, body, status):

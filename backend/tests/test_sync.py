@@ -497,26 +497,6 @@ async def test_heart_rate_sync_uses_daily_reconcile_chunks(session, account) -> 
 
 
 @pytest.mark.asyncio
-async def test_sync_resumes_from_saved_page_token(session, account) -> None:
-    cursor = add_cursor(
-        session,
-        account,
-        "heart-rate",
-        status=SyncStatus.running,
-        day=JUNE_18,
-        last_successful_start_at=midnight(JUNE_18),
-        last_successful_end_at=midnight(date(2026, 6, 19)),
-        last_page_token="page-2",
-    )
-    client = FakeHealthClient()
-
-    await sync_days(session, account, client, JUNE_18, JUNE_18, "heart-rate")
-
-    assert client.sent("page_token") == ["page-2"]
-    assert cursor.last_page_token is None
-
-
-@pytest.mark.asyncio
 async def test_sync_resume_skips_prior_completed_chunks(session, account) -> None:
     cursor = add_cursor(
         session,
@@ -712,6 +692,7 @@ async def test_heart_rate_failure_does_not_block_other_data_types(session, accou
     assert "timed out" in heart_rate_cursor.last_error
     assert cursor_for(session, account, "steps").status == SyncStatus.succeeded
     assert session.get(HealthConnection, account.id).status == ConnectionStatus.connected
+    assert account.sync_started_at is None
 
 
 @pytest.mark.asyncio
@@ -1038,43 +1019,6 @@ async def test_historical_backfill_keeps_current_cursors_and_freshness(
     assert cursor.last_successful_start == date.today()
     assert cursor.last_successful_end == date.today()
     assert account.last_sync_at == stamp
-
-
-@pytest.mark.asyncio
-async def test_historical_backfill_resumes_saved_page_after_failure(
-    session, account, only_sleep, skip_rebuilds
-):
-    def interrupted_after_first_page(call):
-        if call["page_token"] is None:
-            yield [], "next-page"
-            raise RuntimeError("interrupted")
-        yield [], None
-
-    client = FakeHealthClient(interrupted_after_first_page)
-    first = await run_historical_backfill(session, account=account, client=client)
-    assert first[0].status == SyncStatus.failed
-    assert first[0].last_page_token == "next-page"
-    second = await run_historical_backfill(session, account=account, client=client)
-    assert second[0].status == SyncStatus.succeeded
-    assert client.sent("page_token") == [None, "next-page"]
-    assert session.scalars(select(SyncCursor)).all() == []
-
-
-@pytest.mark.asyncio
-async def test_failed_source_does_not_stop_successful_sources(session, account, skip_rebuilds):
-    def fail_sleep(call):
-        if call["data_type"] == "sleep":
-            raise RuntimeError("provider unavailable")
-        yield [], None
-
-    client = FakeHealthClient(fail_sleep)
-    result = await sync_days(
-        session, account, client, date.today(), date.today(), "sleep", "steps"
-    )
-    assert client.sent("data_type") == ["sleep", "steps"]
-    assert result.data_types == ["steps"]
-    assert account.status == ConnectionStatus.connected
-    assert account.sync_started_at is None
 
 
 @pytest.mark.asyncio

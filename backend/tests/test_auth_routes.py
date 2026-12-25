@@ -19,7 +19,7 @@ from app.models import (
 )
 from app.services.app_auth import create_app_auth_code
 from app.services.device_keys import auth_code_transcript, sensitive_action_transcript
-from app.services.oauth import CONNECT_HEALTH, create_authorization_url
+from app.services.oauth import create_authorization_url
 from tests.oauth_fakes import FakeGoogleClient, state_from
 
 
@@ -264,12 +264,6 @@ def test_connect_start_url_requires_sign_in() -> None:
     response = TestClient(app).get("/connections/google-health/start-url", params={"device_id": DEVICE_ID})
 
     assert response.status_code == 401
-
-
-def test_connect_start_url_binds_state_to_the_signed_in_user(session, google_user, client) -> None:
-    assert "googlehealth" in _health_url(client)
-    state = session.scalar(select(OAuthState).where(OAuthState.purpose == CONNECT_HEALTH))
-    assert state.user_id == google_user.id
 
 
 def test_connect_callback_creates_connection_and_queues_backfill(

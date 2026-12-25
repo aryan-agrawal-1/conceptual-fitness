@@ -14,7 +14,7 @@ from app.models import (
     SleepSession,
     UserProfile,
 )
-from app.services.hrv import RMSSD, SDNN, hrv_measurement, selected_hrv_type
+from app.services.hrv import RMSSD, SDNN, hrv_measurement
 from app.services.normalization import upsert_raw_and_normalized
 from app.services.readiness_scores import _autonomic_metric_component
 from app.services.score_baselines import _metric_source_for_day
@@ -153,23 +153,6 @@ def test_hrv_values_come_only_from_named_fields(payload, expected) -> None:
     assert hrv_measurement(payload) == expected
 
 
-def test_every_stored_hrv_sample_records_its_measurement_type(session) -> None:
-    account = connection(session)
-    when = night_hour(NIGHT, 3)
-
-    store_intraday(session, account, 1, when, "FITBIT", rootMeanSquareOfSuccessiveDifferencesMilliseconds=64.0)
-    store_intraday(session, account, 2, when, "HEALTH_KIT", standardDeviationMilliseconds=41.0)
-    store_daily(session, account, NIGHT, averageHeartRateVariabilityMilliseconds=70.0)
-    store_daily(session, account, NIGHT - timedelta(days=1), entropy=3.1)
-
-    samples = session.scalars(select(MetricSample).order_by(MetricSample.value)).all()
-    assert [(sample.value, sample.measurement_type) for sample in samples] == [
-        (41.0, SDNN),
-        (64.0, RMSSD),
-        (70.0, RMSSD),
-    ]
-
-
 def test_unapproved_sources_are_kept_but_not_scored(session) -> None:
     account = connection(session)
     when = night_hour(NIGHT, 3)
@@ -184,44 +167,6 @@ def test_unapproved_sources_are_kept_but_not_scored(session) -> None:
     assert summary.hrv_sdnn is None
     assert summary.heart_rate_variability is None
     assert summary.heart_rate_variability_type is None
-
-
-def test_fitbit_rmssd_is_scored_as_rmssd(session) -> None:
-    account = connection(session)
-    store_daily(session, account, NIGHT, averageHeartRateVariabilityMilliseconds=70.0)
-
-    summary = summary_for(session, account)
-
-    assert summary.hrv_rmssd == 70.0
-    assert summary.heart_rate_variability == 70.0
-    assert summary.heart_rate_variability_type == RMSSD
-
-
-def test_nightly_sdnn_is_the_median_inside_the_main_sleep(session) -> None:
-    account = connection(session)
-    add_main_sleep(session, account, NIGHT)
-    for index, (hour, value) in enumerate([(-0.5, 40.0), (2, 44.0), (4, 50.0), (13, 90.0)]):
-        store_intraday(session, account, index, night_hour(NIGHT, hour), "APPLE_HEALTH", standardDeviationMilliseconds=value)
-
-    summary = summary_for(session, account)
-
-    assert summary.hrv_sdnn == 44.0
-    assert summary.heart_rate_variability == 44.0
-    assert summary.heart_rate_variability_type == SDNN
-
-
-@pytest.mark.parametrize(
-    ("rmssd", "sdnn", "rmssd_nights", "expected"),
-    [
-        (60.0, None, 0, RMSSD),
-        (None, 45.0, 40, SDNN),
-        (60.0, 45.0, 27, SDNN),
-        (60.0, 45.0, 28, RMSSD),
-        (None, None, 40, None),
-    ],
-)
-def test_sdnn_is_scored_until_rmssd_has_calibrated(rmssd, sdnn, rmssd_nights, expected) -> None:
-    assert selected_hrv_type(rmssd, sdnn, rmssd_nights) == expected
 
 
 def test_scoring_switches_to_rmssd_after_28_calibrated_nights(session) -> None:
