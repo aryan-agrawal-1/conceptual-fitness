@@ -71,13 +71,14 @@ report_names_that_ran_nothing() {
   return "$missing"
 }
 
+status=0
 if [ -n "${CI:-}" ]; then
-  run_tests
-  exit
+  run_tests || status=$?
+  xcrun simctl shutdown "$simulator" || true
+  exit "$status"
 fi
 
 mkdir -p "$(dirname "$log")"
-status=0
 run_tests >"$log" 2>&1 || status=$?
 grep -E 'error:|^Testing failed' "$log" | sort -u || true
 grep -E 'Executed [0-9]+ test' "$log" | tail -1 || true
