@@ -63,6 +63,9 @@ struct FoodEditor: View {
     @State private var draft: FoodDraft
     @State private var confirmsDelete = false
     @State private var saveFailed = false
+    @State private var hasCopiedFood = false
+    @AccessibilityFocusState private var focusesName: Bool
+    @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
     @Environment(\.dismiss) private var dismiss
 
     init(store: NutritionStore, log: NutritionLog<FoodValue>?, date: String) {
@@ -75,8 +78,11 @@ struct FoodEditor: View {
 
     var body: some View {
         NutritionForm(title: log == nil ? "Log food" : "Edit food") {
+            if log == nil, !hasCopiedFood { recentFoods }
             Section {
-                TextField("Name", text: $draft.name).accessibilityIdentifier("nutrition.name")
+                TextField("Name", text: $draft.name)
+                    .accessibilityIdentifier("nutrition.name")
+                    .accessibilityFocused($focusesName)
                 Picker("Meal", selection: $draft.meal) {
                     ForEach(Meal.allCases) { Text($0.title).tag(Optional($0)) }
                     if log != nil { Text("Not set").tag(Meal?.none) }
@@ -89,9 +95,8 @@ struct FoodEditor: View {
             } header: {
                 Text("Amounts")
             } footer: {
-                Text("Leave anything you don’t know empty.")
+                Text(draft.problem ?? "Leave anything you don’t know empty.")
             }
-            if log == nil { recentFoods }
             if saveFailed, let message = store.message {
                 Section { Text(message) }
             }
@@ -99,16 +104,16 @@ struct FoodEditor: View {
                 Section {
                     Button("Delete food", role: .destructive) { confirmsDelete = true }
                         .foregroundStyle(HealthTheme.color(for: .risk))
+                        .confirmationDialog("Delete this food?", isPresented: $confirmsDelete, titleVisibility: .visible) {
+                            Button("Delete", role: .destructive) { if let log { finish(store.deleteFood(log.id)) } }
+                            Button("Cancel", role: .cancel) {}
+                        }
                 }
             }
         } save: {
             finish(store.saveFood(draft.value(timezone: store.timezone, origin: log?.value?.origin ?? "manual"), id: log?.id))
         }
         .problem(draft.problem)
-        .confirmationDialog("Delete this food?", isPresented: $confirmsDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { if let log { finish(store.deleteFood(log.id)) } }
-            Button("Cancel", role: .cancel) {}
-        }
     }
 
     private func finish(_ hasSaved: Bool) {
@@ -139,11 +144,17 @@ struct FoodEditor: View {
         if !recent.isEmpty {
             Section {
                 ForEach(recent, id: \.name) { food in
-                    Button { draft.copyFood(from: food) } label: {
-                        LabeledContent(food.displayName, value: Nutrient.calories.text(food.caloriesKcal) ?? "")
+                    let calories = hidesNumbers ? nil : Nutrient.calories.text(food.caloriesKcal)
+                    Button {
+                        draft.copyFood(from: food)
+                        hasCopiedFood = true
+                        focusesName = true
+                    } label: {
+                        LabeledContent(food.displayName, value: calories ?? "")
                             .contentShape(Rectangle())
                     }
                     .foregroundStyle(HealthTheme.ink)
+                    .accessibilityLabel([food.displayName, calories].compactMap { $0 }.joined(separator: ", "))
                     .accessibilityHint("Fills in this food’s name and amounts")
                 }
             } header: {
@@ -206,19 +217,20 @@ struct WaterEditor: View {
     }
 
     var body: some View {
-        NutritionForm(title: "Water", closeTitle: "Done") {
+        NutritionForm(title: "Water") {
             Section {
                 HStack {
                     TextField("Amount", text: $amount)
                         .keyboardType(.decimalPad)
                         .accessibilityLabel("Amount in \(units.volumeName)")
                     Text(units.volumeSymbol).foregroundStyle(HealthTheme.secondaryInk).accessibilityHidden(true)
-                    Button("Add") {
+                    Button {
                         guard let milliliters else { return }
                         changeFailed = !store.addWater(milliliters, on: date)
                         if !changeFailed { amount = "" }
+                    } label: {
+                        Text("Add").fontWeight(.semibold).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
-                    .fontWeight(.semibold)
                     .disabled(milliliters == nil)
                 }
             } footer: {
@@ -232,7 +244,7 @@ struct WaterEditor: View {
                 Section { Text("No water logged for this day.").foregroundStyle(HealthTheme.secondaryInk) }
             } else {
                 Section(JournalDay.title(date, today: store.today)) {
-                    ForEach(water) { row($0) }
+                    ForEach(water.reversed()) { row($0) }
                 }
             }
         }
@@ -247,6 +259,8 @@ struct WaterEditor: View {
                     Text(NutritionTime.clock(value.loggedAt, timezone: store.timezone))
                     if let source = value.sourceName { Text(source) }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
                 if !log.isImported {
                     Button { changeFailed = !store.deleteWater(log.id) } label: {
                         Image(systemName: "trash").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
@@ -262,15 +276,13 @@ struct WaterEditor: View {
 
 private struct NutritionForm<Content: View>: View {
     let title: String
-    var closeTitle = "Cancel"
     @ViewBuilder let content: Content
     var save: (() -> Void)?
     private var problem: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(title: String, closeTitle: String = "Cancel", @ViewBuilder content: () -> Content, save: (() -> Void)? = nil) {
+    init(title: String, @ViewBuilder content: () -> Content, save: (() -> Void)? = nil) {
         self.title = title
-        self.closeTitle = closeTitle
         self.content = content()
         self.save = save
     }
@@ -286,7 +298,6 @@ private struct NutritionForm<Content: View>: View {
             Form {
                 Group {
                     content
-                    if let problem { Section { Text(problem).secondaryInk(.footnote) } }
                 }
                 .listRowBackground(HealthTheme.card)
             }
@@ -296,11 +307,13 @@ private struct NutritionForm<Content: View>: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(closeTitle) { dismiss() } }
                 if let save {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save", action: save).fontWeight(.semibold).disabled(problem != nil)
                     }
+                } else {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 }
             }
         }
