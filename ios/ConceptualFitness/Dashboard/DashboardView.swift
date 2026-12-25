@@ -18,7 +18,8 @@ struct DashboardView: View {
     @State private var showsLocation = false
     @State private var dashboardFailureMessage: String?
     @State private var isPullRefreshing = false
-    @State private var barBackdrop = BarBackdrop.sky
+    @State private var isScrolled = false
+    @State private var skyBehindBar = true
     @Environment(\.colorScheme) private var colorScheme
     @State private var reloadRevision = 0
     #if DEBUG
@@ -79,6 +80,9 @@ struct DashboardView: View {
                 .padding(.bottom, 32)
             }
             .scrollIndicators(.hidden)
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 0.5 } action: { _, scrolled in
+                withAnimation(.easeInOut(duration: 0.35)) { isScrolled = scrolled }
+            }
             .refreshable {
                 if loadsLiveData {
                     isPullRefreshing = true
@@ -278,7 +282,7 @@ struct DashboardView: View {
             .padding(.horizontal, 20)
         }
         .frame(height: heroHeight)
-        .onGeometryChange(for: BarBackdrop.self) { BarBackdrop(skyBottom: $0.frame(in: .global).maxY) } action: { barBackdrop = $0 }
+        .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 84 } action: { skyBehindBar = $0 }
     }
 
     private static let skyOverscroll: CGFloat = 320
@@ -345,23 +349,16 @@ struct DashboardView: View {
 
     private var heroTextColor: Color {
         guard usesWeatherBackground else { return HealthTheme.ink }
-        return hasNightSky ? Color.white : Color.black.opacity(0.84)
+        return weather.isDay || weather.isNearSunriseOrSunset ? Color.black.opacity(0.84) : Color.white
     }
 
-    private var hasNightSky: Bool {
-        !weather.isDay && !weather.isNearSunriseOrSunset
-    }
-
+    /// iOS shades the bar in the page colour as soon as the page scrolls, so the sky's text colour only suits the top.
     private var barTextColor: Color {
-        barBackdrop == .sky ? heroTextColor : HealthTheme.ink
+        isScrolled ? HealthTheme.ink : heroTextColor
     }
 
     private var barIconColor: Color {
-        // Blue only reads over a bright sky in light mode, or once the sky has scrolled away.
-        guard usesWeatherBackground, barBackdrop != .page, colorScheme == .dark || hasNightSky else {
-            return HealthTheme.color(for: .activity)
-        }
-        return barTextColor
+        usesWeatherBackground && skyBehindBar ? barTextColor : HealthTheme.color(for: .activity)
     }
 
     private var usesWeatherBackground: Bool {
@@ -472,14 +469,5 @@ extension DashboardView {
                 previewLoadState: loadState
             )
         }
-    }
-}
-
-/// What the top bar sits over. The bottom of the sky fades into the page, so the bar leaves the sky before the sky ends.
-private enum BarBackdrop {
-    case sky, fade, page
-
-    init(skyBottom: CGFloat) {
-        self = skyBottom > 150 ? .sky : skyBottom > 84 ? .fade : .page
     }
 }
