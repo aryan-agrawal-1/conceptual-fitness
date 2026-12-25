@@ -118,11 +118,8 @@ struct JournalView: View {
                     .foregroundStyle(.primary.opacity(selected ? 1 : 0.75))
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .background {
-                        if selected {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white)
-                        } else {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.ultraThinMaterial)
-                        }
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.ultraThinMaterial))
                     }
                     .contentShape(Rectangle())
                 }
@@ -270,7 +267,7 @@ struct JournalPrivacyView: View {
                     Section {
                         Toggle(category.label, isOn: Binding(
                             get: { store.enabled("opt_in:\(category.id)") },
-                            set: { enabled in withAnimation(.snappy) { store.setCategory(category.id, enabled: enabled) } }))
+                            set: { enabled in withAnimation(.snappy) { store.set("opt_in:\(category.id)", value: enabled) } }))
                         .font(.body.weight(.semibold))
                         .disabled(store.storageBlocked)
                         if store.enabled("opt_in:\(category.id)") { inputToggles(in: category) }

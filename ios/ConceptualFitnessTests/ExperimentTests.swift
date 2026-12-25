@@ -33,7 +33,8 @@ final class ExperimentTests: XCTestCase {
         #"{"status": "ready", "change_days": 10, "usual_days": 9, "minimum_days": 6, "difference": -5.0, "unit": "bpm", "benefit": "helps", "summary": "Overnight resting heart rate was about 5 bpm lower in change weeks than in usual weeks.", "adherence_text": "You logged sticking to the change on 12 of the 14 days in change weeks.", "notes": ["This is one person's result over a short period."]}"#
     }
 
-    private func decodeFinding(testable: String = #", "testable": true"#) throws -> PatternFinding {
+    private var finding: PatternFinding {
+        get throws {
             let json = """
             {"pair_id": "alcohol:rhr:d1", "stratum": "all", "outcome_id": "rhr", "outcome_label": "Overnight resting heart rate",
              "outcome_short_label": "Resting HR", "group": "recovery", "impact": null, "tier": "main", "state": "possible",
@@ -41,13 +42,10 @@ final class ExperimentTests: XCTestCase {
              "sample": {"exposed_days": 20, "comparison_days": 24, "exposed_label": "days with alcohol",
                         "comparison_label": "days without", "excluded": []},
              "window": {"start": "2026-08-03", "end": "2026-10-31"}, "adjustments": [], "limitations": [],
-             "unseen": false, "never_logged": false\(testable)}
+             "unseen": false, "never_logged": false, "testable": true}
             """
             return try JournalCoding.decoder().decode(PatternFinding.self, from: Data(json.utf8))
-    }
-
-    private var finding: PatternFinding {
-        get throws { try decodeFinding() }
+        }
     }
 
     func testExperimentDecodesWithPlansForEachDay() throws {
@@ -124,9 +122,8 @@ final class ExperimentTests: XCTestCase {
                        "Couldn’t restart the experiment. Check your connection and try again.")
     }
 
-    func testFindingsWithoutTheFlagAreNotTestable() throws {
+    func testFindingsReadTheTestableFlag() throws {
         XCTAssertEqual(try finding.testable, true)
-        XCTAssertNil(try decodeFinding(testable: "").testable)
     }
 
     func testLoadStartAndStop() async throws {

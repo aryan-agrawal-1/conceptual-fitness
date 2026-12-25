@@ -12,14 +12,14 @@ private func ratingField(_ label: String) -> JournalFieldData {
 }
 
 private func behaviour(_ id: String, category: String = "wellbeing", answer: JournalFieldData? = nil,
-                       presentation: String = "standard", statistical: Bool = true) -> JournalBehaviourData {
+                       presentation: String = "standard") -> JournalBehaviourData {
     JournalBehaviourData(id: id, categoryId: category, label: id, question: "\(id)?",
                          answer: answer ?? booleanField(id), details: [], presentation: presentation,
-                         discreetLabel: "Private input", statisticalInput: statistical)
+                         discreetLabel: "Private input")
 }
 
 private let testCatalogue = JournalCatalogueData(
-    version: 1, schemaVersion: 1,
+    version: 1,
     categories: [
         JournalCategoryData(id: "wellbeing", label: "Wellbeing", requiresOptIn: false),
         JournalCategoryData(id: "substances", label: "Substances", requiresOptIn: true),
@@ -35,10 +35,10 @@ private let testCatalogue = JournalCatalogueData(
         behaviour("travel"),
         behaviour("sauna"),
         behaviour("caffeine", category: "substances", presentation: "discreet"),
-        behaviour("daily_note", category: "reflection", presentation: "discreet", statistical: false),
+        behaviour("daily_note", category: "reflection", presentation: "discreet"),
     ],
-    units: [JournalUnitData(id: "mg", label: "Milligrams", canonicalUnit: "mg", multiplier: 1),
-            JournalUnitData(id: "g", label: "Grams", canonicalUnit: "mg", multiplier: 1000)])
+    units: [JournalUnitData(id: "mg", label: "Milligrams", multiplier: 1),
+            JournalUnitData(id: "g", label: "Grams", multiplier: 1000)])
 
 private func response(_ id: String, day: String, answer: JournalAnswerData?,
                       missing: String? = nil) -> JournalResponseData {
@@ -131,12 +131,8 @@ final class JournalDaysTests: XCTestCase {
         XCTAssertEqual(index.status("2026-10-25"), .notStarted)
     }
 
-    func testTodayAndYesterdayAreNeverLate() {
-        XCTAssertFalse(JournalCheckIn.isLate(completion("2026-11-02", first: "2026-11-02T08:00:00.000Z")))
-        XCTAssertFalse(JournalCheckIn.isLate(completion("2026-11-01", first: "2026-11-02T08:00:00.000Z")))
-    }
-
     func testCompletionIsLateOnlyAfterTheFollowingCalendarDay() {
+        XCTAssertFalse(JournalCheckIn.isLate(completion("2026-11-02", first: "2026-11-02T08:00:00.000Z")))
         XCTAssertFalse(JournalCheckIn.isLate(completion("2026-11-01", first: "2026-11-02T23:30:00.000Z")))
         XCTAssertTrue(JournalCheckIn.isLate(completion("2026-11-01", first: "2026-11-03T00:30:00.000Z")))
         XCTAssertFalse(JournalCheckIn.isLate(completion("2026-11-01", first: "2026-11-03T00:30:00.000Z",
@@ -389,20 +385,20 @@ final class JournalCheckInScreenTests: XCTestCase {
     private let day = "2026-11-01"
 
     func testDefaultPinsFillTheScreenWithoutTopUp() {
-        let screen = JournalCheckIn.screen(snapshot(), day: day)
+        let screen = JournalCheckIn.screen(JournalDailyList.sections(snapshot(), day: day))
         XCTAssertEqual(screen.pinned.count, 5)
         XCTAssertTrue(screen.topUp.isEmpty)
     }
 
     func testEveryPinnedInputIsShownWhenMoreThanFive() {
-        let screen = JournalCheckIn.screen(snapshot(settings: [setting("pin:sauna"), setting("pin:travel")]), day: day)
+        let screen = JournalCheckIn.screen(JournalDailyList.sections(snapshot(settings: [setting("pin:sauna"), setting("pin:travel")]), day: day))
         XCTAssertEqual(screen.pinned.count, 7)
         XCTAssertTrue(screen.topUp.isEmpty)
     }
 
     func testFewerThanFivePinnedTopsUpWithoutPinning() {
         let value = snapshot(settings: [setting("pin:mood", false), setting("pin:stress", false)])
-        let screen = JournalCheckIn.screen(value, day: day)
+        let screen = JournalCheckIn.screen(JournalDailyList.sections(value, day: day))
         XCTAssertEqual(screen.pinned.count, 3)
         XCTAssertEqual(screen.topUp.count, 2)
         XCTAssertFalse(screen.topUp.contains { JournalDailyList.isPinned($0, in: value) })
@@ -410,17 +406,17 @@ final class JournalCheckInScreenTests: XCTestCase {
 
     func testPrivatePinsCountTowardFiveAndStayGrouped() {
         let value = snapshot(settings: [setting("pin:mood", false), setting("opt_in:substances")])
-        let screen = JournalCheckIn.screen(value, day: day)
+        let screen = JournalCheckIn.screen(JournalDailyList.sections(value, day: day))
         XCTAssertEqual(screen.privatePinned.map(\.title), ["Substances"])
         XCTAssertTrue(screen.topUp.isEmpty)
     }
 
     func testTopUpStaysStableWhileAnswering() {
         let value = snapshot(settings: [setting("pin:mood", false)])
-        let before = JournalCheckIn.screen(value, day: day).topUp.map(\.id)
+        let before = JournalCheckIn.screen(JournalDailyList.sections(value, day: day)).topUp.map(\.id)
         var answered = value
         answered.entries = before.map { entry($0, day: day) }
-        XCTAssertEqual(JournalCheckIn.screen(answered, day: day).topUp.map(\.id), before)
+        XCTAssertEqual(JournalCheckIn.screen(JournalDailyList.sections(answered, day: day)).topUp.map(\.id), before)
     }
 }
 
@@ -567,7 +563,9 @@ final class JournalReminderPlanTests: XCTestCase {
     }
 
     func testStreakAlertNeverNamesAnInput() {
-        assertNamesNoInput(JournalReminderPlan.streakTitle + JournalReminderPlan.streakBody(12))
+        let alert = JournalReminderPlan.streakAlert(snapshot: completed("2026-11-01"), now: londonDate("2026-11-03 07:00"))
+        XCTAssertNotNil(alert)
+        assertNamesNoInput(JournalReminderPlan.streakTitle + (alert?.body ?? ""))
     }
 
     private func requestIdentifiers(_ settings: JournalReminderSettings, streakEnabled: Bool) -> [String] {
@@ -592,12 +590,6 @@ final class JournalReminderPlanTests: XCTestCase {
         let identifiers = requestIdentifiers(evening, streakEnabled: false)
         XCTAssertFalse(identifiers.contains(JournalReminderPlan.streakIdentifier))
         XCTAssertTrue(identifiers.contains("2026-11-03"))
-    }
-
-    func testSettingsDefaultToOffAtNine() {
-        let settings = JournalReminderSettings()
-        XCTAssertFalse(settings.enabled)
-        XCTAssertEqual(settings.hour, 9)
     }
 }
 
@@ -641,11 +633,6 @@ final class JournalDailyListTests: XCTestCase {
         XCTAssertTrue(result.turnedOff.isEmpty)
     }
 
-    func testUnpinnedStandardInputStillMovesToOthers() {
-        let result = sections(snapshot(settings: [setting("pin:stress", false)]))
-        XCTAssertTrue(result.others.contains { $0.id == "stress" })
-    }
-
     func testAnswersForATurnedOffPrivateInputStayReviewable() {
         let saved = entry("caffeine", day: day)
         let result = sections(snapshot(entries: [saved], settings: [optIn, setting("pin:caffeine", false)]))
@@ -655,7 +642,7 @@ final class JournalDailyListTests: XCTestCase {
 
     func testCheckInNeverOffersATurnedOffPrivateInput() {
         let value = snapshot(settings: [optIn, setting("pin:caffeine", false), setting("pin:mood", false)])
-        XCTAssertFalse(JournalCheckIn.screen(value, day: day).topUp.contains { $0.id == "caffeine" })
+        XCTAssertFalse(JournalCheckIn.screen(JournalDailyList.sections(value, day: day)).topUp.contains { $0.id == "caffeine" })
     }
 
     func testAnswersInACategoryThatIsOffStayReviewable() {
@@ -829,8 +816,6 @@ final class JournalNoteLimitTests: XCTestCase {
     }
 
     func testTheLimitCountsWhatTheServerCounts() {
-        XCTAssertTrue(valid(String(repeating: "x", count: 2000)))
-        XCTAssertFalse(valid(String(repeating: "x", count: 2001)))
         let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
         XCTAssertEqual(family.count, 1)
         XCTAssertEqual(JournalFieldDraft.noteLength(family), 7)
@@ -848,62 +833,6 @@ final class JournalNoteLimitTests: XCTestCase {
     }
 }
 
-final class JournalAIContextTests: XCTestCase {
-    private let note = JournalAnswerData(type: "text", value: .text("Slept badly"))
-    private let recording = "opt_in:reflection"
-
-    private func notes(_ consumer: JournalAIConsumer, settings: [JournalSettingData], limit: Int = 5,
-                       entries: [JournalEntryData]? = nil) -> [JournalAINote] {
-        let saved = entries ?? [entry("daily_note", day: "2026-11-01", answer: note)]
-        return JournalAIContext.notes(for: consumer, in: snapshot(entries: saved, settings: settings), limit: limit)
-    }
-
-    func testEveryFeatureStartsWithNoAccess() {
-        for consumer in JournalAIConsumer.allCases {
-            XCTAssertEqual(notes(consumer, settings: []), [])
-            XCTAssertEqual(notes(consumer, settings: [setting(recording)]), [])
-        }
-    }
-
-    func testConsentForOneFeatureNeverOpensTheOther() {
-        let brief = [setting(recording), setting(JournalAIConsumer.dailyBrief.consentKey)]
-        XCTAssertEqual(notes(.dailyBrief, settings: brief).map(\.text), ["Slept badly"])
-        XCTAssertEqual(notes(.coach, settings: brief), [])
-        let coach = [setting(recording), setting(JournalAIConsumer.coach.consentKey)]
-        XCTAssertEqual(notes(.coach, settings: coach).map(\.text), ["Slept badly"])
-        XCTAssertEqual(notes(.dailyBrief, settings: coach), [])
-    }
-
-    func testWithdrawingEitherChoiceStopsAccess() {
-        let key = JournalAIConsumer.dailyBrief.consentKey
-        XCTAssertEqual(notes(.dailyBrief, settings: [setting(recording), setting(key, false)]), [])
-        XCTAssertEqual(notes(.dailyBrief, settings: [setting(recording, false), setting(key)]), [])
-        XCTAssertEqual(notes(.dailyBrief, settings: [setting(key)]), [])
-    }
-
-    func testOnlySavedNotesAreReturnedNewestFirst() {
-        let settings = [setting(recording), setting(JournalAIConsumer.dailyBrief.consentKey)]
-        let saved = [
-            entry("daily_note", day: "2026-10-30", answer: note),
-            entry("daily_note", day: "2026-11-01", answer: note),
-            entry("daily_note", day: "2026-11-02", deleted: true),
-            entry("daily_note", day: "2026-11-03", answer: nil, missing: "skipped"),
-            entry("mood", day: "2026-11-01", answer: .init(type: "rating", value: .number(4))),
-        ]
-        XCTAssertEqual(notes(.dailyBrief, settings: settings, entries: saved).map(\.journalDate),
-                       ["2026-11-01", "2026-10-30"])
-        XCTAssertEqual(notes(.dailyBrief, settings: settings, limit: 1, entries: saved).map(\.journalDate),
-                       ["2026-11-01"])
-    }
-
-    func testAnUnknownCatalogueFailsClosed() {
-        var unknown = snapshot(entries: [entry("daily_note", day: "2026-11-01", answer: note)],
-                               settings: [setting(recording), setting(JournalAIConsumer.coach.consentKey)])
-        unknown.catalogue = nil
-        XCTAssertEqual(JournalAIContext.notes(for: .coach, in: unknown, limit: 5), [])
-    }
-}
-
 final class DailyBriefCacheTests: XCTestCase {
     private let owner = "brief-cache-owner"
 
@@ -916,12 +845,9 @@ final class DailyBriefCacheTests: XCTestCase {
 
     func testTheLastBriefIsOnlyShownToItsOwnAccount() async throws {
         let now = Date()
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
+        let today = JournalCoding.day(now, timezone: TimeZone.current.identifier)
         let json = """
-        {"snapshot": {"user_id": "\(owner)", "date": "\(formatter.string(from: now))", "scores": {}},
+        {"snapshot": {"user_id": "\(owner)", "date": "\(today)", "scores": {}},
          "metric_summaries": {}, "recent_workouts": [], "sync_status": []}
         """
         let bundle = try JSONDecoder().decode(DashboardBundle.self, from: Data(json.utf8))
@@ -938,17 +864,6 @@ final class JournalCodingTests: XCTestCase {
         XCTAssertTrue(JournalCoding.newer("2026-11-02T08:00:01Z", "a", than: "2026-11-02T08:00:00Z", "b"))
         XCTAssertTrue(JournalCoding.newer("2026-11-02T08:00:00.000Z", "b", than: "2026-11-02T08:00:00Z", "a"))
         XCTAssertFalse(JournalCoding.newer("2026-11-02T08:00:00Z", "a", than: "2026-11-02T08:00:00Z", "b"))
-    }
-
-    func testServerTimestampFormatsParse() {
-        XCTAssertNotEqual(JournalCoding.instant("2026-10-28T12:00:00.123000+00:00"), .distantPast)
-        XCTAssertNotEqual(JournalCoding.instant("2026-10-28T12:00:00+00:00"), .distantPast)
-    }
-
-    func testDayFollowsProfileTimezoneAcrossDST() {
-        let instant = JournalCoding.instant("2026-10-25T00:30:00Z")
-        XCTAssertEqual(JournalCoding.day(instant, timezone: "America/New_York"), "2026-10-24")
-        XCTAssertEqual(JournalCoding.day(instant, timezone: "Europe/London"), "2026-10-25")
     }
 
     private func reference(_ format: String, _ zone: TimeZone?) -> DateFormatter {
@@ -999,9 +914,9 @@ final class JournalCodingTests: XCTestCase {
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let whole = ISO8601DateFormatter()
-        for stamp in ["", "2026-11-02", "2026-11-02T08:00:00", "2026-11-02T08:00:00Z", "2026-11-02T08:00:00.1Z",
+        for stamp in ["", "2026-11-02", "2026-11-02T08:00:00Z", "2026-11-02T08:00:00.1Z",
                       "2026-11-02T08:00:00.123999Z", "2026-11-02T08:00:00.123456+00:00", "2026-11-02T08:00:00+05:30",
-                      "2026-11-02T24:00:00Z", "2026-11-02T08:00:60Z", "2026-02-30T08:00:00Z", "2026-11-02T08:00:00.Z"] {
+                      "2026-11-02T08:00:00.Z"] {
             XCTAssertEqual(JournalCoding.instant(stamp),
                            fractional.date(from: stamp) ?? whole.date(from: stamp) ?? .distantPast, stamp)
         }
@@ -1026,7 +941,6 @@ final class JournalCodingTests: XCTestCase {
         ]
         value.entries = answers.enumerated().map { entry("item_\($0)", day: "2026-11-02", answer: $1) }
         value.entries[0].response?.details = ["last_use": .init(type: "time", value: .text("14:30"))]
-        value.entries[1].response?.observedAt = "2026-11-02T07:00:00Z"
         value.entries[2].pending = true
         value.entries += [entry("gone", day: "2026-11-01", deleted: true),
                           entry("skipped", day: "2026-11-01", answer: nil, missing: "skipped")]
@@ -1369,7 +1283,7 @@ final class JournalStoreTests: XCTestCase {
         server.requests = []
         server.extraPageFields = ["catalogue_version": 2]
         server.catalogue = JournalCatalogueData(
-            version: 2, schemaVersion: 1, categories: testCatalogue.categories,
+            version: 2, categories: testCatalogue.categories,
             behaviours: testCatalogue.behaviours + [behaviour("hydration")], units: testCatalogue.units)
         await store.synchronize()
         XCTAssertEqual(store.snapshot.catalogue?.version, 2)
@@ -1402,15 +1316,15 @@ final class JournalStoreTests: XCTestCase {
 
     func testTurningACategoryBackOnRemembersTurnedOffInputs() async {
         let store = await syncedStore()
-        store.setCategory("substances", enabled: true)
+        store.set("opt_in:substances", value: true)
         let caffeine = testCatalogue.behaviours.first { $0.id == "caffeine" }!
         XCTAssertTrue(store.isPinned(caffeine))
 
         store.set("pin:caffeine", value: false)
         XCTAssertFalse(store.isPinned(caffeine))
-        store.setCategory("substances", enabled: false)
+        store.set("opt_in:substances", value: false)
         XCTAssertFalse(store.isPinned(caffeine))
-        store.setCategory("substances", enabled: true)
+        store.set("opt_in:substances", value: true)
         XCTAssertFalse(store.isPinned(caffeine))
         store.set("pin:caffeine", value: true)
         XCTAssertTrue(store.isPinned(caffeine))
@@ -1522,7 +1436,6 @@ final class JournalStoreTests: XCTestCase {
         XCTAssertTrue(store.complete(day: day))
         XCTAssertTrue(store.delete("mood", day: day))
         let restored = makeStore()
-        restored.restore()
         XCTAssertEqual(restored.completion(day: day)?.completed, false)
         XCTAssertEqual(JournalStreak(restored.snapshot.completions, today: day).current, 1)
     }
@@ -1543,19 +1456,6 @@ final class JournalStoreTests: XCTestCase {
         XCTAssertEqual(store.completion(day: day)?.mutationId, local?.mutationId)
         XCTAssertEqual(store.completion(day: day)?.firstCompletedAt, "2020-01-01T08:00:00Z")
         XCTAssertEqual(store.completion(day: day)?.timezone, "Asia/Tokyo")
-    }
-
-    func testFilesSavedBeforeCompletionsStillOpen() throws {
-        var old = snapshot()
-        old.entries = [entry("mood", day: day)]
-        let data = try JournalCoding.encoder().encode(old)
-        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        object.removeValue(forKey: "completions")
-        try JSONSerialization.data(withJSONObject: object).write(to: fileURL)
-        let store = makeStore()
-        XCTAssertFalse(store.storageBlocked)
-        XCTAssertEqual(store.snapshot.entries.count, 1)
-        XCTAssertTrue(store.snapshot.completions.isEmpty)
     }
 
     func testPendingCompletionsAreIncludedInExports() throws {

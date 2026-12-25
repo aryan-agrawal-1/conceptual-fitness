@@ -33,12 +33,10 @@ struct PatternsResponse: Decodable, Equatable {
     let status: String
     let run: PatternRun?
     var stories: [PatternStory]
-    var newFindings: Int
     var generalNote: String? = nil
 
     var withNothingNew: PatternsResponse {
         var copy = self
-        copy.newFindings = 0
         for story in copy.stories.indices {
             copy.stories[story].unseen = false
             for finding in copy.stories[story].findings.indices {
@@ -50,7 +48,6 @@ struct PatternsResponse: Decodable, Equatable {
 }
 
 struct PatternRun: Decodable, Equatable {
-    let id: String
     let nextCheckpointDay: Int
     let completedAt: String?
     let current: Bool
@@ -75,14 +72,11 @@ struct PatternStory: Decodable, Equatable, Identifiable {
 struct PatternFinding: Decodable, Equatable, Identifiable {
     let pairId: String
     let stratum: String
-    let outcomeId: String
     let outcomeLabel: String
     let outcomeShortLabel: String
     let group: PatternGroup
     let impact: PatternImpact?
-    let tier: String
     let state: PatternState
-    let stateLabel: String
     let summary: String
     let effects: [PatternEffect]
     let needs: String?
@@ -91,22 +85,17 @@ struct PatternFinding: Decodable, Equatable, Identifiable {
     let adjustments: [String]
     let limitations: [String]
     var unseen: Bool
-    let neverLogged: Bool
     let testable: Bool?
 
     var id: String { "\(pairId)/\(stratum)" }
 }
 
 struct PatternEffect: Decodable, Equatable {
-    let term: String
     let value: Double
     let low: Double
     let high: Double
     let unit: String
-    let per: String
     let percent: Double?
-    let text: String?
-    let rangeText: String
 }
 
 enum PatternGroup: String, Decodable, CaseIterable, Identifiable {
@@ -182,7 +171,7 @@ struct PatternImpactCard: Identifiable, Equatable {
 
     var subtitle: String? {
         let state = lead.finding.state.isFinding ? lead.finding.state.shortLabel : nil
-        let parts = [lead.impact.caption?.capitalizedFirstLetter, state].compactMap { $0 }
+        let parts = [lead.impact.caption?.sentenceCased, state].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
@@ -218,10 +207,6 @@ struct PatternBoard: Equatable {
     }
 }
 
-extension String {
-    var capitalizedFirstLetter: String { prefix(1).uppercased() + dropFirst() }
-}
-
 struct PatternSample: Decodable, Equatable {
     let exposedDays: Int
     let comparisonDays: Int
@@ -231,7 +216,6 @@ struct PatternSample: Decodable, Equatable {
 }
 
 struct PatternExclusion: Decodable, Equatable {
-    let reason: String
     let text: String
     let days: Int
 }

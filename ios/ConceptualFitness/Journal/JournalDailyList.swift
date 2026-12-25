@@ -186,12 +186,9 @@ enum JournalDay {
     }
 
     static func week(endingOn today: String) -> [Item] {
-        let end = date(today)
-        return (0..<7).reversed().map { offset in
-            let value = end.addingTimeInterval(Double(-offset) * 86400)
-            return Item(id: JournalCoding.day(value, timezone: "UTC"),
-                        letter: String(formatter("EEEEE").string(from: value)),
-                        number: formatter("d").string(from: value))
+        (0..<7).reversed().map { offset in
+            let id = shift(today, by: -offset)
+            return Item(id: id, letter: formatter("EEEEE").string(from: date(id)), number: dayNumber(id))
         }
     }
 
@@ -208,7 +205,7 @@ enum JournalDay {
     static func next(_ day: String) -> String { shift(day, by: 1) }
     static func monthStart(_ day: String) -> String { String(day.prefix(8)) + "01" }
 
-    private static let utcCalendar: Calendar = {
+    static let utcCalendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
         return calendar
@@ -220,16 +217,14 @@ enum JournalDay {
     }
 
     static func weekdaySymbols(firstWeekday: Int) -> [String] {
-        let symbols = formatter("EEEEE").veryShortStandaloneWeekdaySymbols ?? []
-        guard symbols.count == 7 else { return symbols }
+        let symbols = formatter("EEEEE").veryShortStandaloneWeekdaySymbols!
         return Array(symbols[(firstWeekday - 1)...] + symbols[..<(firstWeekday - 1)])
     }
 
     static func monthGrid(_ day: String, firstWeekday: Int) -> [String?] {
-        let calendar = utcCalendar
         let start = date(monthStart(day))
-        let count = calendar.range(of: .day, in: .month, for: start)?.count ?? 0
-        let blanks = (calendar.component(.weekday, from: start) - firstWeekday + 7) % 7
+        let count = utcCalendar.range(of: .day, in: .month, for: start)?.count ?? 0
+        let blanks = (utcCalendar.component(.weekday, from: start) - firstWeekday + 7) % 7
         let days = (0..<count).map { JournalCoding.day(start.addingTimeInterval(Double($0) * 86400), timezone: "UTC") as String? }
         return Array(repeating: nil, count: blanks) + days
     }

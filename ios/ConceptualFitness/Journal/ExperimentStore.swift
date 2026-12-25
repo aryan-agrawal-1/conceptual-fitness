@@ -59,11 +59,8 @@ final class ExperimentStore: ObservableObject {
     }
 
     func setup(for finding: PatternFinding) async throws -> ExperimentSetup {
-        guard var components = URLComponents(url: connection.url("insights/experiment/setup"), resolvingAgainstBaseURL: false)
-        else { throw URLError(.badURL) }
-        components.queryItems = [URLQueryItem(name: "pair_id", value: finding.pairId),
-                                 URLQueryItem(name: "stratum", value: finding.stratum)]
-        guard let address = components.url else { throw URLError(.badURL) }
+        let address = connection.url("insights/experiment/setup").appending(queryItems: [
+            URLQueryItem(name: "pair_id", value: finding.pairId), URLQueryItem(name: "stratum", value: finding.stratum)])
         let data = try await connection.perform(URLRequest(url: address))
         return try await JournalCoding.decodeInBackground(ExperimentSetupResponse.self, from: data).setup
     }

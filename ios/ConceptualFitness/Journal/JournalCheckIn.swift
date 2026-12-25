@@ -56,10 +56,6 @@ struct JournalCheckInScreen {
 enum JournalCheckIn {
     static let promptFloorHour = 4
 
-    static func screen(_ snapshot: JournalSnapshot, day: String) -> JournalCheckInScreen {
-        screen(JournalDailyList.sections(snapshot, day: day))
-    }
-
     static func screen(_ sections: JournalDailySections) -> JournalCheckInScreen {
         let pinnedCount = sections.pinned.count + sections.privatePinned.reduce(0) { $0 + $1.behaviours.count }
         let missing = max(0, JournalDailyList.dailyTarget - pinnedCount)

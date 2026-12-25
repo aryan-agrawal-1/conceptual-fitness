@@ -66,7 +66,6 @@ struct PatternsSky: View {
             let total = height + Self.overscroll
             ZStack {
                 LinearGradient(stops: [
-                    .init(color: group.skyColors[0], location: 0),
                     .init(color: group.skyColors[0], location: Self.overscroll / total),
                     .init(color: group.skyColors[1], location: (Self.overscroll + height * 0.55) / total),
                     .init(color: group.skyColors[2], location: 1)

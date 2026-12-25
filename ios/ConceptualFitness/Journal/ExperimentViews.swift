@@ -93,10 +93,8 @@ struct ExperimentSummaryCard: View {
                  : experiment.today?.plan ?? experiment.statusText)
                 .font(.footnote).foregroundStyle(.secondary)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .insightCard(padding: 14)
         .contentShape(Rectangle())
-        .panelSurface(cornerRadius: 22)
         .accessibilityElement(children: .combine)
     }
 }
@@ -115,7 +113,7 @@ struct ExperimentDetailView: View {
                         if let offTrack = experiment.offTrack { ExperimentOffTrackCard(offTrack: offTrack) }
                         if experiment.isActive { plan(experiment) }
                         ExperimentWeeksStrip(experiment: experiment)
-                        if let result = experiment.result { ExperimentResultView(experiment: experiment, result: result) }
+                        if let result = experiment.result { ExperimentResultView(result: result) }
                         if experiment.isActive { stopControls }
                     } else if store.phase == .failed {
                         Text("Couldn’t load your experiment.").font(.subheadline).foregroundStyle(.secondary)
@@ -230,7 +228,6 @@ struct ExperimentWeeksStrip: View {
 }
 
 struct ExperimentResultView: View {
-    let experiment: Experiment
     let result: ExperimentResult
 
     private var tint: Color {
@@ -425,10 +422,8 @@ struct ExperimentSetupView: View {
                             .foregroundStyle(selected ? HealthTheme.color(for: .activity) : Color.secondary)
                             .accessibilityHidden(true)
                     }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .insightCard()
                     .contentShape(Rectangle())
-                    .panelSurface(cornerRadius: 22)
                     .overlay {
                         RoundedRectangle(cornerRadius: 22)
                             .strokeBorder(HealthTheme.color(for: .activity), lineWidth: selected ? 2 : 0)

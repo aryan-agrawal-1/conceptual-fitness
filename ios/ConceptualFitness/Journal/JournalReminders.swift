@@ -23,7 +23,7 @@ enum JournalReminderPlan {
         let day: String
         let fire: Date
         let count: Int
-        var body: String { JournalReminderPlan.streakBody(count) }
+        var body: String { "Your \(count)-day streak ends at midnight. Check in now to keep it." }
     }
 
     struct Request: Equatable {
@@ -31,10 +31,6 @@ enum JournalReminderPlan {
         let fire: Date
         let title: String
         let body: String
-    }
-
-    static func streakBody(_ count: Int) -> String {
-        "Your \(count)-day streak ends at midnight. Check in now to keep it."
     }
 
     static func streakAlert(snapshot: JournalSnapshot, now: Date = Date()) -> StreakAlert? {
@@ -52,9 +48,7 @@ enum JournalReminderPlan {
     }
 
     private static func evening(of day: String, in zone: TimeZone) -> Date? {
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = .gmt
-        var parts = utc.dateComponents([.year, .month, .day], from: JournalDay.date(day))
+        var parts = JournalDay.utcCalendar.dateComponents([.year, .month, .day], from: JournalDay.date(day))
         parts.hour = streakHour
         var local = Calendar(identifier: .gregorian)
         local.timeZone = zone

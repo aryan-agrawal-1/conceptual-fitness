@@ -173,11 +173,7 @@ final class JournalStore: ObservableObject {
                        answer: answer, details: details, missingReason: missingReason))
     }
 
-    func setCategory(_ category: String, enabled: Bool) {
-        set("opt_in:\(category)", value: enabled)
-    }
-
-    func restore() {
+    private func restore() {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
         do {
             snapshot = try JournalFile.decode(Data(contentsOf: fileURL))
@@ -257,14 +253,13 @@ final class JournalStore: ObservableObject {
                 try await downloadCatalogue(version: version)
             }
             guard !page.changes.isEmpty || page.cursor != snapshot.cursor || page.timezone != snapshot.timezone
-                    || page.goals != snapshot.goals || page.analysisRevision != snapshot.analysisRevision
+                    || page.goals != snapshot.goals
             else { continue }
             let isPersisted = await persist { next in
                 next.merge(page.changes)
                 next.cursor = page.cursor
                 next.timezone = page.timezone
                 next.goals = page.goals
-                next.analysisRevision = page.analysisRevision
             }
             guard isPersisted else { throw CancellationError() }
         }

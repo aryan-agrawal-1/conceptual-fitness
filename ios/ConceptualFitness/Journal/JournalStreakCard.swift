@@ -252,7 +252,6 @@ struct JournalKindling: View {
                 drawSparks(time: time, hearth: hearth, in: &context, size: size)
             }
         }
-        .accessibilityHidden(true)
     }
 
     private func drawGlow(heat: Double, hearth: CGPoint, in context: inout GraphicsContext) {
@@ -349,7 +348,6 @@ struct JournalStreakHero<Calendar: View>: View {
                 .mask { fade(height: proxy.size.height) }
                 .offset(y: -Self.overscroll)
         }
-        .accessibilityHidden(true)
     }
 
     private var kindling: some View {
