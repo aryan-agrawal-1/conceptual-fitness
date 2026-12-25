@@ -566,6 +566,7 @@ private struct ComponentStackBar: View {
 
 private struct StrainComponentPanel: View {
     let items: [StrainComponentItem]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ScoreSection(title: "Where It Came From", systemImage: "chart.pie.fill") {
@@ -581,7 +582,7 @@ private struct StrainComponentPanel: View {
                             Label(item.label, systemImage: style.systemImage)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(style.color.forText)
-                            Spacer()
+                            Spacer(minLength: typeSize.isAccessibilitySize ? 0 : nil)
                             Text("\(item.loadPoints.clean) load")
                                 .font(.subheadline.weight(.bold))
                         }

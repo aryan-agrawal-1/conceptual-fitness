@@ -303,12 +303,13 @@ private struct WorkoutPanelHeader: View {
     let detail: String
     var titleFont: Font = .headline
     var shrinksDetail = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         AdaptiveStack(alignment: .firstTextBaseline, largeSpacing: 2) {
             Text(title)
                 .font(titleFont)
-            Spacer()
+            Spacer(minLength: typeSize.isAccessibilitySize ? 0 : nil)
             Text(detail)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -347,7 +348,7 @@ private struct WorkoutDetailHeader: View {
                 .minimumScaleFactor(0.75)
             }
 
-            if !isLarge { Spacer(minLength: 8) }
+            Spacer(minLength: isLarge ? 0 : 8)
 
             if let intensity = detail.presentation.intensityLabel {
                 StatusPill(title: intensity, color: detail.presentation.strainAccent)

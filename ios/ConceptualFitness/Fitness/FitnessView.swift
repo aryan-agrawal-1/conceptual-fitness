@@ -373,7 +373,7 @@ private struct FitnessHomeView: View {
         )
         let extra = weekStore.week.workouts[workout.id]
         let isLarge = typeSize.isAccessibilitySize
-        return AdaptiveStack(spacing: 12) {
+        return AdaptiveStack(spacing: 12, stacksFrom: .accessibility4) {
             rowIcon(presentation.family.symbolName, tint: presentation.family.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text(rowTitle(workout))
@@ -388,9 +388,9 @@ private struct FitnessHomeView: View {
                         .secondaryInk(.caption.weight(.medium))
                 }
             }
-            if !isLarge { Spacer(minLength: 8) }
+            Spacer(minLength: typeSize >= .accessibility4 ? 0 : 8)
             if let strain = extra?.strain {
-                VStack(alignment: isLarge ? .leading : .trailing, spacing: 0) {
+                VStack(alignment: typeSize >= .accessibility4 ? .leading : .trailing, spacing: 0) {
                     Text(strain.clean)
                         .scaledNumberFont(19, relativeTo: .title3)
                         .monospacedDigit()

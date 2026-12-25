@@ -317,6 +317,8 @@ private struct ReadinessLineChart: View {
             Text(title)
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .frame(width: 34, alignment: .trailing)
                 .position(x: width - 17, y: y)
         }

@@ -72,25 +72,34 @@ private struct ScaledNumberFont: ViewModifier {
     }
 }
 
-/// A row that becomes a column at the accessibility text sizes, where side by side text no longer fits.
+/// A row that becomes a column when its content no longer fits side by side at the larger text sizes.
 struct AdaptiveStack<Content: View>: View {
     var alignment: VerticalAlignment = .center
     var spacing: CGFloat?
     var largeSpacing: CGFloat = 8
+    var stacksFrom: DynamicTypeSize = .accessibility1
     @ViewBuilder let content: Content
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: largeSpacing))
-            : AnyLayout(HStackLayout(alignment: alignment, spacing: spacing))
-        layout { content }
+        if typeSize < stacksFrom {
+            row
+        } else {
+            ViewThatFits(in: .horizontal) {
+                row
+                VStack(alignment: .leading, spacing: largeSpacing) { content }
+            }
+        }
+    }
+
+    private var row: some View {
+        HStack(alignment: alignment, spacing: spacing) { content }
     }
 }
 
 extension View {
     func chartTextSize() -> some View {
-        dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
 
     func scaledNumberFont(_ size: CGFloat, relativeTo style: Font.TextStyle) -> some View {

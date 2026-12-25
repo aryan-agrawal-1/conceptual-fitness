@@ -442,6 +442,7 @@ private struct StageLaneBackdrop: View {
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                     .frame(width: labelWidth - 8, alignment: .leading)
                     .position(x: (labelWidth - 8) / 2, y: layout.yCenter(for: lane))
             }

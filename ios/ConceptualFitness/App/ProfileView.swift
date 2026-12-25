@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProfileView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var store: ProfileStore
     @ObservedObject var coordinator: AppSyncCoordinator
     @ObservedObject var authStore: AuthStore
@@ -135,7 +136,7 @@ struct ProfileView: View {
         AdaptiveStack(spacing: 12, largeSpacing: 0) {
             Text(title)
                 .foregroundStyle(HealthTheme.ink)
-            Spacer(minLength: 8)
+            Spacer(minLength: typeSize.isAccessibilitySize ? 0 : 8)
             if let value {
                 Text(value)
                     .font(.subheadline)

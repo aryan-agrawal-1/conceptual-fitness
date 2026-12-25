@@ -57,7 +57,7 @@ struct MetricSummaryRow: View {
                 .lineLimit(isLarge ? 2 : 1)
                 .minimumScaleFactor(0.78)
                 .layoutPriority(1)
-            Spacer()
+            Spacer(minLength: isLarge ? 0 : nil)
             Text(value ?? "--")
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(.primary)
@@ -73,9 +73,10 @@ typealias MetricSummaryItem = (title: String, value: String?)
 
 struct MetricSummaryRows: View {
     let rows: [MetricSummaryItem]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: typeSize.isAccessibilitySize ? 18 : 10) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 MetricSummaryRow(title: row.title, value: row.value)
             }
@@ -120,9 +121,11 @@ struct ChartReadout: View {
     var subtitleWeight: Font.Weight = .bold
     let value: String
     var unit: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        let isLarge = typeSize.isAccessibilitySize
+        AdaptiveStack(alignment: .firstTextBaseline, largeSpacing: 4) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.subheadline.weight(.bold))
@@ -130,7 +133,7 @@ struct ChartReadout: View {
                     .font(.caption.weight(subtitleWeight))
                     .foregroundStyle(subtitleTint)
             }
-            Spacer()
+            Spacer(minLength: isLarge ? 0 : nil)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(value)
                     .font(.title3.weight(.bold))
@@ -141,6 +144,7 @@ struct ChartReadout: View {
                     Text(unit)
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
         }

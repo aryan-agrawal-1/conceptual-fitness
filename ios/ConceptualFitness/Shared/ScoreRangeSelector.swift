@@ -39,6 +39,7 @@ struct ScoreRangeNavigator: View {
     let metricName: String
     @Binding var selectedDate: Date
     @Binding var calendarSelection: ScoreCalendarSelection?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private let calendar = ScoreDateFormatters.calendar
 
@@ -60,7 +61,7 @@ struct ScoreRangeNavigator: View {
             } label: {
                 Text(rangeTitle)
                     .font(.system(.body, design: .rounded, weight: .bold))
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     .minimumScaleFactor(0.72)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())

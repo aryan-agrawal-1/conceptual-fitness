@@ -48,6 +48,7 @@ struct ScoreDriverPanel: View {
 struct ScoreComponentRows: View {
     let items: [ScoreComponentItem]
     let style: (_ key: String) -> ScoreComponentStyle
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(spacing: 12) {
@@ -83,7 +84,7 @@ struct ScoreComponentRows: View {
                 Text(message)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
