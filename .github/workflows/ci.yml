@@ -27,7 +27,7 @@ jobs:
           fetch-depth: 0
       - id: affected
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: scripts/affected-checks.sh "$BASE" >> "$GITHUB_OUTPUT"
 
   backend:
