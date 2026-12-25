@@ -14,10 +14,12 @@ scripts/check.sh
 scripts/verify.sh start
 scripts/verify.sh api /dashboard/bundle
 scripts/verify.sh open
+scripts/verify.sh restart
 scripts/verify.sh stop
 ```
 
-- `start` gives you an empty database, migrations, 45 days of test data, the API on port 8010 and a worker. Run it again after changing backend code or to reset the data, then run `open` again because the old session is gone.
+- `start` gives you an empty database, migrations, 45 days of test data, the API on port 8010 and a worker. Run it again to reset the data, then run `open` again because the old session is gone.
+- `restart` loads changed backend code and new migrations in about 2 seconds. It keeps the data, the session and the open app. Run `start` instead after editing a migration that has already run, or after changing how stored summaries, scores or test data are made.
 - `api PATH` signs in for you and passes extra arguments to curl. Quote paths that contain `?` or `&`.
 - `open` builds the app and installs it as a separate app called Verify. Pass launch arguments to land on a screen: `-OpenFitnessTab`, `-OpenInsightsTab`, `-OpenInsightsTab -OpenPatterns`, `-OpenFitnessTab -OpenWorkoutEditor`.
 - `open` uses the newest installed iPhone 17. Set `VERIFY_SIMULATOR` to a name or UDID to use another. Open the simulator panel first. If two simulators are already running it stops instead of booting a third, because three at once overload the Mac. `stop` shuts down the simulator if `open` started it.
