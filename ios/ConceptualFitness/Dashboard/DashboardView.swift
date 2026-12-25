@@ -18,7 +18,9 @@ struct DashboardView: View {
     @State private var showsLocation = false
     @State private var dashboardFailureMessage: String?
     @State private var isPullRefreshing = false
+    @State private var isScrolled = false
     @State private var skyBehindBar = true
+    @Environment(\.colorScheme) private var colorScheme
     @State private var reloadRevision = 0
     #if DEBUG
     @State private var showsWeatherLab = false
@@ -78,6 +80,9 @@ struct DashboardView: View {
                 .padding(.bottom, 32)
             }
             .scrollIndicators(.hidden)
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 0.5 } action: { _, scrolled in
+                withAnimation(.easeInOut(duration: 0.35)) { isScrolled = scrolled }
+            }
             .refreshable {
                 if loadsLiveData {
                     isPullRefreshing = true
@@ -96,7 +101,9 @@ struct DashboardView: View {
                         ProfileView(store: profileStore, coordinator: syncCoordinator, authStore: authStore, userID: userID,
                                     journalReminders: journalReminders)
                     }
-                } label: { Image(systemName: "person.crop.circle") }
+                } label: {
+                    Image(systemName: "person.crop.circle").foregroundStyle(barIconColor)
+                }
                 .accessibilityLabel("Profile")
             }
             ToolbarItem(placement: .principal) {
@@ -109,7 +116,7 @@ struct DashboardView: View {
                     Text(lastSyncedTitle)
                 }
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(skyBehindBar ? heroTextColor : HealthTheme.ink)
+                .foregroundStyle(barTextColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.82)
             }
@@ -118,7 +125,7 @@ struct DashboardView: View {
                 Button {
                     showsWeatherLab = true
                 } label: {
-                    Image(systemName: "slider.horizontal.3")
+                    Image(systemName: "slider.horizontal.3").foregroundStyle(barIconColor)
                 }
                 .accessibilityLabel("Weather Lab")
             }
@@ -244,6 +251,7 @@ struct DashboardView: View {
                         WeatherStatusChip(
                             title: weather.locationName ?? "Weather preview",
                             systemImage: locationProvider.location == nil ? "location.slash" : "location.fill",
+                            color: colorScheme == .dark ? heroTextColor : .primary.opacity(0.76),
                             isPresented: $showsLocation
                         )
                     }
@@ -274,10 +282,14 @@ struct DashboardView: View {
             .padding(.horizontal, 20)
         }
         .frame(height: heroHeight)
-        .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 110 } action: { skyBehindBar = $0 }
+        .onGeometryChange(for: Bool.self) {
+            // A long pull to refresh drags the top of the sky below the bar.
+            let frame = $0.frame(in: .global)
+            return frame.maxY > 84 && frame.minY - Self.skyOverscroll < 84
+        } action: { skyBehindBar = $0 }
     }
 
-    private static let skyOverscroll: CGFloat = 320
+    private nonisolated static let skyOverscroll: CGFloat = 320
 
     @ViewBuilder
     private var content: some View {
@@ -342,6 +354,16 @@ struct DashboardView: View {
     private var heroTextColor: Color {
         guard usesWeatherBackground else { return HealthTheme.ink }
         return weather.isDay || weather.isNearSunriseOrSunset ? Color.black.opacity(0.84) : Color.white
+    }
+
+    /// From iOS 26 the system shades the bar in the page colour as soon as the page scrolls, which hides the sky.
+    private var barTextColor: Color {
+        if #available(iOS 26, *), isScrolled { return HealthTheme.ink }
+        return skyBehindBar ? heroTextColor : HealthTheme.ink
+    }
+
+    private var barIconColor: Color {
+        usesWeatherBackground && skyBehindBar ? barTextColor : HealthTheme.color(for: .activity)
     }
 
     private var usesWeatherBackground: Bool {

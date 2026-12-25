@@ -132,6 +132,7 @@ private struct SleepChartPanel: View {
             spacing: detail.chart.points.count > 20 ? 4 : 7,
             axisSpacing: 6,
             axisLabelHeight: 18,
+            labelsOverflowBars: timeframe == .month,
             fullBarHeight: { $0 - 24 },
             targetFraction: targetFraction(maximum: maximumMinutes(\.durationMinutes)),
             readoutDetailScale: 1,
@@ -157,12 +158,18 @@ private struct SleepChartPanel: View {
                 for: point,
                 minutes: point.durationMinutes,
                 maximum: maximum,
-                axisLabel: showsLabel ? point.label(for: timeframe) : "",
+                axisLabel: showsLabel ? axisLabel(for: point) : "",
                 readoutLabel: point.readoutLabel(for: timeframe),
                 band: point.sleepBand,
                 color: sleepColor(point.sleepBand)
             )
         }
+    }
+
+    private func axisLabel(for point: SleepChartPoint) -> String {
+        timeframe == .month
+            ? point.date.map(ScoreDateFormatters.dayOfMonthLabel) ?? "--"
+            : point.label(for: timeframe)
     }
 
     private var monthlyBars: [ScoreBar] {

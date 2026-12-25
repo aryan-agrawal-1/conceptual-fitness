@@ -230,6 +230,10 @@ enum ScoreDateFormatters {
         label(from: value, using: compactDate)
     }
 
+    static func dayOfMonthLabel(from value: String) -> String {
+        label(from: value, using: dayOfMonth)
+    }
+
     static func monthLabel(from value: String) -> String {
         label(from: value, using: month)
     }

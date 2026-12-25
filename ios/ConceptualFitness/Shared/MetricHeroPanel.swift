@@ -126,20 +126,9 @@ struct MetricHeroStat: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(parts.number)
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
-                    .foregroundStyle(HealthTheme.ink)
-                    .monospacedDigit()
-                    .layoutPriority(1)
-                if !parts.unit.isEmpty {
-                    Text(parts.unit)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(HealthTheme.secondaryInk)
-                }
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
+            valueText
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
             Text(title)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(HealthTheme.secondaryInk)
@@ -148,6 +137,19 @@ struct MetricHeroStat: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+
+    // One text, so the number and unit shrink together instead of the unit being cut off.
+    private var valueText: Text {
+        let number = Text(parts.number)
+            .font(.system(size: 20, weight: .bold, design: .rounded))
+            .foregroundStyle(HealthTheme.ink)
+            .monospacedDigit()
+        guard !parts.unit.isEmpty else { return number }
+        let unit = Text(" \(parts.unit)")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(HealthTheme.secondaryInk)
+        return Text("\(number)\(unit)")
     }
 }
 

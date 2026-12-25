@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
@@ -297,6 +298,12 @@ def sensitive_needs(row, state):
     return None
 
 
+def more(count, days):
+    if count == 1:
+        days = re.sub(r"\b(day|night|morning)s\b", r"\1", days, count=1)
+    return f"{count} more {days}"
+
+
 def needs_for(row, state, words, run, next_checkpoint):
     noun = OUTCOME_NOUNS[row.outcome_id]
     if state == "collecting" and never_answered(row):
@@ -308,16 +315,16 @@ def needs_for(row, state, words, run, next_checkpoint):
     if state == "collecting" and row.suppression_reason == "exposure_days_below_minimum":
         parts = []
         if row.exposed_days < PRELIMINARY_DAYS:
-            parts.append(f"{PRELIMINARY_DAYS - row.exposed_days} more {words.with_days}")
+            parts.append(more(PRELIMINARY_DAYS - row.exposed_days, words.with_days))
         if row.comparison_days < PRELIMINARY_DAYS:
-            parts.append(f"{PRELIMINARY_DAYS - row.comparison_days} more {words.without_days}")
+            parts.append(more(PRELIMINARY_DAYS - row.comparison_days, words.without_days))
         return f"Needs {' and '.join(parts)}, each with {noun} data."
     if state == "collecting":
         days = [date.fromisoformat(item) for item in row.included_dates]
         total, recent = day_counts(days, run.window_end)
         if total < MIN_OUTCOME_DAYS:
-            return f"Needs {MIN_OUTCOME_DAYS - total} more days with both an answer and a reading."
-        return f"Needs {MIN_RECENT_OUTCOME_DAYS - recent} more days with a reading in the last 30 days."
+            return f"Needs {more(MIN_OUTCOME_DAYS - total, 'days with both an answer and a reading')}."
+        return f"Needs {more(MIN_RECENT_OUTCOME_DAYS - recent, 'days with a reading')} in the last 30 days."
     if state == "insufficient_variation":
         return f"Your answers barely changed, so there is nothing to compare. " \
                f"A mix of {words.with_days} and {words.without_days} would help."

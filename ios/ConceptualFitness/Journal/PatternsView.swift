@@ -804,7 +804,10 @@ struct PatternMethod: View {
             if days[item.text] == nil { order.append(item.text) }
             days[item.text] = max(days[item.text] ?? 0, item.days)
         }
-        return order.isEmpty ? nil : order.map { "\(days[$0] ?? 0) \($0)" }.joined(separator: ", ")
+        return order.isEmpty ? nil : order.map { text in
+            let count = days[text] ?? 0
+            return "\(count) \(count == 1 ? text.replacingOccurrences(of: "days", with: "day") : text)"
+        }.joined(separator: ", ")
     }
 
     private func unique(_ items: [String]) -> [String] {

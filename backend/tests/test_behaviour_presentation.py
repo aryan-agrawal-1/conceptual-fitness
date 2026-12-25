@@ -168,6 +168,9 @@ def test_collecting_states_say_what_is_needed():
                         exposed_days=4, comparison_days=8, estimates=[]))
     assert short["state"] == "collecting"
     assert short["needs"] == "Needs 6 more days you worked late and 2 more other days, each with sleep data."
+    nearly = finding(row(input_id="screen_in_bed", stage="counts", suppression_reason="exposure_days_below_minimum",
+                         exposed_days=9, comparison_days=12, estimates=[]))
+    assert nearly["needs"] == "Needs 1 more night with screens in bed, each with sleep data."
     never = finding(row(stage="counts", suppression_reason="outcome_days_below_minimum", estimates=[],
                         exposed_days=0, comparison_days=0, included_dates=[],
                         excluded_days=[{"reason": "input_not_answered", "date": "x"}]))

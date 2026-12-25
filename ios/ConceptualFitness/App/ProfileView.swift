@@ -145,6 +145,8 @@ struct ProfileView: View {
         }
     }
 
+    private static let headerHeight: CGFloat = 176
+
     private var deviceHeader: some View {
         let device = session?.healthConnection.activeDevice
         return ZStack(alignment: .topLeading) {
@@ -178,7 +180,7 @@ struct ProfileView: View {
                         .foregroundStyle(.white.opacity(0.86))
                 }
             }
-            .frame(width: 150)
+            .frame(width: 150, height: Self.headerHeight)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             .padding(.trailing, 14)
             .accessibilityHidden(true)
@@ -203,7 +205,7 @@ struct ProfileView: View {
             .padding(20)
             .frame(maxWidth: 220, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(height: 176)
+        .frame(height: Self.headerHeight)
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .accessibilityElement(children: .combine)
     }
