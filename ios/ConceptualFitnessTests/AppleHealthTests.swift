@@ -98,12 +98,65 @@ final class AppleHealthTests: XCTestCase {
         let partial = progress.backfillStatus(window: window, failedType: "HKQuantityTypeIdentifierHeartRate")
 
         XCTAssertEqual(partial.completedSources, 1)
-        XCTAssertEqual(partial.totalSources, 15)
+        XCTAssertEqual(partial.totalSources, 17)
         XCTAssertEqual(partial.status, "failed")
         XCTAssertEqual(partial.sources.first { $0.dataType == "heart_rate" }?.status, "failed")
 
         progress.completed = Set(AppleHealthCatalog.types.map(\.identifier))
         XCTAssertEqual(progress.backfillStatus(window: window, failedType: nil).status, "complete")
+    }
+
+    private func nutrient(_ type: HKQuantityTypeIdentifier, _ amount: Double, _ unit: HKUnit) -> HKQuantitySample {
+        HKQuantitySample(type: HKQuantityType(type), quantity: HKQuantity(unit: unit, doubleValue: amount),
+                         start: day("2026-12-20"), end: day("2026-12-20"))
+    }
+
+    func testAFoodUploadsItsNameAndNutrientsInServerUnits() throws {
+        let type = try XCTUnwrap(AppleHealthCatalog.types.first { $0.name == "food" })
+        let meal = HKCorrelation(
+            type: HKCorrelationType(.food), start: day("2026-12-20"), end: day("2026-12-20"),
+            objects: [
+                nutrient(.dietaryEnergyConsumed, 420, .kilocalorie()),
+                nutrient(.dietarySodium, 0.6, .gram()),
+                nutrient(.dietaryCaffeine, 0.1, .gram()),
+            ],
+            metadata: [HKMetadataKeyFoodType: "Soup", "Other": "private"]
+        )
+
+        let upload = try XCTUnwrap(AppleHealthEncoder.upload(for: meal, type: type))
+
+        XCTAssertEqual(Set(try XCTUnwrap(upload.nutrients).keys), ["calories_kcal", "sodium_mg"])
+        XCTAssertEqual(upload.nutrients?["calories_kcal"], 420)
+        XCTAssertEqual(try XCTUnwrap(upload.nutrients?["sodium_mg"]), 600, accuracy: 0.001)
+        XCTAssertEqual(upload.metadata, ["HKFoodType": "Soup"])
+        XCTAssertNil(upload.standalone)
+    }
+
+    func testANutrientSavedOnItsOwnIsMarkedStandalone() throws {
+        let type = try XCTUnwrap(AppleHealthCatalog.types.first { $0.name == "food" })
+
+        let upload = try XCTUnwrap(AppleHealthEncoder.upload(for: nutrient(.dietaryProtein, 12, .gram()), type: type))
+
+        XCTAssertEqual(upload.nutrients, ["protein_g": 12])
+        XCTAssertEqual(upload.standalone, true)
+    }
+
+    func testReadPermissionNeverAsksForAFoodItself() {
+        XCTAssertFalse(AppleHealthCatalog.readTypes.contains { $0 is HKCorrelationType })
+        XCTAssertEqual(AppleHealthCatalog.nutritionReadTypes.count, 8)
+    }
+
+    func testImportsFinishWithoutNutritionUntilItIsAllowed() {
+        let defaults = UserDefaults(suiteName: "AppleHealthTests")!
+        defaults.removePersistentDomain(forName: "AppleHealthTests")
+        let state = AppleHealthState(userID: "one", defaults: defaults)
+        AppleHealthCatalog.types(includingNutrition: false).forEach { state.markHistoryComplete($0.identifier) }
+        let window = AppleHealthWindow(connectedOn: day("2026-11-11"), calendar: calendar)
+
+        XCTAssertEqual(state.progress.backfillStatus(window: window, failedType: nil).status, "complete")
+
+        state.setNutritionRequested(true)
+        XCTAssertEqual(state.progress.backfillStatus(window: window, failedType: nil).status, "running")
     }
 
     func testStateRemembersAnchorsAndCompletionPerUser() {

@@ -131,6 +131,7 @@ struct DataSourcesView: View {
     @State private var confirmsDisconnect = false
     @State private var isUpdating = false
     @State private var errorMessage: String?
+    @State private var needsNutritionAccess = false
 
     private var connection: HealthConnectionStatus? { authStore.connectedSession?.healthConnection }
     private var active: DataSourceDevice? { connection?.activeDevice }
@@ -175,6 +176,15 @@ struct DataSourcesView: View {
                 }
             }
 
+            if let connected = connection?.connectedDevice, needsNutritionAccess {
+                Section {
+                    Button("Allow food and water") { Task { await connect(connected) } }
+                        .disabled(isUpdating)
+                } footer: {
+                    Text("Import what you log in other apps through \(connected == .fitbit ? "Google" : "Apple") Health.")
+                }
+            }
+
             if connection?.connectedDevice != nil {
                 Section("Sync") {
                     LabeledContent("Last synced", value: coordinator.lastSyncAt?.formatted(date: .abbreviated, time: .shortened) ?? "Not synced yet")
@@ -194,6 +204,7 @@ struct DataSourcesView: View {
         .navigationTitle("Data sources")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { if selection == nil { selection = active ?? connection?.device } }
+        .task(id: connection) { await checkNutritionAccess() }
         .confirmationDialog(
             "Switch to \(pendingSwitch?.shortName ?? "")?",
             isPresented: Binding(get: { pendingSwitch != nil }, set: { if !$0 { pendingSwitch = nil } }),
@@ -224,7 +235,16 @@ struct DataSourcesView: View {
         errorMessage = nil
         errorMessage = await authStore.connect(device)
         isUpdating = false
+        await checkNutritionAccess()
         if errorMessage == nil { await coordinator.syncIfNeeded() }
+    }
+
+    @MainActor private func checkNutritionAccess() async {
+        switch connection?.connectedDevice {
+        case .fitbit: needsNutritionAccess = connection?.nutritionGranted == false
+        case .appleWatch: needsNutritionAccess = await !AppleHealthSync.shared.nutritionWasRequested()
+        case nil: needsNutritionAccess = false
+        }
     }
 
     @MainActor private func disconnect(_ device: DataSourceDevice) async {
