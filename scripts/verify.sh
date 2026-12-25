@@ -114,10 +114,8 @@ stop_process() {
   local pid
   pid=$(cat "$pid_file")
   if ps -p "$pid" -o command= | grep -qE 'uvicorn|celery|redis-server'; then
-    # A polite stop waits several seconds for the worker, and nothing here needs saving.
     pkill -KILL -P "$pid" || true
     kill -KILL "$pid"
-    # Skip zombies: some containers take seconds to clear a process that has already ended.
     while ps -p "$pid" -o stat= | grep -q '^[^Z]'; do sleep 0.1; done
   fi
   rm -f "$pid_file"

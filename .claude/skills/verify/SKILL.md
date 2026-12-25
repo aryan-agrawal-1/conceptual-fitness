@@ -20,7 +20,7 @@ scripts/verify.sh stop
 ```
 
 - `start` gives you an empty database, migrations, 45 days of test data, the API on port 8010 and a worker. Run it again to reset the data, then run `open` again because the old session is gone.
-- `restart` loads changed backend code and new migrations in about 2 seconds. It keeps the data, the session and the open app. Run `start` instead after editing a migration that has already run, or after changing how stored summaries, scores or test data are made.
+- `restart` loads changed backend code and new migrations in 3 to 4 seconds. It keeps the data, the session and the open app. Run `start` instead after editing a migration that has already run, or after changing how stored summaries, scores or test data are made.
 - `api PATH` signs in for you and passes extra arguments to curl. Quote paths that contain `?` or `&`.
 - `open` builds the app and installs it as a separate app called Verify. Pass launch arguments to land on a screen: `-OpenFitnessTab`, `-OpenInsightsTab`, `-OpenInsightsTab -OpenPatterns`, `-OpenFitnessTab -OpenWorkoutEditor`.
 - `look SCREEN...` builds the app, shows each screen you name and saves a screenshot of every page in light and dark mode to `tmp/verify/screens`. Use it whenever you only need to see a screen, instead of tapping, waiting and taking screenshots yourself. It waits until each screen has loaded. With no names it shows them all. Run `open` for gestures, typing, animations and screens it does not know.
