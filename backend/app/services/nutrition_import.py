@@ -112,13 +112,21 @@ def remove_apple_nutrition(session: Session, records: list[RawHealthRecord]) -> 
 def _standalone_log_id(record: RawHealthRecord) -> str:
     sample = record.raw_json
     source = (sample.get("source") or {}).get("bundle_id")
-    return str(uuid5(NAMESPACE_OID, f"{record.connection_id}:{source}:{sample['start']}:{sample['end']}"))
+    return str(uuid5(
+        NAMESPACE_OID,
+        f"{record.connection_id}:{source}:{sample['start']}:{sample['end']}:{_apple_food_name(record) or ''}",
+    ))
+
+
+def _apple_food_name(record: RawHealthRecord) -> str | None:
+    name = (record.raw_json.get("metadata") or {}).get(APPLE_FOOD_NAME)
+    return clean_text(str(name)) if name is not None else None
 
 
 def _rebuild_standalone_food(
     session: Session, record: RawHealthRecord, removed_ids: list[str] | None = None
 ) -> None:
-    """Some apps save each nutrient of a food separately, linked only by the app and the time."""
+    """Some apps save each nutrient of a food separately, linked only by the app, the time and any name."""
     # Uploads can run at the same time, so the parts are read only once no other upload can add to them.
     lock_state(session, record.user_id)
     log_id = _standalone_log_id(record)
@@ -140,8 +148,7 @@ def _rebuild_standalone_food(
 def _apple_food(records: list[RawHealthRecord]) -> dict[str, Any]:
     values: dict[str, Any] = {"name": None}
     for record in records:
-        name = (record.raw_json.get("metadata") or {}).get(APPLE_FOOD_NAME)
-        values["name"] = values["name"] or clean_text(str(name) if name is not None else None)
+        values["name"] = values["name"] or _apple_food_name(record)
         for nutrient, raw_amount in (record.raw_json.get("nutrients") or {}).items():
             amount = _amount(raw_amount)
             if nutrient in NUTRIENTS and amount is not None:

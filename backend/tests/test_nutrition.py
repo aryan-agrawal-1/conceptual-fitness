@@ -387,6 +387,21 @@ def test_nutrients_an_app_saved_separately_become_one_food(upload, client) -> No
     assert sorted(item["deleted"] for item in feed(client)["changes"]) == [False, True]
 
 
+def test_foods_an_app_saved_at_the_same_time_stay_separate(upload, client) -> None:
+    upload(FOOD, *(
+        apple_sample(f"{name}-{nutrient}", standalone=True, nutrients={nutrient: amount},
+                     metadata={"HKFoodType": name})
+        for name, nutrient, amount in (
+            ("Sub", "calories_kcal", 400), ("Cookie", "calories_kcal", 220),
+            ("Sub", "protein_g", 30), ("Cookie", "protein_g", 3),
+        )
+    ))
+
+    foods = {item["value"]["name"]: item["value"] for item in feed(client)["changes"]}
+    assert (foods["Sub"]["calories_kcal"], foods["Sub"]["protein_g"]) == (400, 30)
+    assert (foods["Cookie"]["calories_kcal"], foods["Cookie"]["protein_g"]) == (220, 3)
+
+
 def test_deleting_a_food_in_apple_health_removes_it(upload, client) -> None:
     upload(FOOD, apple_sample("A", nutrients={"calories_kcal": 500}))
 
