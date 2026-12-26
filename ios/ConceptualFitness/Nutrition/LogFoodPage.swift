@@ -14,8 +14,8 @@ struct LogFoodPage: View {
     @State private var moment: LogMoment
     @State private var path: [LogFoodStep] = []
     @State private var history = FoodHistory()
-    /// The version of each food last added here.
-    @State private var extras: [FoodValue] = []
+    /// The version of each food last added here to each meal.
+    @State private var extras: [(key: String, food: FoodValue)] = []
     @State private var added: [String: [String]] = [:]
     @State private var showsDayBefore = false
     @State private var picksTime = false
@@ -235,8 +235,8 @@ struct LogFoodPage: View {
     private var foods: some View {
         let usual = history.usual(for: moment.meal, before: moment.date)
         let shown = usual + extras.filter { extra in
-            count(extra) > 0 && !usual.contains { key($0) == key(extra) }
-        }
+            extra.key == key(extra.food) && count(extra.food) > 0 && !usual.contains { key($0) == extra.key }
+        }.map { $0.food }
         return VStack(alignment: .leading, spacing: 10) {
             if shown.isEmpty {
                 Text("Foods you log are kept here, so next time takes one tap. Search below to add your first.")
@@ -251,7 +251,7 @@ struct LogFoodPage: View {
 
     private func row(_ listed: FoodValue) -> LogFoodRow {
         let count = self.count(listed)
-        let food = count > 0 ? extras.first { key($0) == key(listed) } ?? listed : listed
+        let food = count > 0 ? extras.first { $0.key == key(listed) }?.food ?? listed : listed
         return LogFoodRow(
             food: food, count: count, hidesNumbers: hidesNumbers,
             edit: { path.append(.edit(food)) }, add: { add(food) }, remove: { remove(food) }
@@ -293,8 +293,8 @@ struct LogFoodPage: View {
     // MARK: Saving
 
     private func key(_ food: FoodValue) -> String {
-        [moment.meal.rawValue, food.name?.lowercased() ?? "", food.name == nil ? "\(food.caloriesKcal ?? 0)" : ""]
-            .joined(separator: "|")
+        let amounts = Nutrient.allCases.map { food[keyPath: $0.amount].map { "\($0)" } ?? "" }
+        return ([moment.meal.rawValue] + (food.name.map { [$0.lowercased()] } ?? amounts)).joined(separator: "|")
     }
 
     private func count(_ food: FoodValue) -> Int { added[key(food)]?.count ?? 0 }
@@ -317,10 +317,10 @@ struct LogFoodPage: View {
     }
 
     private func remember(_ food: FoodValue) {
-        if let index = extras.firstIndex(where: { key($0) == key(food) }) {
-            extras[index] = food
+        if let index = extras.firstIndex(where: { $0.key == key(food) }) {
+            extras[index].food = food
         } else {
-            extras.append(food)
+            extras.append((key(food), food))
         }
     }
 
