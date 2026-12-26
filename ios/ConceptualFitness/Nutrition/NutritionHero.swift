@@ -119,35 +119,38 @@ struct NutritionHero: View {
                 .font(.subheadline.weight(.semibold))
                 .opacity(0.86)
                 .accessibilityAddTraits(.isHeader)
-            if let headline {
-                ZStack(alignment: .leading) {
-                    Text(verbatim: "0")
-                        .font(.system(size: valueSize, weight: .bold, design: .rounded))
-                        .hidden()
+            ZStack(alignment: .leading) {
+                Text(verbatim: "0")
+                    .font(.system(size: valueSize, weight: .bold, design: .rounded))
+                    .hidden()
+                if let headline {
                     Text(headline)
                         .font(.system(.title, design: .rounded, weight: .bold))
                         .fixedSize(horizontal: false, vertical: true)
-                }
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(day.total(.calories).map(Nutrient.calories.number) ?? "--")
-                        .font(.system(size: valueSize, weight: .bold, design: .rounded))
-                        .monospacedDigit()
+                } else {
+                    Text("\(calorieAmount)  \(calorieUnit)")
                         .contentTransition(.numericText())
-                    Text(calorieGoal.map { "of \(Nutrient.calories.number($0)) \(Nutrient.calories.unit)" } ?? Nutrient.calories.unit)
-                        .font(.body.weight(.semibold))
-                        .opacity(0.86)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .accessibilityLabel(spoken(.calories))
                 }
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(spoken(.calories))
             }
             Text(details)
                 .font(.subheadline.weight(.medium))
                 .opacity(0.92)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var calorieAmount: Text {
+        Text(day.total(.calories).map(Nutrient.calories.number) ?? "--")
+            .font(.system(size: valueSize, weight: .bold, design: .rounded).monospacedDigit())
+    }
+
+    private var calorieUnit: Text {
+        Text(calorieGoal.map { "of \(Nutrient.calories.number($0)) \(Nutrient.calories.unit)" } ?? Nutrient.calories.unit)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.white.opacity(0.86))
     }
 
     private var calorieGoal: Double? { hidesNumbers ? nil : goals.caloriesKcal }
@@ -163,6 +166,9 @@ struct NutritionHero: View {
     }
 
     private func spoken(_ nutrient: Nutrient) -> String {
+        if day.food.isEmpty, let goal = goals[nutrient].flatMap(nutrient.text) {
+            return "\(nutrient.title), nothing logged, goal \(goal)"
+        }
         let amount = nutrient.text(day.total(nutrient)) ?? "unknown"
         return "\(nutrient.title), \(amount)" + (goals[nutrient].map { " of \(nutrient.text($0) ?? "")" } ?? "")
     }
@@ -249,23 +255,26 @@ struct NutritionHero: View {
     }
 
     private func layerText(_ nutrient: Nutrient) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            if !hidesNumbers {
-                let amount = day.total(nutrient)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(goals[nutrient] == nil ? nutrient.text(amount) ?? "--" : amount.map(nutrient.number) ?? "--")
-                        .font(.system(.headline, design: .rounded, weight: .bold))
-                        .contentTransition(.numericText())
-                    if let goal = goals[nutrient].flatMap(nutrient.text) {
-                        Text("of \(goal)").font(.system(.subheadline, design: .rounded, weight: .semibold))
-                    }
-                }
-                .monospacedDigit()
+        let title = Text(nutrient.title).font(.subheadline.weight(.semibold))
+        return Group {
+            if hidesNumbers {
+                title
+            } else {
+                Text("\(layerAmount(nutrient))  \(title)").contentTransition(.numericText())
             }
-            Text(nutrient.title).font(.subheadline.weight(.semibold))
         }
+        .font(.subheadline)
         .lineLimit(1)
-        .minimumScaleFactor(0.6)
+        .minimumScaleFactor(0.5)
+    }
+
+    private func layerAmount(_ nutrient: Nutrient) -> Text {
+        let amount = day.total(nutrient)
+        let goal = goals[nutrient].flatMap(nutrient.text)
+        let value = Text((goal == nil ? nutrient.text(amount) : amount.map(nutrient.number)) ?? "--")
+            .font(.system(.headline, design: .rounded, weight: .bold).monospacedDigit())
+        guard let goal else { return value }
+        return Text("\(value) \(Text("of \(goal)").font(.system(.subheadline, design: .rounded, weight: .semibold).monospacedDigit()))")
     }
 
     private func scene(_ pour: NutritionPour, _ heights: [CGFloat]) -> some View {
@@ -367,18 +376,21 @@ private struct NutritionWave: Shape {
         return wave
     }
 
+    private func swell(at position: Double) -> Double {
+        let turn = position * 2 * .pi * cycles
+        return 3.5 * sin(turn + phase + time * speed) + 1.4 * sin(turn * 2.1 + phase * 1.7 - time * speed * 0.8)
+    }
+
     func path(in rect: CGRect) -> Path {
         var path = Path()
         guard level > 0, reach > 0, rect.width > 0 else { return path }
         let end = reach < 1 ? rect.width * reach : rect.width + 6
         path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
         for x in stride(from: 0, through: end, by: 6) {
-            let turn = x / rect.width * 2 * .pi * cycles
-            let swell = 3.5 * sin(turn + phase + time * speed) + 1.4 * sin(turn * 2.1 + phase * 1.7 - time * speed * 0.8)
-            path.addLine(to: CGPoint(x: rect.minX + x, y: rect.maxY - level + swell))
+            path.addLine(to: CGPoint(x: rect.minX + x, y: rect.maxY - level + swell(at: x / rect.width)))
         }
         if reach < 1 {
-            for depth in stride(from: 0, through: level, by: 4) {
+            for depth in stride(from: swell(at: reach), through: level, by: 4) {
                 let ripple = 3 * sin(depth / 9 + phase + time * 0.8)
                 path.addLine(to: CGPoint(x: rect.minX + max(end + ripple, 0), y: rect.maxY - level + depth))
             }
