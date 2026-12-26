@@ -256,7 +256,7 @@ private struct FitnessHomeView: View {
                     HStack(spacing: 8) {
                         Text(routine.name)
                             .font(.body.weight(.semibold))
-                            .lineLimit(1)
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                         if isDue {
                             Text("Today")
                                 .font(.caption.weight(.bold))

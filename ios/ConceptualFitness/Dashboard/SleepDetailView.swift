@@ -524,12 +524,12 @@ private struct SleepStageTotalsPanel: View {
         DetailSection(title: "Stage totals", systemImage: nil) {
             ForEach(items) { item in
                 VStack(alignment: .leading, spacing: 7) {
-                    HStack(alignment: .firstTextBaseline) {
+                    AdaptiveStack(alignment: .firstTextBaseline, largeSpacing: 2) {
                         Text(stageTitle(item.type))
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        Spacer()
+                        Spacer(minLength: 0)
                         Text(minutesText(item.minutes))
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(stageColor(item.type).forText)
