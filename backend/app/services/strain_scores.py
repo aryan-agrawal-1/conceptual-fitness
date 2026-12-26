@@ -21,6 +21,7 @@ from app.models import (
 )
 from app.services.detail_payloads import to_float
 from app.services.health_dates import date_range, estimated_max_heart_rate, local_date_for_profile
+from app.services.metric_rollups import HEART_RATE_MINUTE_RETENTION_DAYS
 from app.services.score_data import (
     PRIOR_SET_WINDOW,
     STRAIN_LOAD_VERSION,
@@ -44,6 +45,7 @@ CARDIO_K_FALLBACK = 1.795
 HRR_ELIGIBILITY_START = 0.30
 HRR_FULL_CREDIT = 0.40
 MAX_INTERPOLATION_SECONDS = 90
+CARDIO_PARTS = ("cardio_load", "source_zone_load", "rpe_load")
 ZONE_HRR_MIDPOINTS = {
     "LIGHT": 0.35,
     "MODERATE": 0.50,
@@ -155,6 +157,18 @@ def _upsert_strain_score(data: ScoreData, day: date) -> DailyScore:
         "zone_fallback_load_points": zone_points,
         "rpe_fallback_load_points": rpe_points,
     }
+    inputs = {
+        "max_hr": max_hr,
+        "max_hr_source": max_hr_source,
+        "resting_hr": rhr,
+        "resting_hr_source": rhr_source,
+        "hr_sample_count": len(samples),
+        "movement_evidence_minutes": len(movement_minutes),
+        "cardio_k": _cardio_k(profile.sex),
+    }
+    if saved := _cardio_saved_before_cleanup(data, day, samples, workouts):
+        parts, inputs = saved
+        cardio, source_zone, rpe_fallback = (parts[key] for key in CARDIO_PARTS)
     muscular = _muscular_load(data, day, workouts)
     total = round(cardio["load_points"] + muscular["load_points"], 2)
     components = {
@@ -179,18 +193,38 @@ def _upsert_strain_score(data: ScoreData, day: date) -> DailyScore:
         confidence_phase=_phase_for_count(len(_strain_loads(data, _days_before(day, 60)))),
         data_quality=_strain_data_quality(cardio, muscular),
         components=components,
-        inputs={
-            "max_hr": max_hr,
-            "max_hr_source": max_hr_source,
-            "resting_hr": rhr,
-            "resting_hr_source": rhr_source,
-            "hr_sample_count": len(samples),
-            "workout_count": len(workouts),
-            "movement_evidence_minutes": len(movement_minutes),
-            "cardio_k": _cardio_k(profile.sex),
-        },
+        inputs={**inputs, "workout_count": len(workouts)},
         reasons=_strain_reasons(total, components),
     )
+
+
+def _cardio_saved_before_cleanup(
+    data: ScoreData, day: date, samples: list[MetricSample], workouts: list[Workout]
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """The cardio parts and inputs a day was scored with, once clean-up deleted its heart rate."""
+    today = local_date_for_profile(data.profile)
+    is_cleaned_up = day < today - timedelta(days=HEART_RATE_MINUTE_RETENTION_DAYS)
+    score = data.scores.get((day, "strain"))
+    if samples or not is_cleaned_up or score is None:
+        return None
+    parts = {key: (score.components or {}).get(key) for key in CARDIO_PARTS}
+    if not parts["cardio_load"] or not parts["cardio_load"]["hr_covered_minutes"]:
+        return None
+
+    workout_ids = {workout.id for workout in workouts}
+    removed_points = 0.0
+    for key, part in parts.items():
+        if part is None:
+            continue
+        kept = [item for item in part["workouts"] if item["workout_id"] in workout_ids]
+        removed_points += sum(
+            item["load_points"] for item in part["workouts"] if item["workout_id"] not in workout_ids
+        )
+        parts[key] = {**part, "workouts": kept}
+    cardio = parts["cardio_load"]
+    for key in ("load_points", "workout_load_points"):
+        cardio[key] = round(max(0.0, cardio[key] - removed_points), 2)
+    return parts, score.inputs
 
 
 def _upsert_strain_target(data: ScoreData, week_start: date) -> StrainTarget:
