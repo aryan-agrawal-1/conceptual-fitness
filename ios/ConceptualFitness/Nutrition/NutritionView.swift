@@ -395,6 +395,11 @@ private struct NutritionTrend: View {
                 .pickerStyle(.segmented)
                 if points.latest == nil {
                     Text("Nothing logged in the last 7 days.").secondaryInk(.subheadline)
+                        .frame(maxWidth: .infinity, minHeight: hasLogs ? 200 : nil)
+                    if hasLogs {
+                        // Keeps the card as tall as it is for the other amounts, so the choices stay in place.
+                        ChartReadout(title: "Yesterday", subtitle: "0 g average before today", value: "0 g").hidden()
+                    }
                 } else {
                     chart(points)
                         .frame(height: 200)
@@ -406,6 +411,13 @@ private struct NutritionTrend: View {
                 }
             }
             .paddedPanel(16, cornerRadius: 22)
+        }
+    }
+
+    private var hasLogs: Bool {
+        JournalDay.week(endingOn: store.today).contains { item in
+            let day = store.day(item.id)
+            return !day.food.isEmpty || day.waterMl != nil
         }
     }
 

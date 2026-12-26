@@ -18,6 +18,7 @@ private struct FitnessHomeView: View {
     @State private var sceneBehindStatusBar = true
     @Environment(\.profileUnits) private var units
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var colorScheme
 
     private static let sectionSpacing: CGFloat = 28
 
@@ -25,6 +26,10 @@ private struct FitnessHomeView: View {
         self.store = store
         _weekStore = StateObject(wrappedValue: FitnessWeekStore(authStore: authStore, userID: userID))
     }
+
+    /// How far up the scene ends when the clock turns dark. The dark Start button follows the scene, so the clock
+    /// stays white until that has passed too.
+    private var clockSwitchHeight: CGFloat { store.draft == nil ? -25 : 45 }
 
     var body: some View {
         ZStack {
@@ -34,7 +39,9 @@ private struct FitnessHomeView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         FitnessHero(week: weekStore.week)
                             .padding(.bottom, -18)
-                            .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 110 } action: { sceneBehindStatusBar = $0 }
+                            .onGeometryChange(for: Bool.self) { [clockSwitchHeight] in
+                                $0.frame(in: .global).maxY > clockSwitchHeight
+                            } action: { sceneBehindStatusBar = $0 }
                         if let draft = store.draft {
                             resumeCard(draft)
                         } else {
@@ -60,7 +67,8 @@ private struct FitnessHomeView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(sceneBehindStatusBar ? .dark : nil, for: .navigationBar)
+        // Going back to nil leaves the status bar white, so the scheme is always named.
+        .toolbarColorScheme(sceneBehindStatusBar ? .dark : colorScheme, for: .navigationBar)
         .task {
             await store.load()
             #if DEBUG
@@ -131,7 +139,7 @@ private struct FitnessHomeView: View {
             .buttonStyle(.pressScale)
             .accessibilityHint("Opens an empty live strength workout")
 
-            HStack(spacing: 10) {
+            AdaptiveStack(spacing: 10, largeSpacing: 10) {
                 secondaryAction("Log past", symbol: "calendar.badge.plus") {
                     showPastWorkout = true
                 }
@@ -268,7 +276,7 @@ private struct FitnessHomeView: View {
                     }
                     Text(routineSummary(routine))
                         .secondaryInk(.subheadline)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "play.fill")
