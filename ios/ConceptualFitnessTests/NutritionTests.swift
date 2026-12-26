@@ -450,3 +450,221 @@ final class LogFoodTests: XCTestCase {
         XCTAssertEqual(clock(moment, now: now), "2026-12-18T19:00")
     }
 }
+
+@MainActor
+final class FoodCatalogueTests: XCTestCase {
+    private var requests: [URLRequest] = []
+
+    private func catalogue(_ replies: String...) -> FoodCatalogue {
+        var waiting = replies
+        let reply: @MainActor (URLRequest) async throws -> Data = { [self] request in
+            requests.append(request)
+            return Data(waiting.removeFirst().utf8)
+        }
+        let connection = InsightsConnection(authStore: .signedOut, cache: nil, currentUserID: { "test" }, perform: reply)
+        return FoodCatalogue(connection: connection, loadPublic: reply)
+    }
+
+    private func items(_ request: URLRequest) -> [String: String] {
+        let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: true)?.queryItems ?? []
+        return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+    }
+
+    func testServerFoodsKeepUnknownNutrientsUnknown() async throws {
+        let page = try await catalogue("""
+        {"foods": [{"id": 9040, "name": "Bananas, raw", "per_100g": {"calories_kcal": 89, "protein_g": 1.1, "fat_g": null, "sodium_mg": 0}}],
+         "page": 2, "has_more": true}
+        """).search(.usda, for: "banana", page: 2)
+
+        XCTAssertTrue(page.hasMore)
+        XCTAssertEqual(page.foods.first?.per100, [.calories: 89, .protein: 1.1, .sodium: 0])
+        let body = try JSONSerialization.jsonObject(with: XCTUnwrap(requests.first?.httpBody)) as? [String: Any]
+        XCTAssertEqual(requests.first?.url?.path, "/nutrition/foods/search")
+        XCTAssertEqual(body?["query"] as? String, "banana")
+        XCTAssertEqual(body?["page"] as? Int, 2)
+    }
+
+    func testAPortionScalesTheAmounts() async throws {
+        let banana = FoundFood(id: .usda(9040), name: "Bananas, raw", per100: [:])
+        let food = try await catalogue("""
+        {"id": 9040, "name": "Bananas, raw", "per_100g": {"calories_kcal": 89, "protein_g": 1.09},
+         "portions": [{"name": "1 NLEA serving", "grams": 126}, {"name": "1 medium, NFS", "grams": 118}]}
+        """).details(of: banana)
+        XCTAssertEqual(food.portions.map(\.name), ["1 medium", "1 serving"])
+        var amount = FoodAmount(for: food)
+        XCTAssertEqual(amount.grams, 118)
+        amount.text = "2"
+        let value = food.value(grams: try XCTUnwrap(amount.grams), meal: .snack)
+        XCTAssertEqual(value.caloriesKcal, 210)
+        XCTAssertEqual(value.proteinG, 2.6)
+        XCTAssertNil(value.fatG)
+        amount.measure(in: nil)
+        XCTAssertEqual(amount.grams, 236)
+        for bad in ["", "0", "-1", "lots", "10001"] {
+            amount.text = bad
+            XCTAssertNil(amount.grams, bad)
+        }
+    }
+
+    func testPackagedFoodsAreReadDespiteMessyData() async throws {
+        let page = try await catalogue("""
+        {"hits": [
+          {"code": "1", "product_name": " Oat drink ", "brands": ["xx:oaty", "xx:Other"], "nutriments": {
+             "energy-kj_100g": 209.2, "proteins_100g": "1.5", "fat_100g": 250, "sodium_100g": 0.04, "energy_unit": "kcal"}},
+          {"code": "2", "brands": []},
+          {"code": "3", "product_name": "No amounts"},
+          {"code": "4", "product_name": "Plain", "brands": ["xx:ben-jerry-s"], "nutriments": {"fiber_100g": 2}}
+        ], "page": 1, "page_count": 3}
+        """).search(.openFoodFacts, for: "Oat OR (Jerry’s)", page: 1)
+
+        XCTAssertTrue(page.hasMore)
+        XCTAssertEqual(page.foods.map(\.loggedName), ["Oat drink, Oaty", "Plain, Ben Jerry's"])
+        XCTAssertEqual(page.foods[0].per100.mapValues { ($0 * 10).rounded() / 10 }, [.calories: 50, .protein: 1.5, .sodium: 40])
+        XCTAssertEqual(page.foods[1].per100, [.fiber: 2])
+        XCTAssertEqual(items(requests[0])["q"], "oat or jerrys")
+    }
+
+    func testAPackagedFoodListsItsServing() async throws {
+        let found = FoundFood(id: .openFoodFacts(barcode: "1"), name: "Oat drink", per100: [:])
+        let food = try await catalogue("""
+        {"status": 1, "product": {"code": "1", "product_name": "Oat drink", "brands": "Oaty, Other",
+         "serving_quantity": "250", "serving_quantity_unit": "ml", "nutriments": {"energy-kcal_100g": 45}}}
+        """).details(of: found)
+        XCTAssertEqual(food.brand, "Oaty")
+        XCTAssertEqual(food.unit, "ml")
+        XCTAssertEqual(food.portions, [FoundFood.Portion(name: "1 serving", grams: 250)])
+        XCTAssertEqual(requests[0].url?.path, "/api/v2/product/1")
+    }
+
+    func testOnlyPunctuationIsNotSearchedFor() async throws {
+        let page = try await catalogue().search(.openFoodFacts, for: "?!", page: 1)
+        XCTAssertTrue(page.foods.isEmpty)
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    private func everyday(_ id: Int, _ name: String) -> FoundFood { FoundFood(id: .usda(id), name: name, per100: [:]) }
+
+    private func packaged(_ code: String, _ name: String, brand: String? = nil, kcal: Double = 90) -> FoundFood {
+        FoundFood(id: .openFoodFacts(barcode: code), name: name, brand: brand, per100: [.calories: kcal])
+    }
+
+    func testThePlainestMatchComesFirstAndSourcesTakeTurns() {
+        func names(_ query: String, _ everyday: [String], _ packaged: [String] = []) -> [String] {
+            FoodRanking(query).merge(
+                everyday: everyday.enumerated().map { self.everyday($0, $1) }, packaged: packaged.map { self.packaged($0, $0) }
+            ).map(\.name)
+        }
+        XCTAssertEqual(
+            names("banana", ["Bananas, dehydrated, or banana powder", "Banana, baked", "Bananas, raw"], ["Dried banana", "Banana chips"]),
+            ["Bananas, raw", "Banana chips", "Banana, baked", "Dried banana", "Bananas, dehydrated, or banana powder"]
+        )
+        XCTAssertEqual(
+            names("chicken breast", ["Lunchmeat, chicken breast", "Chicken breast, rotisserie", "Chicken, breast, boneless, skinless, raw"]).first,
+            "Chicken, breast, boneless, skinless, raw"
+        )
+        XCTAssertEqual(names("snickers", ["Candy, snickers bar"], ["Snickers"]), ["Snickers", "Candy, snickers bar"])
+    }
+
+    func testTheEasiestPortionsComeFirst() {
+        func order(_ food: String, kcal: Double, _ portions: KeyValuePairs<String, Double>) -> [String] {
+            PortionOrder(food: food, calories: kcal).sorted(portions.map { FoundFood.Portion(name: $0, grams: $1) }).map(\.name)
+        }
+        XCTAssertEqual(
+            order("Bananas, raw", kcal: 89, [
+                "1 cup, mashed": 225, "1 cup, sliced": 150, "1 extra small (less than 6\" long)": 81, "1 large": 136,
+                "1 medium (7\" to 7-7/8\" long)": 118, "1 small": 101, "1 serving": 126, "1 oz": 28, "1 banana": 126
+            ]),
+            ["1 medium (7\" to 7-7/8\" long)", "1 banana", "1 small", "1 large", "1 extra small (less than 6\" long)",
+             "1 serving", "1 cup, mashed", "1 cup, sliced", "1 oz"]
+        )
+        XCTAssertEqual(order("Oil, olive", kcal: 884, ["1 cup": 216, "1 tablespoon": 13.5]), ["1 tablespoon", "1 cup"])
+        XCTAssertEqual(
+            order("Peanut butter", kcal: 598, ["1 single serving": 45, "1 tablespoon": 16]), ["1 tablespoon", "1 single serving"]
+        )
+        XCTAssertEqual(order("Milk, whole", kcal: 61, ["1 tbsp": 15, "1 quart": 976, "1 cup": 244]), ["1 cup", "1 tbsp", "1 quart"])
+        XCTAssertEqual(order("Pizza, cheese", kcal: 266, ["1 pizza": 900, "1 slice": 107]), ["1 slice", "1 pizza"])
+    }
+
+    func testTenFoodsShowAtFirstAndShownRowsStayPut() async {
+        var pages: [String] = []
+        let results = FoodResults { source, _, page in
+            pages.append("\(source.rawValue) \(page)")
+            guard source == .usda else {
+                return FoundFoods(foods: [self.packaged("1", "Oat bar", brand: "A"), self.packaged("2", "Oat bar", brand: "A")], hasMore: false)
+            }
+            let first = (page - 1) * 12
+            return FoundFoods(foods: (first..<first + 12).map { self.everyday($0, "Oats \($0)") }, hasMore: page == 1)
+        }
+        results.search(for: "oat")
+        XCTAssertEqual(results.loading.count, 2)
+        await results.finishLoading()
+        XCTAssertEqual(results.visible.count, 10)
+        XCTAssertEqual(results.foods.count, 13)
+
+        let shown = results.visible.map(\.id)
+        results.showMore()
+        await results.finishLoading()
+        XCTAssertEqual(results.visible.count, 20)
+        XCTAssertEqual(Array(results.visible.map(\.id).prefix(10)), shown)
+        XCTAssertEqual(pages.sorted(), ["open_food_facts 1", "usda 1", "usda 2"])
+        results.showMore()
+        XCTAssertEqual(results.visible.count, 25)
+        XCTAssertFalse(results.hasMore)
+    }
+
+    func testOneSourceStillWorksWhenTheOtherFailsAndCanBeRetried() async {
+        var fails = true
+        let results = FoodResults { source, _, _ in
+            if source == .usda, fails { throw HTTPResponseError(statusCode: 503, code: nil) }
+            return FoundFoods(foods: [source == .usda ? self.everyday(1, "Rice") : self.packaged("1", "Rice cakes")], hasMore: false)
+        }
+        results.search(for: "rice")
+        await results.finishLoading()
+        XCTAssertEqual(results.visible.map(\.name), ["Rice cakes"])
+        XCTAssertEqual(Array(results.failures.keys), [.usda])
+        XCTAssertFalse(results.hasMore)
+
+        fails = false
+        results.retry()
+        await results.finishLoading()
+        XCTAssertEqual(results.visible.map(\.name), ["Rice cakes", "Rice"])
+        XCTAssertTrue(results.failures.isEmpty)
+
+        results.search(for: "beans")
+        results.clear()
+        XCTAssertTrue(results.foods.isEmpty)
+        XCTAssertTrue(results.loading.isEmpty)
+    }
+
+    func testRetriedFoodsComeRightAfterTheShownRows() async {
+        var fails = true
+        let results = FoodResults { source, _, _ in
+            if source == .usda, fails { throw HTTPResponseError(statusCode: 503, code: nil) }
+            let foods = source == .usda ? [self.everyday(1, "Rice")] : (0..<25).map { self.packaged("\($0)", "Rice cakes \($0)") }
+            return FoundFoods(foods: foods, hasMore: false)
+        }
+        results.search(for: "rice")
+        await results.finishLoading()
+        let shown = results.visible.map(\.id)
+
+        fails = false
+        results.retry()
+        XCTAssertEqual(results.visible.map(\.id), shown)
+        await results.finishLoading()
+        XCTAssertEqual(results.visible.map(\.id).prefix(11), shown + [.usda(1)])
+        XCTAssertEqual(results.visible.count, 20)
+        XCTAssertEqual(results.foods.count, 26)
+    }
+
+    func testASlowSourceDoesNotHoldUpTheOther() async throws {
+        let results = FoodResults(patience: .milliseconds(10)) { source, _, _ in
+            if source == .openFoodFacts { try await Task.sleep(for: .seconds(60)) }
+            return FoundFoods(foods: [self.everyday(1, "Rice")], hasMore: false)
+        }
+        results.search(for: "rice")
+        for _ in 0..<200 where results.visible.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(results.visible.map(\.name), ["Rice"])
+        XCTAssertEqual(results.loading, [.openFoodFacts])
+        results.clear()
+    }
+}

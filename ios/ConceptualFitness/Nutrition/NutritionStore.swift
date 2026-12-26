@@ -13,6 +13,7 @@ final class NutritionStore: ObservableObject {
     @Published var timezone = TimeZone.current.identifier
 
     private(set) var days: [String: NutritionDay] = [:]
+    let catalogue: FoodCatalogue
     private let connection: InsightsConnection
     private let baseURL: URL
     private let fileURL: URL
@@ -25,6 +26,7 @@ final class NutritionStore: ObservableObject {
     init(authStore: AuthStore, userID: String, fileURL: URL? = nil,
          perform: (@MainActor (URLRequest) async throws -> Data)? = nil) {
         connection = InsightsConnection(authStore: authStore, cache: nil, currentUserID: { userID }, perform: perform)
+        catalogue = FoodCatalogue(connection: connection)
         baseURL = authStore.baseURL
         self.fileURL = fileURL ?? URL.applicationSupportDirectory.appending(path: "Nutrition/\(userID).json")
         restore()

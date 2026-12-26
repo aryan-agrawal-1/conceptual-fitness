@@ -250,6 +250,9 @@ private struct ProfilePrivacyView: View {
                 Text("Apple Health and Fitbit access are read-only. Disconnecting stops future imports; it does not erase records already saved in your account.")
                 Text("Your account stores imported health data, food and water, workouts, journal entries, derived scores, and your profile preferences. Your food, water, daily briefs and unfinished workout drafts may also be stored on this device. Daily notes sync to your account and are encrypted when stored on the server.")
             }
+            Section("Food search") {
+                Text("Searching for a food sends the words you typed to your account’s server, which looks them up in USDA FoodData Central without saying who asked. The search also goes from this device straight to Open Food Facts, along with the barcode of any packaged food you open, so Open Food Facts can see your IP address.")
+            }
             Section("Location") {
                 Text("Location supports local weather. You can turn weather off, choose a timezone manually, or change the app’s location permission in iOS Settings.")
             }

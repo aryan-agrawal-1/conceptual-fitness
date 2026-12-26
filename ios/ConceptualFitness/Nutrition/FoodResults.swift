@@ -1,0 +1,194 @@
+import Foundation
+
+/// One list of foods from both sources, a few at a time. Rows that are already on screen never move.
+@MainActor
+final class FoodResults: ObservableObject {
+    typealias Source = FoodCatalogue.Source
+
+    private struct Progress {
+        var foods: [FoundFood] = []
+        var nextPage = 1
+        var hasMore = true
+    }
+
+    static let step = 10
+
+    /// Everything loaded so far, of which `visible` is on screen.
+    @Published private(set) var foods: [FoundFood] = []
+    @Published private(set) var loading: Set<Source> = []
+    @Published private(set) var failures: [Source: any Error] = [:]
+    @Published private var limit = step
+    private let load: @MainActor (Source, String, Int) async throws -> FoundFoods
+    /// How long the first source to answer waits for the other, so that the best of both comes first.
+    private let patience: Duration
+    private var query = ""
+    private var progress: [Source: Progress] = [:]
+    private var workers: [Source: Task<Void, Never>] = [:]
+    private var waiting: Task<Void, Never>?
+
+    init(patience: Duration = .seconds(1.5), load: @escaping @MainActor (Source, String, Int) async throws -> FoundFoods) {
+        self.patience = patience
+        self.load = load
+    }
+
+    deinit {
+        workers.values.forEach { $0.cancel() }
+        waiting?.cancel()
+    }
+
+    var visible: ArraySlice<FoundFood> { foods.prefix(limit) }
+    var hasMore: Bool { foods.count > limit || !unfinished.isEmpty }
+
+    private var unfinished: [Source] {
+        Source.allCases.filter { failures[$0] == nil && progress[$0]?.hasMore == true }
+    }
+
+    func search(for query: String) {
+        clear()
+        self.query = query
+        for source in Source.allCases { loadNext(source) }
+    }
+
+    func clear() {
+        workers.values.forEach { $0.cancel() }
+        waiting?.cancel()
+        waiting = nil
+        workers = [:]
+        progress = [:]
+        foods = []
+        loading = []
+        failures = [:]
+        limit = Self.step
+    }
+
+    func showMore() {
+        limit = visible.count + Self.step
+        guard foods.count < limit else { return }
+        for source in unfinished { loadNext(source) }
+    }
+
+    func retry() {
+        if !foods.isEmpty {
+            foods = Array(visible)
+            limit = foods.count + Self.step
+        }
+        for source in failures.keys { loadNext(source) }
+    }
+
+    func finishLoading() async {
+        for worker in workers.values { await worker.value }
+    }
+
+    private func loadNext(_ source: Source) {
+        guard !loading.contains(source) else { return }
+        loading.insert(source)
+        failures[source] = nil
+        let page = progress[source, default: Progress()].nextPage
+        workers[source] = Task { [weak self, load, query] in
+            do {
+                let found = try await load(source, query, page)
+                guard !Task.isCancelled else { return }
+                self?.add(found, from: source)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.failures[source] = error
+            }
+            self?.finish(source)
+        }
+    }
+
+    private func add(_ page: FoundFoods, from source: Source) {
+        progress[source, default: Progress()].foods += page.foods
+        progress[source]?.hasMore = page.hasMore
+        progress[source]?.nextPage += 1
+    }
+
+    private func finish(_ source: Source) {
+        loading.remove(source)
+        waiting?.cancel()
+        guard !loading.isEmpty, foods.isEmpty else { return arrange() }
+        waiting = Task { [weak self, patience] in
+            do { try await Task.sleep(for: patience) } catch { return }
+            self?.arrange()
+        }
+    }
+
+    private func arrange() {
+        let kept = Array(visible)
+        var known = Set(kept.map(\.id))
+        var listings = Set(kept.map(\.listing))
+        let ranked = FoodRanking(query).merge(everyday: progress[.usda]?.foods ?? [], packaged: progress[.openFoodFacts]?.foods ?? [])
+        foods = kept + ranked.filter { known.insert($0.id).inserted && listings.insert($0.listing).inserted }
+    }
+}
+
+private extension FoundFood {
+    /// What a row shows. Open Food Facts often has the same product under several barcodes.
+    var listing: String {
+        switch id {
+        case .usda(let id): "usda \(id)"
+        case .openFoodFacts: "\(loggedName.lowercased()) \(per100[.calories].map { "\($0.rounded())" } ?? "")"
+        }
+    }
+}
+
+/// Orders found foods by how plainly they match what was typed.
+struct FoodRanking {
+    /// Lower is better: exactly the food, then kinds of it, then foods that only contain it.
+    private enum Match: Int {
+        case exact, kind, contains, loose
+    }
+
+    /// Words that USDA adds to the plainest version of a food.
+    private static let plainWords: Set<String> = ["raw", "nfs"]
+    private let query: Set<String>
+
+    init(_ query: String) {
+        self.query = Set(Self.words(query))
+    }
+
+    /// Takes turns between the sources, starting with the better match, or the everyday food when they are equal.
+    func merge(everyday: [FoundFood], packaged: [FoundFood]) -> [FoundFood] {
+        let everyday = sorted(everyday) { match($0).rawValue * 1000 + extraWords($0) }
+        let packaged = sorted(packaged) { match($0).rawValue }
+        var turns = [everyday, packaged]
+        if let first = everyday.first, let other = packaged.first, match(other).rawValue < match(first).rawValue { turns.reverse() }
+        return (0..<max(everyday.count, packaged.count)).flatMap { index in
+            turns.compactMap { $0.indices.contains(index) ? $0[index] : nil }
+        }
+    }
+
+    /// Foods that match equally well stay in the order their source gave them.
+    private func sorted(_ foods: [FoundFood], by score: (FoundFood) -> Int) -> [FoundFood] {
+        foods.map { (food: $0, score: score($0)) }.enumerated()
+            .sorted { ($0.element.score, $0.offset) < ($1.element.score, $1.offset) }
+            .map { $0.element.food }
+    }
+
+    private func match(_ food: FoundFood) -> Match {
+        let name = Self.words(food.name)
+        guard query.isSubset(of: name) else {
+            return query.isSubset(of: name + Self.words(food.brand ?? "")) ? .contains : .loose
+        }
+        if Set(name).subtracting(query).isSubset(of: Self.plainWords) { return .exact }
+        return name.first.map(query.contains) == true ? .kind : .contains
+    }
+
+    /// Raw foods count as two words shorter, so "Chicken, breast, skinless, raw" comes before "Chicken breast, rotisserie".
+    private func extraWords(_ food: FoundFood) -> Int {
+        let extra = Set(Self.words(food.name)).subtracting(query)
+        return extra.subtracting(Self.plainWords).count - (extra.contains("raw") ? 2 : 0)
+    }
+
+    /// Plain words without accents, in the singular as far as spelling allows.
+    static func words(_ text: String) -> [String] {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .replacing(/['’]/, with: "")
+            .split { !$0.isLetter && !$0.isNumber }
+            .map { word in
+                if word.count > 4, word.hasSuffix("ies") { return String(word.dropLast(3)) + "y" }
+                if word.count > 4, word.hasSuffix("oes") { return String(word.dropLast(2)) }
+                return String(word.count > 3 && word.hasSuffix("s") && !word.hasSuffix("ss") ? word.dropLast() : word)
+            }
+    }
+}

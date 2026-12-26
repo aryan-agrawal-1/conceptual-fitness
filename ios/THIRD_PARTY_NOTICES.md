@@ -21,3 +21,13 @@ Exercise metadata and imagery are sourced from
 [Apple Watch Series 9](https://sketchfab.com/3d-models/apple-watch-series-9-5de391669cc74c518aea94e372971bb0)
 by [pranav27](https://sketchfab.com/pranav27), licensed under
 [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Its materials are replaced and a display is added at runtime.
+
+## Open Food Facts
+
+Packaged foods are looked up in [Open Food Facts](https://world.openfoodfacts.org), whose database is available under the
+[Open Database License](https://opendatacommons.org/licenses/odbl/1-0/).
+
+## USDA FoodData Central
+
+Plain foods are looked up in [FoodData Central](https://fdc.nal.usda.gov), U.S. Department of Agriculture,
+Agricultural Research Service. The data is CC0.

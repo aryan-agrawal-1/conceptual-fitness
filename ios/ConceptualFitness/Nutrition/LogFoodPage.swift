@@ -4,6 +4,7 @@ private enum LogFoodStep: Hashable {
     case search
     case newFood(name: String)
     case edit(FoodValue)
+    case found(FoundFood)
 }
 
 struct LogFoodPage: View {
@@ -48,13 +49,15 @@ struct LogFoodPage: View {
             .navigationDestination(for: LogFoodStep.self) { step in
                 switch step {
                 case .search:
-                    FoodSearch(history: history, row: row, close: {
+                    FoodSearchPage(catalogue: store.catalogue, history: history, row: row, close: {
                         if path.last == .search { path.removeLast() }
-                    }, create: { path.append(.newFood(name: $0)) })
+                    }, create: { path.append(.newFood(name: $0)) }, open: { path.append(.found($0)) })
                 case .newFood(let name):
                     FoodForm(name: name, meal: moment.meal, save: saveNew)
                 case .edit(let food):
                     FoodForm(food: food, meal: moment.meal, count: count(food)) { save($0, for: food) }
+                case .found(let food):
+                    FoundFoodPage(food: food, catalogue: store.catalogue, meal: moment.meal, save: saveNew)
                 }
             }
         }
@@ -449,7 +452,7 @@ private struct LogTimePicker: View {
     }
 }
 
-private struct FoodPanel: View {
+struct FoodPanel: View {
     let foods: [FoodValue]
     let row: (FoodValue) -> LogFoodRow
 
@@ -464,7 +467,7 @@ private struct FoodPanel: View {
     }
 }
 
-private struct LogFoodRow: View {
+struct LogFoodRow: View {
     let food: FoodValue
     let count: Int
     let hidesNumbers: Bool
@@ -524,7 +527,7 @@ private struct LogFoodRow: View {
 }
 
 /// A small glass layered with the food's protein, carbs and fat, and empty when none are known.
-private struct FoodGlass: View {
+struct FoodGlass: View {
     let food: FoodValue
     let hidesNumbers: Bool
     private static let colors = [NutritionPalette.berry, NutritionPalette.coral, NutritionPalette.honey]
@@ -544,63 +547,6 @@ private struct FoodGlass: View {
             topLeadingRadius: 5, bottomLeadingRadius: 9, bottomTrailingRadius: 9, topTrailingRadius: 5, style: .continuous
         ))
         .accessibilityHidden(true)
-    }
-}
-
-private struct FoodSearch: View {
-    let history: FoodHistory
-    let row: (FoodValue) -> LogFoodRow
-    let close: () -> Void
-    let create: (String) -> Void
-    @State private var query = ""
-    @State private var isSearching = true
-
-    private var name: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    var body: some View {
-        let foods = history.matching(query)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                if foods.isEmpty {
-                    Text(name.isEmpty ? "Foods you log appear here." : "You haven’t logged a food like this yet.")
-                        .secondaryInk(.subheadline)
-                        .padding(.horizontal, 4)
-                } else {
-                    NutritionSectionTitle(title: "Your foods")
-                    FoodPanel(foods: foods, row: row)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .background { AppBackground() }
-        .safeAreaInset(edge: .bottom) {
-            if !name.isEmpty {
-                Button { create(name) } label: {
-                    Label("Add “\(name)” as a new food", systemImage: "plus")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(HealthTheme.ink)
-                        .lineLimit(2)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-                        .panelSurface(cornerRadius: 16)
-                }
-                .buttonStyle(.pressScale)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(HealthTheme.page)
-                .accessibilityIdentifier("logFood.create")
-            }
-        }
-        .searchable(
-            text: $query, isPresented: $isSearching, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search foods"
-        )
-        .onChange(of: isSearching) { if !isSearching { close() } }
-        .autocorrectionDisabled()
-        .navigationTitle("Search")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
