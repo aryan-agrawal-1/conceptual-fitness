@@ -14,12 +14,20 @@ FastAPI backend for Conceptual Fitness. It handles Google Health API OAuth, encr
    pip install -e ".[dev]"
    ```
 
-3. Start local infrastructure:
+3. Install and start PostgreSQL 16 and Redis:
 
    ```bash
-   cd ..
-   docker compose --env-file backend/.env up -d postgres redis
-   cd backend
+   brew install postgresql@16 redis
+   brew services start postgresql@16
+   brew services start redis
+   ```
+
+   The first time, create the database. Use the password from `DATABASE_URL`:
+
+   ```bash
+   "$(brew --prefix postgresql@16)/bin/psql" postgres \
+     -c "CREATE ROLE health LOGIN PASSWORD 'change-me'" \
+     -c "CREATE DATABASE health OWNER health"
    ```
 
 4. Run migrations:
@@ -35,6 +43,23 @@ FastAPI backend for Conceptual Fitness. It handles Google Health API OAuth, encr
    ```
 
 6. Sign in from the iOS app, which opens the Google sign-in page itself.
+
+## Running in Docker instead
+
+Docker is optional. It runs the API, worker, hourly scheduler, PostgreSQL and Redis
+together, and applies migrations first. After step 1, run this from the repository root:
+
+```bash
+docker compose --env-file backend/.env up --build
+```
+
+Its database is separate from the one in the local setup, and starts empty. The API uses
+port 8000, so stop a local API first or set `API_PORT` in `backend/.env`. PostgreSQL and
+Redis are only reachable from inside Docker. To open the database:
+
+```bash
+docker compose --env-file backend/.env exec postgres psql -U health health
+```
 
 ## Useful endpoints
 
