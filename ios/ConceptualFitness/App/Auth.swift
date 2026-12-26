@@ -467,7 +467,7 @@ final class AuthStore: ObservableObject {
             defaults.removeObject(forKey: key)
         }
         if let applicationSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            for folder in ["FitnessDrafts", "Journal"] {
+            for folder in ["FitnessDrafts", "Journal", "Nutrition"] {
                 let file = applicationSupport
                     .appendingPathComponent(folder, isDirectory: true)
                     .appendingPathComponent("\(userID).json")
