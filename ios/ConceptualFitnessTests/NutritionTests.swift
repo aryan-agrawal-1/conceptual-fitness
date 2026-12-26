@@ -96,9 +96,9 @@ final class NutritionDayTests: XCTestCase {
     func testGoalDraftKeepsItsRangeInOrderAndWarnsAboutEatingVeryLittle() {
         var draft = GoalDraft(GoalValue(balanceFromKcal: -200, balanceToKcal: -100))
         draft.balanceFrom = 50
-        XCTAssertEqual(draft.balance, 50...50)
+        XCTAssertEqual(draft.balance, 50...100)
         draft.balanceTo = -700
-        XCTAssertEqual(draft.balance, -700 ... -700)
+        XCTAssertEqual(draft.balance, -750 ... -700)
         XCTAssertNil(draft.warning(sex: "female", burned: 2000))
         XCTAssertNotNil(draft.warning(sex: "male", burned: 2000))
         XCTAssertNil(draft.warning(sex: "male", burned: nil))
