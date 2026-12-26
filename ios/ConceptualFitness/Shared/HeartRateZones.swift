@@ -352,7 +352,7 @@ private struct HeartRatePlotBands: View {
 
         Text("Z\(band.zone.suffix(1))")
             .font(.caption2.weight(.bold))
-            .foregroundStyle(heartRateZoneColor(band.zone))
+            .foregroundStyle(heartRateZoneColor(band.zone).forText)
             .lineLimit(1)
             .minimumScaleFactor(0.6)
             .position(x: frame.plotWidth + frame.labelGutter / 2, y: top + height / 2)

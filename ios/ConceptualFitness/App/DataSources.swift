@@ -170,7 +170,7 @@ struct DataSourcesView: View {
                     }
                 }
                 if let errorMessage {
-                    Text(errorMessage).foregroundStyle(.red)
+                    Text(errorMessage).foregroundStyle(Color.red.forText)
                         .accessibilityLabel("Connection error: \(errorMessage)")
                 }
             }

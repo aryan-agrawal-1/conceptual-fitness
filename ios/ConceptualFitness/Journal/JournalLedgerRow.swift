@@ -286,7 +286,7 @@ private struct JournalDetailField: View {
                         Text(title)
                             .font(.caption.weight(selected ? .semibold : .medium))
                             .lineLimit(2).minimumScaleFactor(0.8)
-                            .foregroundStyle(selected ? HealthTheme.color(for: .sleep) : .primary)
+                            .foregroundStyle(selected ? HealthTheme.color(for: .sleep).forText : .primary)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(selected ? HealthTheme.color(for: .sleep).opacity(0.13) : HealthTheme.card,
                                         in: RoundedRectangle(cornerRadius: 11, style: .continuous))
