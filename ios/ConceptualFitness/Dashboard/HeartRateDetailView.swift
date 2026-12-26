@@ -157,7 +157,7 @@ private struct HeartRateChartPanel: View {
                     timeframe: timeframe,
                     selectedID: $selectedDailyID
                 )
-                .frame(height: 236)
+                .chartPanelHeight(236)
                 if timeframe == .day {
                     Text("Minute-level heart rate is retained for \(intraday.retentionDays ?? 14) days. Older days use durable daily averages and ranges.")
                         .font(.caption.weight(.semibold))
