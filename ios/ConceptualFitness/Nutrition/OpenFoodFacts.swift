@@ -134,7 +134,9 @@ enum OpenFoodFacts {
 
         private static func name(_ brand: String) -> String {
             let name = brand.trimmingCharacters(in: .whitespacesAndNewlines).replacing(/^[a-z]{2}:/, with: "")
-            return name == name.lowercased() ? name.replacing("-", with: " ").capitalized : name
+            guard name == name.lowercased() else { return name }
+            // Tags spell "Ben & Jerry's" as "ben-jerry-s".
+            return name.replacing(/-s$/, with: "'s").replacing("-", with: " ").capitalized
         }
     }
 

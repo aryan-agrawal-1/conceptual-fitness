@@ -7,6 +7,7 @@ struct FoodSearchPage: View {
     let create: (String) -> Void
     let open: (FoundFood) -> Void
     @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var plain: FoodResults
     @StateObject private var packaged: FoodResults
     @State private var query = ""
@@ -110,7 +111,7 @@ struct FoodSearchPage: View {
             Label(title, systemImage: symbol)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(HealthTheme.ink)
-                .lineLimit(2)
+                .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)

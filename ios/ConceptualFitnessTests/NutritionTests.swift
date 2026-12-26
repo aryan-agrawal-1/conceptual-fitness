@@ -512,12 +512,12 @@ final class FoodCatalogueTests: XCTestCase {
              "energy-kj_100g": 209.2, "proteins_100g": "1.5", "fat_100g": 250, "sodium_100g": 0.04, "energy_unit": "kcal"}},
           {"code": "2", "brands": []},
           {"code": "3", "product_name": "No amounts"},
-          {"code": "4", "product_name": "Plain", "nutriments": {"fiber_100g": 2}}
+          {"code": "4", "product_name": "Plain", "brands": ["xx:ben-jerry-s"], "nutriments": {"fiber_100g": 2}}
         ], "page": 1, "page_count": 3}
         """).search(.openFoodFacts, for: "Oat OR (Jerry’s)", page: 1)
 
         XCTAssertTrue(page.hasMore)
-        XCTAssertEqual(page.foods.map(\.loggedName), ["Oat drink, Oaty", "Plain"])
+        XCTAssertEqual(page.foods.map(\.loggedName), ["Oat drink, Oaty", "Plain, Ben Jerry's"])
         XCTAssertEqual(page.foods[0].per100, [.calories: 50, .protein: 1.5, .sodium: 40])
         XCTAssertEqual(page.foods[1].per100, [.fiber: 2])
         XCTAssertEqual(items(requests[0])["q"], "oat or jerrys")
