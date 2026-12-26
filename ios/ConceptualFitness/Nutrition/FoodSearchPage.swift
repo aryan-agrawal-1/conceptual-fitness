@@ -187,6 +187,7 @@ private struct AllFoodsSection: View {
     }
 }
 
+@MainActor
 enum FoodSearchFailure {
     /// `missing` names the foods that are left out when only one source failed.
     static func message(for error: any Error, missing: String? = nil) -> String {
