@@ -238,7 +238,7 @@ struct WaterEditor: View {
     }
 }
 
-private struct NutritionForm<Content: View>: View {
+struct NutritionForm<Content: View>: View {
     let title: String
     @ViewBuilder let content: Content
     var save: (() -> Void)?

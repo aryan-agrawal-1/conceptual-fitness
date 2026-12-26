@@ -111,9 +111,10 @@ struct LogFoodPage: View {
 
     private var scene: some View {
         let pour = NutritionPour(
-            day: store.day(moment.date), usualCalories: store.usualCalories(before: moment.date), hidesNumbers: hidesNumbers
+            day: store.day(moment.date), goals: store.goals(on: moment.date),
+            usualCalories: store.usualCalories(before: moment.date), hidesNumbers: hidesNumbers
         )
-        return NutritionPourScene(heights: pour.heights(label: 8, spare: 34), floor: 8, hasGarnish: false)
+        return NutritionPourScene(heights: pour.heights(label: 8, spare: 34), reaches: pour.reaches, floor: 8, hasGarnish: false)
             .animation(.smooth(duration: 0.6), value: pour)
             .background { LinearGradient(colors: NutritionPalette.sky, startPoint: .top, endPoint: .bottom) }
             .clipped()
