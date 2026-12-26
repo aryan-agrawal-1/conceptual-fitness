@@ -268,10 +268,11 @@ struct NutritionDay {
 
     /// Food and water together, newest first.
     var entries: [NutritionEntry] {
-        (food.map(NutritionEntry.food) + water.map(NutritionEntry.water))
-            .map { (entry: $0, time: JournalCoding.instant($0.loggedAt)) }
+        let all: [NutritionEntry] = food.map { .food($0) } + water.map { .water($0) }
+        let timed: [(entry: NutritionEntry, time: Date)] = all.map { ($0, JournalCoding.instant($0.loggedAt)) }
+        return timed
             .sorted { $0.time == $1.time ? $0.entry.id < $1.entry.id : $0.time > $1.time }
-            .map(\.entry)
+            .map { $0.entry }
     }
 
     func total(_ nutrient: Nutrient) -> Double? {
