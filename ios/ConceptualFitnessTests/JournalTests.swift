@@ -786,6 +786,74 @@ final class DailyBriefCacheTests: XCTestCase {
     }
 }
 
+final class DailyBriefPromptTests: XCTestCase {
+    private let now = Calendar.current.date(bySettingHour: 19, minute: 0, second: 0, of: Date())!
+
+    func testTheFullPromptSaysWhichDayEachWorkoutWas() throws {
+        let prompt = try prompts(workoutsDaysAgo: [0, 1, 4])[0]
+        XCTAssertTrue(prompt.contains("- today: walking"))
+        XCTAssertTrue(prompt.contains("- yesterday: walking"))
+        XCTAssertTrue(prompt.contains("- 4 days ago: walking"))
+        XCTAssertFalse(prompt.contains("- no workouts today"))
+    }
+
+    func testTheBackupPromptOnlyListsWorkoutsFromToday() throws {
+        let prompt = try prompts(workoutsDaysAgo: [0, 1, 4])[1]
+        XCTAssertTrue(prompt.contains("- today: walking"))
+        XCTAssertFalse(prompt.contains("yesterday"))
+        XCTAssertFalse(prompt.contains("days ago"))
+    }
+
+    func testBothPromptsSayWhenThereWereNoWorkoutsToday() throws {
+        for prompt in try prompts(workoutsDaysAgo: [4, 7]) + prompts(workoutsDaysAgo: []) {
+            XCTAssertTrue(prompt.contains("- no workouts today"))
+            XCTAssertFalse(prompt.contains("- today:"))
+        }
+    }
+
+    func testTheFullPromptNamesTheLowestDriverAsTheLimiter() throws {
+        func limiter(sleep: Int, load: Int) throws -> String? {
+            let details = "\"duration\": {\"score\": \(sleep)}, \"recent_load_fit\": {\"score\": \(load)}"
+            return try prompts(workoutsDaysAgo: [], details: details)[0]
+                .split(separator: "\n").first { $0.hasPrefix("- main_limiter: ") }
+                .map { String($0.dropFirst("- main_limiter: ".count)) }
+        }
+        XCTAssertEqual(try limiter(sleep: 50, load: 60), "short sleep")
+        XCTAssertEqual(try limiter(sleep: 90, load: 69), "fatigue from recent training")
+        XCTAssertEqual(try limiter(sleep: 90, load: 70), "none")
+    }
+
+    func testScoreDetailsDoNotLengthenTheFullPrompt() throws {
+        let details = (0..<40).map { "\"detail_\($0)\": {\"value\": \($0)}" }.joined(separator: ", ")
+        let short = try prompts(workoutsDaysAgo: [0])[0]
+        let long = try prompts(workoutsDaysAgo: [0], details: details)[0]
+        XCTAssertEqual(short.count, long.count)
+    }
+
+    private func prompts(workoutsDaysAgo: [Int], details: String = "") throws -> [String] {
+        let workouts = workoutsDaysAgo.map { daysAgo in
+            "{\"id\": \"\(daysAgo)\", \"workout_type\": \"walking\", \"date\": \"\(day(daysAgo))\"}"
+        }.joined(separator: ", ")
+        let score = "{\"value\": 70, \"components\": {\(details)}, \"inputs\": {\(details)}}"
+        let json = """
+        {"snapshot": {"user_id": "brief-prompt", "date": "\(day(0))",
+                      "scores": {"sleep": \(score), "readiness": \(score), "strain": \(score)}},
+         "metric_summaries": {}, "recent_workouts": [\(workouts)], "sync_status": []}
+        """
+        let bundle = try JSONDecoder().decode(DashboardBundle.self, from: Data(json.utf8))
+        let context = DailyInsightContext(bundle: bundle, slot: .evening, now: now).promptBlock
+        return [
+            DailyInsightProvider.fullPrompt(slot: .evening, context: context),
+            DailyInsightProvider.backupPrompt(for: bundle, slot: .evening, now: now),
+        ]
+    }
+
+    private func day(_ daysAgo: Int) -> String {
+        let date = Calendar.current.date(byAdding: .day, value: -daysAgo, to: now)!
+        return JournalCoding.day(date, timezone: TimeZone.current.identifier)
+    }
+}
+
 final class JournalCodingTests: XCTestCase {
     func testNewerComparesInstantsThenMutationIds() {
         XCTAssertTrue(JournalCoding.newer("2026-11-02T08:00:01Z", "a", than: "2026-11-02T08:00:00Z", "b"))
