@@ -138,7 +138,7 @@ struct ChartReadout: View {
                 Text(value)
                     .font(.title3.weight(.bold))
                     .monospacedDigit()
-                    .lineLimit(unit == nil ? (isLarge ? 2 : 1) : nil)
+                    .lineLimit(unit == nil ? 1 : nil)
                     .minimumScaleFactor(unit == nil ? 0.72 : 1)
                 if let unit {
                     Text(unit)
@@ -194,5 +194,6 @@ struct TintedCircleIcon: View {
             .foregroundStyle(tint)
             .frame(width: 28, height: 28)
             .background(tint.opacity(0.13), in: Circle())
+            .chartTextSize()
     }
 }

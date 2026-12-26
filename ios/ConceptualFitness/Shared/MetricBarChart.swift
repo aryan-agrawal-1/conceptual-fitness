@@ -181,8 +181,8 @@ private struct MetricBars: View {
     }
 }
 
-/// Every bar fills the height of the plot, because VoiceOver orders elements by their frames
-/// and would otherwise read an empty bar before the others.
+/// Keeps an empty bar in its own column. Without that its accessibility frame is the whole chart,
+/// so VoiceOver reads it before the other bars.
 private struct MetricBar: View {
     let point: MetricBarPoint
     let color: Color
