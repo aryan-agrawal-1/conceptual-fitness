@@ -38,9 +38,12 @@ struct NutritionPour: Equatable {
         }
     }
 
+    /// True when there is food but none of it lists protein, carbs or fat.
+    var isUnlisted: Bool { hasFood && shares.allSatisfy { $0 == nil } }
+
     /// Known layers always have room for their label, and share out the rest.
     func heights(label: CGFloat, spare: CGFloat) -> [CGFloat] {
-        guard shares.contains(where: { $0 != nil }) else { return [hasFood ? label : label / 2, 0, 0] }
+        guard shares.contains(where: { $0 != nil }) else { return [hasFood ? label + spare * fill : label / 2, 0, 0] }
         return shares.map { share in share.map { label + spare * fill * $0 } ?? 0 }
     }
 }
@@ -94,10 +97,14 @@ struct NutritionHero: View {
                 .opacity(0.86)
                 .accessibilityAddTraits(.isHeader)
             if let headline {
-                Text(headline)
-                    .font(.system(.title, design: .rounded, weight: .bold))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 6)
+                ZStack(alignment: .leading) {
+                    Text(verbatim: "0")
+                        .font(.system(size: valueSize, weight: .bold, design: .rounded))
+                        .hidden()
+                    Text(headline)
+                        .font(.system(.title, design: .rounded, weight: .bold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(day.total(.calories).map(Nutrient.calories.number) ?? "--")
@@ -167,6 +174,14 @@ struct NutritionHero: View {
 
     private func layers(_ heights: [CGFloat]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
+            if pour.isUnlisted {
+                Text("Protein, carbs and fat not listed")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.6)
+                    .padding(.top, 6)
+                    .frame(height: heights[0])
+            }
             ForEach(Array(Nutrient.macros.enumerated()), id: \.element) { index, nutrient in
                 if let amount = nutrient.text(day.total(nutrient)) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {

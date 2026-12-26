@@ -14,6 +14,7 @@ struct NutritionView: View {
     @State private var selectedDate: String?
     @State private var sheet: NutritionSheet?
     @State private var heroBehindBar = true
+    @State private var isAtTop = true
 
     private static let sectionSpacing: CGFloat = 28
 
@@ -40,7 +41,8 @@ struct NutritionView: View {
                 .padding(.bottom, 32)
             }
             .refreshable { await refresh() }
-            .hidesTopScrollEdge(heroBehindBar)
+            .hidesTopScrollEdge(isAtTop)
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top < 4 } action: { isAtTop = $1 }
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
@@ -122,6 +124,7 @@ struct NutritionView: View {
                         }
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(HealthTheme.ink)
+                        .padding(.vertical, 10)
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .panelSurface(cornerRadius: 16)
                     }
@@ -230,12 +233,14 @@ private struct NutritionEntryRow: View {
     let timezone: String
     let hidesNumbers: Bool
     @Environment(\.profileUnits) private var units
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         AdaptiveRow(alignment: .center) {
             Image(systemName: symbol)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(tint)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .frame(width: 40, height: 40)
                 .background(tint.opacity(0.14), in: Circle())
                 .accessibilityHidden(true)
@@ -248,7 +253,7 @@ private struct NutritionEntryRow: View {
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             if !hidesNumbers {
-                VStack(alignment: .trailing, spacing: 0) {
+                VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 0) {
                     Text(amount ?? "--")
                         .font(.system(.title3, design: .rounded, weight: .bold))
                         .monospacedDigit()

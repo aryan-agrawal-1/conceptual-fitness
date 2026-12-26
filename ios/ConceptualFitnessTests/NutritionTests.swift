@@ -54,6 +54,9 @@ final class NutritionDayTests: XCTestCase {
         XCTAssertEqual(hidden.heights(label: 40, spare: 80), [120, 0, 0])
         XCTAssertEqual(NutritionPour(day: NutritionDay(), usualCalories: nil, hidesNumbers: false)
             .heights(label: 40, spare: 80), [20, 0, 0])
+        let quickEntry = NutritionPour(day: summary(log("q", food(kcal: 500))), usualCalories: 1000, hidesNumbers: false)
+        XCTAssertTrue(quickEntry.isUnlisted)
+        XCTAssertEqual(quickEntry.heights(label: 40, spare: 80), [80, 0, 0])
     }
 
     func testDashboardCardHidesNumbers() {
