@@ -184,7 +184,7 @@ struct LogFoodPage: View {
 
     private var foods: some View {
         let usual = history.usual(for: moment.meal, before: moment.date)
-        let shown = usual + (extras + history.dayBefore(moment.date, meal: moment.meal)).filter { extra in
+        let shown = usual + extras.filter { extra in
             count(extra) > 0 && !usual.contains { key($0) == key(extra) }
         }
         return VStack(alignment: .leading, spacing: 10) {
