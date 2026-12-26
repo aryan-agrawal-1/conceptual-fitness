@@ -153,7 +153,10 @@ class NutritionState(Base):
 
 
 class NutritionLog:
-    """A deleted log keeps its row without its values, so other devices learn it is gone."""
+    """A deleted log keeps its row without its values, so other devices learn it is gone.
+
+    `copy_of` names the counted log when the same entry also arrived through another connection.
+    """
 
     user_id: Mapped[str] = cascading_key("users.id", primary_key=True)
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -161,6 +164,8 @@ class NutritionLog:
     logged_at: Mapped[datetime | None]
     origin: Mapped[str] = mapped_column(String(16))
     source_name: Mapped[str | None] = mapped_column(String(160))
+    connection_id: Mapped[str | None] = mapped_column(String(36))
+    copy_of: Mapped[str | None] = mapped_column(String(36))
     edited_at: Mapped[datetime]
     mutation_id: Mapped[str] = mapped_column(String(36))
     deleted: Mapped[bool] = mapped_column(default=False)
@@ -172,6 +177,7 @@ class FoodLog(NutritionLog, Base):
     __table_args__ = (
         Index("ix_food_logs_user_revision", "user_id", "revision"),
         Index("ix_food_logs_user_date", "user_id", "entry_date"),
+        Index("ix_food_logs_user_copy", "user_id", "copy_of"),
     )
 
     name: Mapped[str | None] = mapped_column(String(200))
@@ -190,6 +196,7 @@ class WaterLog(NutritionLog, Base):
     __table_args__ = (
         Index("ix_water_logs_user_revision", "user_id", "revision"),
         Index("ix_water_logs_user_date", "user_id", "entry_date"),
+        Index("ix_water_logs_user_copy", "user_id", "copy_of"),
     )
 
     amount_ml: Mapped[float | None]

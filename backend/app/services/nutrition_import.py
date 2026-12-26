@@ -163,7 +163,7 @@ def _save(
     if values is not None:
         values = {"entry_date": record.civil_date, "logged_at": record.start_time, **values}
     save_imported_log(
-        session, model, user_id=record.user_id, log_id=log_id, values=values,
+        session, model, user_id=record.user_id, log_id=log_id, values=values, connection_id=record.connection_id,
         source_name=source_name or (record.raw_json.get("source") or {}).get("name"),
     )
 

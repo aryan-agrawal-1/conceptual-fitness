@@ -26,6 +26,7 @@ from app.models import (
     WaterLog,
 )
 from app.services import sync as sync_service
+from app.services.device_ingestion import active_apple_health_connection
 from app.services.account_export import build_account_export
 from app.services.nutrition_storage import nutrition_days
 from app.services.sync import prepare_historical_backfill, sync_google_health_range
@@ -88,6 +89,7 @@ def test_a_logged_food_reaches_other_devices_with_its_values(client) -> None:
         "calories_kcal": 210, "protein_g": 9.5, "carbs_g": None, "fat_g": None, "fiber_g": None,
         "sugar_g": None, "sodium_mg": 640, "origin": "label", "source_name": None,
     }
+    assert change["copy_of"] is None
     assert feed(client, page["cursor"])["changes"] == []
 
 
@@ -428,6 +430,167 @@ def test_imported_logs_cannot_be_edited(upload, client) -> None:
     assert day_of(client)["water_ml"] == 330
 
 
+CHILLI = {"nutrients": {"calories_kcal": 320, "protein_g": 18}, "metadata": {"HKFoodType": "bean  Chilli"}}
+
+
+class Switcher:
+    """Imports the same entries through Google and Apple Health, connecting whichever one is used."""
+
+    def __init__(self, session, user, client) -> None:
+        self.session, self.user, self.client = session, user, client
+        self.google = google_connection(session, user)
+
+    async def from_google(self, *points) -> None:
+        self.session.expire_all()
+        if apple := active_apple_health_connection(self.session, self.user.id):
+            apple.status = ConnectionStatus.disconnected
+            self.session.flush()
+            self.google.status = ConnectionStatus.connected
+            self.google.encrypted_refresh_token = encrypt_secret("refresh-token")
+            self.session.commit()
+        await sync_google(self.session, self.google, *points)
+
+    def from_apple(self, *foods: dict, water: tuple[dict, ...] = (), deleted: tuple[str, ...] = ()) -> None:
+        assert self.client.post("/connections/apple-health").status_code == 200
+        for data_type, samples in ((FOOD, foods), (WATER, water)):
+            response = self.client.post("/ingest/apple-health/batches", json={
+                "data_type": data_type, "phase": "current", "range_start": "2026-12-07",
+                "range_end": str(DAY), "samples": samples, "deleted_ids": deleted, "final": True,
+            })
+            assert response.status_code == 200, response.text
+
+
+@pytest.fixture
+def switcher(session, user, client, google_api, monkeypatch) -> Switcher:
+    monkeypatch.setattr("app.api.routes.device_uploads.enqueue_score_rebuild", lambda *args: True)
+    return Switcher(session, user, client)
+
+
+def apple_food(record_id: str = "A", *, at: str = "2026-12-20T12:00:00Z", **fields) -> dict:
+    return apple_sample(record_id, at=at, **CHILLI | fields)
+
+
+def apple_water(record_id: str = "W", value: float = 500) -> dict:
+    return apple_sample(record_id, at="2026-12-20T10:00:00Z", value=value, unit="mL")
+
+
+def counted(client) -> tuple[float | None, float | None]:
+    """The day's calories and water, checked against what a phone adds up from the change feed."""
+    day = day_of(client)
+    values = [item["value"] for item in feed(client)["changes"] if not item["deleted"] and not item["copy_of"]]
+    foods = [value for value in values if "calories_kcal" in value]
+    for nutrient, total in (day["totals"] or {}).items():
+        known = [value[nutrient] for value in foods if value[nutrient] is not None]
+        assert total == (sum(known) if known else None)
+    assert (day["water_ml"] or 0) == sum(value.get("amount_ml", 0) for value in values)
+    return (day["totals"] or {}).get("calories_kcal"), day["water_ml"]
+
+
+@pytest.mark.asyncio
+async def test_food_and_water_count_once_through_every_switch(switcher, client) -> None:
+    sync(client, food=[food(name="Bean chilli", logged_at="2026-12-20T12:00:00Z", calories_kcal=320)])
+    await switcher.from_google(google_food(), google_water())
+    assert counted(client) == (640, 500)
+
+    switcher.from_apple(apple_food(), water=(apple_water(),))
+    assert counted(client) == (640, 500)
+
+    await switcher.from_google(google_food(), google_water())
+    assert counted(client) == (640, 500)
+    await switcher.from_google(google_food(kcal=400), google_water(300))
+    assert counted(client) == (720, 300)
+    await switcher.from_google()
+    assert counted(client) == (320, None)
+
+
+@pytest.mark.asyncio
+async def test_switching_from_apple_health_to_google_counts_once(switcher, client) -> None:
+    switcher.from_apple(apple_food(), water=(apple_water(),))
+    cursor = feed(client)["cursor"]
+
+    await switcher.from_google(google_food(), google_water())
+
+    assert counted(client) == (320, 500)
+    changed = feed(client, cursor)["changes"]
+    assert sorted(item["copy_of"] is not None for item in changed) == [False, False, True, True]
+
+
+@pytest.mark.asyncio
+async def test_only_exact_copies_from_another_source_are_left_out(switcher, client) -> None:
+    await switcher.from_google(google_food("one"), google_food("two"), google_food("only here", kcal=90))
+
+    switcher.from_apple(
+        apple_food("A"),
+        apple_food("B", metadata={"HKFoodType": "Rice"}),
+        apple_food("C", at="2026-12-20T12:01:00Z"),
+        apple_food("D", nutrients={"calories_kcal": 322}),
+    )
+    assert counted(client) == (320 * 2 + 90 + 320 + 320 + 322, None)
+
+    switcher.from_apple(apple_food("E", at="2026-12-20T12:00:59Z"), apple_food("F"))
+    assert counted(client) == (320 * 2 + 90 + 320 + 320 + 322 + 320, None)
+
+
+@pytest.mark.asyncio
+async def test_edits_and_deletions_after_a_switch_never_bring_the_copy_back(switcher, client) -> None:
+    await switcher.from_google(google_food())
+    switcher.from_apple(apple_food())
+
+    switcher.from_apple(apple_food(nutrients={"calories_kcal": 500}))
+    assert counted(client) == (500, None)
+    assert day_of(client)["totals"]["fiber_g"] is None
+
+    switcher.from_apple(deleted=("A",))
+    assert counted(client) == (None, None)
+    await switcher.from_google(google_food())
+    assert counted(client) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_counted_food_takes_what_it_is_missing_from_its_copy(switcher, client) -> None:
+    await switcher.from_google(google_food())
+
+    switcher.from_apple(apple_food())
+
+    [value] = [item["value"] for item in feed(client)["changes"] if not item["copy_of"]]
+    assert (value["meal"], value["fiber_g"], value["source_name"]) == ("lunch", 11, "Food App")
+    assert day_of(client)["totals"]["fiber_g"] == 11
+    assert counted(client) == (320, None)
+
+
+@pytest.mark.asyncio
+async def test_migration_corrects_days_that_were_already_doubled(switcher, client, monkeypatch) -> None:
+    monkeypatch.setattr("app.services.nutrition_storage._count_instead_of_copies", lambda *args: None)
+    await switcher.from_google(google_food("one"), google_food("two"), google_water())
+    parts = [
+        apple_food(name, standalone=True, nutrients=nutrients)
+        for name, nutrients in (("A", {"calories_kcal": 320}), ("B", {"protein_g": 18}))
+    ]
+    switcher.from_apple(*parts, water=(apple_water(),))
+    assert counted(client) == (960, 1000)
+    before = feed(client)["changes"]
+    migration = import_module("migrations.versions.0037_nutrition_log_copies")
+    with engine.begin() as bind:
+        for table in ("food_logs", "water_logs"):
+            bind.exec_driver_sql(f"UPDATE {table} SET connection_id = NULL")
+
+    with engine.begin() as bind:
+        migration.mark_existing_copies(bind)
+
+    assert counted(client) == (640, 500)
+    after = feed(client)
+    values = {item["id"]: item["value"] for item in after["changes"] if item["copy_of"]}
+    assert values == {item["id"]: item["value"] for item in before if item["id"] in values}
+    apple_id = active_apple_health_connection(switcher.session, switcher.user.id).id
+    switcher.session.expire_all()
+    rows = [*switcher.session.scalars(select(FoodLog)), *switcher.session.scalars(select(WaterLog))]
+    assert sorted(row.connection_id == apple_id for row in rows if row.copy_of is None) == [False, True, True]
+    switcher.session.rollback()
+    with engine.begin() as bind:
+        migration.mark_existing_copies(bind)
+    assert feed(client) == after
+
+
 def test_migration_forgets_syncs_that_ran_without_permission(session, user) -> None:
     connection = google_connection(session, user)
     for data_type in ("nutrition-log", "steps"):
@@ -435,11 +598,15 @@ def test_migration_forgets_syncs_that_ran_without_permission(session, user) -> N
         session.add(HistoricalBackfill(connection_id=connection.id, data_type=data_type,
                                        range_start=DAY, range_end=DAY))
     session.commit()
-    migration = import_module("migrations.versions.0036_nutrition_logs")
+    logs, copies = (
+        import_module(f"migrations.versions.{name}") for name in ("0036_nutrition_logs", "0037_nutrition_log_copies")
+    )
 
     with engine.begin() as bind, Operations.context(MigrationContext.configure(bind)):
-        migration.downgrade()
-        migration.upgrade()
+        copies.downgrade()
+        logs.downgrade()
+        logs.upgrade()
+        copies.upgrade()
 
     assert session.scalars(select(SyncCursor.data_type)).all() == ["steps"]
     assert session.scalars(select(HistoricalBackfill.data_type)).all() == ["steps"]
