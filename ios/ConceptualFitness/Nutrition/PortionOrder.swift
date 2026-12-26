@@ -1,7 +1,7 @@
 /// Puts the portions that are easiest to judge by eye first: whole foods, then pieces, then cups and spoons, then weights.
 struct PortionOrder {
     private enum Ease: Int {
-        case medium, wholeFood, small, large, otherSize, piece, serving, other, denseSpoon, cup, spoon, liquid, weight, length
+        case medium, wholeFood, small, large, otherSize, piece, denseSpoon, serving, other, cup, spoon, liquid, weight, length
     }
 
     /// Few people eat more than this at once, so whole pizzas and loaves come after their slices.

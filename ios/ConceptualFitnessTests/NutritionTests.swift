@@ -577,6 +577,9 @@ final class FoodCatalogueTests: XCTestCase {
              "1 NLEA serving", "1 cup, mashed", "1 cup, sliced", "1 oz"]
         )
         XCTAssertEqual(order("Oil, olive", kcal: 884, ["1 cup": 216, "1 tablespoon": 13.5]), ["1 tablespoon", "1 cup"])
+        XCTAssertEqual(
+            order("Peanut butter", kcal: 598, ["1 single serving": 45, "1 tablespoon": 16]), ["1 tablespoon", "1 single serving"]
+        )
         XCTAssertEqual(order("Milk, whole", kcal: 61, ["1 tbsp": 15, "1 quart": 976, "1 cup": 244]), ["1 cup", "1 tbsp", "1 quart"])
         XCTAssertEqual(order("Pizza, cheese", kcal: 266, ["1 pizza": 900, "1 slice": 107]), ["1 slice", "1 pizza"])
     }
