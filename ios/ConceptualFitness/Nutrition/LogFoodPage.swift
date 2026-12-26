@@ -269,14 +269,17 @@ struct LogFoodPage: View {
             }
             .accessibilityIdentifier("logFood.search")
             Button { path.append(.newFood(name: "")) } label: {
-                Image(systemName: "number")
+                Label("New", systemImage: "square.and.pencil")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(HealthTheme.ink)
-                    .frame(width: 50, height: 50)
+                    .lineLimit(1)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 50)
                     .panelSurface(cornerRadius: 25)
             }
-            .accessibilityLabel("Type calories")
-            .accessibilityIdentifier("logFood.calories")
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("New food")
+            .accessibilityIdentifier("logFood.newFood")
         }
         .buttonStyle(.pressScale)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
