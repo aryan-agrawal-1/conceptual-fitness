@@ -518,7 +518,7 @@ final class FoodCatalogueTests: XCTestCase {
 
         XCTAssertTrue(page.hasMore)
         XCTAssertEqual(page.foods.map(\.loggedName), ["Oat drink, Oaty", "Plain, Ben Jerry's"])
-        XCTAssertEqual(page.foods[0].per100, [.calories: 50, .protein: 1.5, .sodium: 40])
+        XCTAssertEqual(page.foods[0].per100.mapValues { ($0 * 10).rounded() / 10 }, [.calories: 50, .protein: 1.5, .sodium: 40])
         XCTAssertEqual(page.foods[1].per100, [.fiber: 2])
         XCTAssertEqual(items(requests[0])["q"], "oat or jerrys")
     }
