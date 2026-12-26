@@ -789,13 +789,19 @@ final class DailyBriefCacheTests: XCTestCase {
 final class DailyBriefPromptTests: XCTestCase {
     private let now = Calendar.current.date(bySettingHour: 19, minute: 0, second: 0, of: Date())!
 
-    func testBothPromptsSayWhichDayEachWorkoutWas() throws {
-        for prompt in try prompts(workoutsDaysAgo: [0, 1, 4]) {
-            XCTAssertTrue(prompt.contains("- today: walking"))
-            XCTAssertTrue(prompt.contains("- yesterday: walking"))
-            XCTAssertTrue(prompt.contains("- 4 days ago: walking"))
-            XCTAssertFalse(prompt.contains("- no workouts today"))
-        }
+    func testTheFullPromptSaysWhichDayEachWorkoutWas() throws {
+        let prompt = try prompts(workoutsDaysAgo: [0, 1, 4])[0]
+        XCTAssertTrue(prompt.contains("- today: walking"))
+        XCTAssertTrue(prompt.contains("- yesterday: walking"))
+        XCTAssertTrue(prompt.contains("- 4 days ago: walking"))
+        XCTAssertFalse(prompt.contains("- no workouts today"))
+    }
+
+    func testTheBackupPromptOnlyListsWorkoutsFromToday() throws {
+        let prompt = try prompts(workoutsDaysAgo: [0, 1, 4])[1]
+        XCTAssertTrue(prompt.contains("- today: walking"))
+        XCTAssertFalse(prompt.contains("yesterday"))
+        XCTAssertFalse(prompt.contains("days ago"))
     }
 
     func testBothPromptsSayWhenThereWereNoWorkoutsToday() throws {

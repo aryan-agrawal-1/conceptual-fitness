@@ -155,8 +155,8 @@ struct DailyInsightProvider {
         - Write directly to the user with "you" and "your". The tone should feel personal, not like a detached report.
         - Translate the data into compact plain guidance. Say what to do and why in the fewest natural words.
         - Workouts are labelled with the day they happened. Only describe a workout as today's if it is labelled today. If there are no workouts today, do not say or imply that the user exercised today.
-        - Name your dominant limiter or opportunity when one is clear.
-        - Prefer natural sentences over compressed clauses. For example: "Your main limiter today is recent training load" instead of "The limiter is recent load."
+        - Only name a limiter if one of the drivers below is limited or low, and name that one. If they are all solid or strong, say what the good recovery allows instead.
+        - Prefer natural sentences over compressed clauses.
         - Keep medical language cautious. Do not diagnose illness, injury, sleep disorders, or cardiovascular problems.
         - If data quality or confidence is weak, phrase the recommendation cautiously.
         - Do not echo internal component keys from the data, such as recent_load_fit or illness_anomaly_context.
@@ -187,10 +187,10 @@ struct DailyInsightProvider {
         Resting heart rate: \(promptText(metrics?.restingHeartRate))
         HRV: \(promptText(metrics?.heartRateVariability))
         Workouts:
-        \(workoutLines(bundle.recentWorkouts.prefix(3), now: now) { $0.workoutType ?? "workout" })
+        \(workoutLines(bundle.recentWorkouts.filter { dayLabel($0.date, now: now) == "today" }, now: now) { $0.workoutType ?? "workout" })
 
         Missing or unknown scores are unavailable, never zero or low; do not assess recovery or sleep quality from unavailable scores.
-        Workouts are labelled with the day they happened. Only describe a workout as today's if it is labelled today. If there are no workouts today, do not say or imply that the user exercised today.
+        If there are no workouts today, do not mention exercise the user has done.
         Do not use bullet points or quote the numbers. Write directly to the user. Write exactly one sentence.
         """
     }
@@ -399,7 +399,7 @@ struct DailyInsightContext {
             preferredOrder: [
                 ("autonomic_recovery", "overnight recovery signals"),
                 ("sleep_adequacy_debt", "sleep adequacy and sleep debt"),
-                ("recent_load_fit", "recent training load"),
+                ("recent_load_fit", "recovery from recent training"),
             ]
         )
         let sleepDrivers = driverSummary(
