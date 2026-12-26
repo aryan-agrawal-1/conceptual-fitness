@@ -35,6 +35,7 @@ from app.models import (
     MetricInterval,
     MetricMinuteRollup,
     MetricSample,
+    NutritionGoal,
     RawHealthRecord,
     RoutineExercise,
     SignInIdentity,
@@ -249,6 +250,9 @@ def category_specs(category: str) -> tuple[TableExport, ...]:
             FoodLog,
             WaterLog,
         )),
+        TableExport(NutritionGoal, lambda user_id: select(NutritionGoal).where(
+            NutritionGoal.user_id == user_id,
+        ).order_by(NutritionGoal.start_date)),
         TableExport(
             WorkoutExercise,
             by_parent(WorkoutExercise, WorkoutExercise.workout_id, Workout),

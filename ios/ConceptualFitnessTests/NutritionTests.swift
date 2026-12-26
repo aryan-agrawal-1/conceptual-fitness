@@ -47,16 +47,73 @@ final class NutritionDayTests: XCTestCase {
 
     func testPourLayersFollowTheMacros() {
         let result = summary(log("a", food(kcal: 500, protein: 30)))
-        let pour = NutritionPour(day: result, usualCalories: 1000, hidesNumbers: false)
+        let pour = NutritionPour(day: result, fullCalories: 1000, hidesNumbers: false)
         XCTAssertEqual(pour.shares, [1, nil, nil])
         XCTAssertEqual(pour.heights(label: 40, spare: 80), [80, 0, 0])
-        let hidden = NutritionPour(day: result, usualCalories: 1000, hidesNumbers: true)
+        let hidden = NutritionPour(day: result, fullCalories: 1000, hidesNumbers: true)
         XCTAssertEqual(hidden.heights(label: 40, spare: 80), [120, 0, 0])
-        XCTAssertEqual(NutritionPour(day: NutritionDay(), usualCalories: nil, hidesNumbers: false)
+        XCTAssertEqual(NutritionPour(day: NutritionDay(), fullCalories: nil, hidesNumbers: false)
             .heights(label: 40, spare: 80), [20, 0, 0])
-        let quickEntry = NutritionPour(day: summary(log("q", food(kcal: 500))), usualCalories: 1000, hidesNumbers: false)
+        let quickEntry = NutritionPour(day: summary(log("q", food(kcal: 500))), fullCalories: 1000, hidesNumbers: false)
         XCTAssertTrue(quickEntry.isUnlisted)
         XCTAssertEqual(quickEntry.heights(label: 40, spare: 80), [80, 0, 0])
+    }
+
+    func testGoalsLastUntilTheNextOnesStart() {
+        var snapshot = NutritionSnapshot()
+        snapshot.setGoals(GoalValue(proteinG: 120), from: "2026-12-01")
+        snapshot.setGoals(GoalValue(proteinG: 150), from: "2026-12-10")
+        snapshot.setGoals(GoalValue(), from: "2026-12-20")
+        XCTAssertTrue(snapshot.goals(on: "2026-11-30").isEmpty)
+        XCTAssertEqual(snapshot.goals(on: "2026-12-09").proteinG, 120)
+        XCTAssertEqual(snapshot.goals(on: "2026-12-19").proteinG, 150)
+        XCTAssertTrue(snapshot.goals(on: "2026-12-25").isEmpty)
+    }
+
+    func testLayersFillTowardsTheirGoals() {
+        let result = summary(log("a", food(kcal: 500, protein: 35)))
+        let goals = GoalValue(proteinG: 140, carbsG: 200)
+        let pour = NutritionPour(day: result, goals: goals, fullCalories: nil, hidesNumbers: false)
+        XCTAssertEqual(pour.reaches, [0.25, 0, nil])
+        XCTAssertEqual(pour.heights(label: 28, spare: 24), [40, 40, 0])
+        XCTAssertEqual(NutritionPour(day: result, goals: GoalValue(proteinG: 20), fullCalories: nil, hidesNumbers: false).reaches,
+                       [1, nil, nil])
+        XCTAssertNil(NutritionPour(day: result, goals: goals, fullCalories: nil, hidesNumbers: true).reaches)
+    }
+
+    func testCalorieGoalIsARangeAgainstWhatWasBurned() throws {
+        let range = try XCTUnwrap(CalorieRange(-200 ... -100, burned: 2150))
+        XCTAssertEqual([range.low, range.high], [1950, 2050])
+        XCTAssertEqual(range.text, "1950–2050 kcal")
+        XCTAssertEqual(range.status(eaten: 2000), "In your range")
+        XCTAssertEqual(range.status(eaten: 2050), "In your range")
+        XCTAssertEqual(range.status(eaten: 1510), "440 below your range")
+        XCTAssertEqual(range.status(eaten: 2170), "120 above your range")
+        XCTAssertEqual(CalorieRange(100...300, burned: 2150)?.low, 2250)
+        XCTAssertNil(CalorieRange(-200 ... -100, burned: nil))
+        XCTAssertNil(CalorieRange(nil, burned: 2150))
+    }
+
+    func testGoalDraftKeepsItsRangeInOrderAndWarnsAboutEatingVeryLittle() {
+        var draft = GoalDraft(GoalValue(balanceFromKcal: -200, balanceToKcal: -100))
+        draft.balanceFrom = 50
+        XCTAssertEqual(draft.balance, 50...100)
+        draft.balanceTo = -700
+        XCTAssertEqual(draft.balance, -750 ... -700)
+        XCTAssertNil(draft.warning(sex: "female", burned: 2000))
+        XCTAssertNotNil(draft.warning(sex: "male", burned: 2000))
+        XCTAssertNil(draft.warning(sex: "male", burned: nil))
+        draft.balanceTo = -1500
+        XCTAssertEqual(draft.balance, -1500 ... -1450)
+        draft.balanceFrom = 1500
+        XCTAssertEqual(draft.balance, 1450...1500)
+        for bad in ["0", "-5", "lots", "100001"] {
+            draft.amounts[.protein] = bad
+            XCTAssertNotNil(draft.problem, bad)
+        }
+        draft.amounts[.protein] = ""
+        XCTAssertNil(draft.problem)
+        XCTAssertNil(draft.value.proteinG)
     }
 
     func testDashboardCardHidesNumbers() {
@@ -94,18 +151,27 @@ final class NutritionDayTests: XCTestCase {
 private final class FakeNutritionServer {
     var rows: [String: [String: Any]] = [:]
     var revision = 0
+    var burned: [String: Double] = [:]
     var isOffline = false
     var rejectsFutureChanges = false
     var uploads: [[String: Any]] = []
     var duringUpload: (() -> Void)?
+    var duringBurned: (() -> Void)?
 
     func save(_ row: [String: Any]) {
         revision += 1
-        rows[row["id"] as! String] = row.merging(["revision": revision]) { $1 }
+        rows[Self.key(row)] = row.merging(["revision": revision]) { $1 }
     }
+
+    static func key(_ row: [String: Any]) -> String { (row["id"] ?? row["start_date"]) as! String }
 
     func handle(_ request: URLRequest) async throws -> Data {
         if isOffline { throw URLError(.notConnectedToInternet) }
+        if request.url!.path == "/nutrition/burned" {
+            duringBurned?()
+            duringBurned = nil
+            return try JSONSerialization.data(withJSONObject: ["days": burned.map { ["date": $0, "burned_kcal": $1, "is_estimate": false] }])
+        }
         if request.httpMethod != "POST" {
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: true)?.queryItems ?? []
             let after = Int(query.first { $0.name == "after" }?.value ?? "") ?? 0
@@ -118,15 +184,15 @@ private final class FakeNutritionServer {
         let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: [[String: Any]]]
         var acknowledged: [[String: Any]] = []
         var heldBack = false
-        for kind in ["food", "water"] {
-            for item in body[kind] ?? [] {
+        for (kind, list) in [("food", "food"), ("water", "water"), ("goal", "goals")] {
+            for item in body[list] ?? [] {
                 uploads.append(item)
                 if rejectsFutureChanges, JournalCoding.instant(item["edited_at"] as! String) > Date().addingTimeInterval(300) {
                     heldBack = true
                     continue
                 }
                 save(item.merging(["kind": kind]) { $1 })
-                acknowledged.append(rows[item["id"] as! String]!)
+                acknowledged.append(rows[Self.key(item)]!)
             }
         }
         if heldBack { throw HTTPResponseError(statusCode: 422, code: "clock_ahead") }
@@ -161,6 +227,33 @@ final class NutritionStoreTests: XCTestCase {
     }
 
     private func calories(_ store: NutritionStore) -> Double? { store.day(day).total(.calories) }
+
+    func testGoalsReachOtherDevicesAndPastDaysKeepTheirs() async {
+        let store = makeStore()
+        XCTAssertTrue(store.saveGoals(GoalValue(balanceFromKcal: -200, balanceToKcal: -100, proteinG: 140)))
+        await store.synchronize()
+        XCTAssertFalse(store.needsRetry)
+        XCTAssertNil(store.calorieRange(on: store.today))
+        server.burned[store.today] = 2150
+        await store.synchronize()
+        XCTAssertEqual(store.calorieRange(on: store.today)?.high, 2050)
+        store.stop()
+        try? FileManager.default.removeItem(at: fileURL)
+
+        let other = makeStore()
+        await other.synchronize()
+        XCTAssertEqual(other.goals(on: other.today), GoalValue(balanceFromKcal: -200, balanceToKcal: -100, proteinG: 140))
+        XCTAssertTrue(other.goals(on: JournalDay.previous(other.today)).isEmpty)
+    }
+
+    func testFilesSavedBeforeGoalsStillOpen() throws {
+        let old = #"{"food":{},"water":{},"unsent":[],"cursor":7,"hasSynced":true}"#
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(old.utf8).write(to: fileURL)
+        let store = makeStore()
+        XCTAssertFalse(store.storageBlocked)
+        XCTAssertEqual(store.snapshot.cursor, 7)
+    }
 
     func testFoodLoggedOfflineSurvivesARestartAndSyncsLater() async {
         server.isOffline = true
@@ -220,6 +313,17 @@ final class NutritionStoreTests: XCTestCase {
 
         XCTAssertEqual(calories(store), 450)
         XCTAssertEqual((server.rows["a"]?["value"] as? [String: Any])?["calories_kcal"] as? Double, 450)
+        XCTAssertFalse(store.needsRetry)
+    }
+
+    func testAnEditMadeWhileLoadingCaloriesBurnedIsSent() async {
+        let store = makeStore()
+        server.duringBurned = { store.saveFood(food(kcal: 450), id: "a") }
+
+        await store.synchronize()
+        for _ in 0..<100 where store.needsRetry { try? await Task.sleep(for: .milliseconds(10)) }
+
+        XCTAssertNotNil(server.rows["a"])
         XCTAssertFalse(store.needsRetry)
     }
 

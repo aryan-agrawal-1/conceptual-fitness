@@ -80,7 +80,7 @@ struct AppShellView: View {
                 FitnessView(authStore: authStore, userID: session.user.id)
             }
             tab(.nutrition, path: $nutritionPath, client: appClient) {
-                NutritionView(store: nutritionStore) {
+                NutritionView(store: nutritionStore, sex: profileStore.profile?.sex) {
                     await syncCoordinator.syncIfNeeded()
                     await nutritionStore.synchronize()
                 }
