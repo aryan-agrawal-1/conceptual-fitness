@@ -139,10 +139,11 @@ enum USDAFoods {
         }
 
         var found: FoundFood {
-            FoundFood(
-                id: .usda(id), name: name,
-                per100: Nutrient.allCases.reduce(into: [:]) { $0[$1] = per100g[$1.serverKey] ?? nil },
-                portions: (portions ?? []).map { FoundFood.Portion(name: $0.name, grams: $0.grams) }
+            let per100 = Nutrient.allCases.reduce(into: [Nutrient: Double]()) { $0[$1] = per100g[$1.serverKey] ?? nil }
+            let portions = (portions ?? []).map { FoundFood.Portion(name: $0.name, grams: $0.grams) }
+            return FoundFood(
+                id: .usda(id), name: name, per100: per100,
+                portions: PortionOrder(food: name, calories: per100[.calories]).sorted(portions)
             )
         }
     }

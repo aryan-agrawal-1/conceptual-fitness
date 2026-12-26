@@ -181,7 +181,7 @@ struct FoodRanking {
     }
 
     /// Plain words without accents, in the singular as far as spelling allows.
-    private static func words(_ text: String) -> [String] {
+    static func words(_ text: String) -> [String] {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
             .replacing(/['’]/, with: "")
             .split { !$0.isLetter && !$0.isNumber }

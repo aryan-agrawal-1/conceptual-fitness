@@ -564,6 +564,23 @@ final class FoodCatalogueTests: XCTestCase {
         XCTAssertEqual(names("snickers", ["Candy, snickers bar"], ["Snickers"]), ["Snickers", "Candy, snickers bar"])
     }
 
+    func testTheEasiestPortionsComeFirst() {
+        func order(_ food: String, kcal: Double, _ portions: KeyValuePairs<String, Double>) -> [String] {
+            PortionOrder(food: food, calories: kcal).sorted(portions.map { FoundFood.Portion(name: $0, grams: $1) }).map(\.name)
+        }
+        XCTAssertEqual(
+            order("Bananas, raw", kcal: 89, [
+                "1 cup, mashed": 225, "1 cup, sliced": 150, "1 extra small (less than 6\" long)": 81, "1 large": 136,
+                "1 medium (7\" to 7-7/8\" long)": 118, "1 small": 101, "1 NLEA serving": 126, "1 oz": 28, "1 banana": 126
+            ]),
+            ["1 medium (7\" to 7-7/8\" long)", "1 banana", "1 small", "1 large", "1 extra small (less than 6\" long)",
+             "1 NLEA serving", "1 cup, mashed", "1 cup, sliced", "1 oz"]
+        )
+        XCTAssertEqual(order("Oil, olive", kcal: 884, ["1 cup": 216, "1 tablespoon": 13.5]), ["1 tablespoon", "1 cup"])
+        XCTAssertEqual(order("Milk, whole", kcal: 61, ["1 tbsp": 15, "1 quart": 976, "1 cup": 244]), ["1 cup", "1 tbsp", "1 quart"])
+        XCTAssertEqual(order("Pizza, cheese", kcal: 266, ["1 pizza": 900, "1 slice": 107]), ["1 slice", "1 pizza"])
+    }
+
     func testTenFoodsShowAtFirstAndShownRowsStayPut() async {
         var pages: [String] = []
         let results = FoodResults { source, _, page in
