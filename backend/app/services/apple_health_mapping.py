@@ -408,9 +408,9 @@ def rebuild_apple_activity_rollups(session: Session, *, user_id: str, start: dat
 def high_volume_record(record: RawHealthRecord, metric: str, mapping: RollupMapping) -> HighVolumeRecord:
     value = float(record.raw_json["value"])
     timing = (
-        {"observed_at": record.start_time}
+        {"observed_at": aware(record.start_time)}
         if mapping.instant
-        else {"start_time": record.start_time, "end_time": record.end_time}
+        else {"start_time": aware(record.start_time), "end_time": aware(record.end_time)}
     )
     return HighVolumeRecord(
         metric=metric,
