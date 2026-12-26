@@ -379,7 +379,7 @@ private struct ExerciseLogCard: View, Equatable {
         guard previousSets.indices.contains(index) else { return "–" }
         let set = previousSets[index]
         let load = (set.loadPerImplement ?? set.loadValue ?? set.addedLoadKG ?? set.assistanceKG).map {
-            units.mass($0).formatted(.number.precision(.fractionLength(0...1)))
+            units.mass($0).formatted(.number.grouping(.never).precision(.fractionLength(0...1)))
         }
         switch exercise.measurementSchema {
         case "duration", "duration_load":

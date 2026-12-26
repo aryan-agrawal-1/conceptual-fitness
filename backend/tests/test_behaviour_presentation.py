@@ -81,6 +81,12 @@ def test_dose_effects_use_a_readable_step_and_flag_unclear_shape():
     assert "Stronger at higher amounts is assumed; the exact shape is unclear." in result["limitations"]
 
 
+def test_numbers_over_a_thousand_have_no_commas():
+    result = finding(row(input_id="steps", coding="dose",
+                         estimates=[estimate("steps", -1.5, 0.1)]))
+    assert result["summary"] == "Sleep was about 1500 min shorter per 1000 steps."
+
+
 def favourable_alcohol(review):
     checks = dict(model=dict(columns=["intercept", "units_3_plus", "journal_weekend_night"]))
     if review is not None:

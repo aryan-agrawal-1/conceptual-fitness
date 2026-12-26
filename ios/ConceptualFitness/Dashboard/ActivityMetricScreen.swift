@@ -361,7 +361,7 @@ struct GoalSummaryPanel: View {
 
 func wholeNumberText(_ value: Double?) -> String {
     guard let value else { return "--" }
-    return Int(value.rounded()).formatted()
+    return String(Int(value.rounded()))
 }
 
 func compactNumberText(_ value: Double) -> String {

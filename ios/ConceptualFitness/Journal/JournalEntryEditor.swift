@@ -232,7 +232,7 @@ private struct JournalFieldControl: View {
                 }
                 if let maximum = field.maximum {
                     let multiplier = units.first { $0.id == draft.unit }?.multiplier ?? 1
-                    Text("Range: \(((field.minimum ?? 0) / multiplier).formatted())–\((maximum / multiplier).formatted()) \(draft.unit)")
+                    Text("Range: \(((field.minimum ?? 0) / multiplier).formatted(.number.grouping(.never)))–\((maximum / multiplier).formatted(.number.grouping(.never))) \(draft.unit)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

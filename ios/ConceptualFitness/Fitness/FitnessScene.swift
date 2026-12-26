@@ -68,12 +68,12 @@ struct FitnessHero: View {
                 .font(.subheadline.weight(.semibold))
                 .opacity(0.82)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(week.load.map { "\(Int($0.rounded()))" } ?? "--")
+                Text(wholeNumberText(week.load))
                     .font(.system(size: 48, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .contentTransition(.numericText())
                 if let target = week.target {
-                    Text("of \(Int(target.rounded())) load")
+                    Text("of \(wholeNumberText(target)) load")
                         .font(.body.weight(.semibold))
                         .opacity(0.82)
                 }
