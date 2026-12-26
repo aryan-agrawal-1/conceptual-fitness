@@ -468,6 +468,34 @@ def test_replacing_a_day_keeps_the_next_one_when_the_clock_changes_at_midnight(
         assert [row.sum_value for row in rows_of(session, model, "steps")] == [500, 500]
 
 
+@pytest.mark.parametrize("minutes_after_midnight", [0.5, 5, 90])
+def test_importing_an_earlier_day_keeps_the_saved_one_when_activity_crosses_midnight(
+    session, account, minutes_after_midnight
+) -> None:
+    def walk(start: datetime, end: datetime) -> HighVolumeRecord:
+        return HighVolumeRecord(
+            metric="steps", value=600, unit="count", source_platform="FITBIT", source_device=None,
+            civil_date=start.date(), start_time=start, end_time=end,
+        )
+
+    edge = midnight(JUNE_18)
+    a_day = timedelta(days=1)
+    saved = walk(edge + timedelta(minutes=5), edge + timedelta(minutes=6))
+    late = walk(edge - timedelta(minutes=0.5), edge + timedelta(minutes=minutes_after_midnight))
+
+    # The earlier day is imported twice, as a retry would.
+    for records, start in (([saved], edge), ([late], edge - a_day), ([late], edge - a_day)):
+        replace_high_volume_rollups(
+            session, account=account, metric="steps", records=records,
+            range_start=start, range_end=start + a_day,
+        )
+        session.commit()
+
+    for model in (MetricHourlyRollup, MetricDailyRollup):
+        totals = {row.civil_date: row.sum_value for row in rows_of(session, model, "steps")}
+        assert totals == {JUNE_18 - a_day: pytest.approx(600), JUNE_18: 600}
+
+
 @pytest.mark.asyncio
 async def test_heart_rate_sync_uses_daily_reconcile_chunks(session, account) -> None:
     client = FakeHealthClient(daily_heart_rate_pages)
