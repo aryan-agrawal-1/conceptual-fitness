@@ -39,6 +39,7 @@ struct LogFoodPage: View {
                 }
                 .safeAreaInset(edge: .bottom) { shortcuts }
             }
+            .ignoresSafeArea(.container, edges: .top)
             .background { AppBackground() }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: LogFoodStep.self) { step in
@@ -159,7 +160,8 @@ struct LogFoodPage: View {
                     Text(moment.isToday ? "Same as yesterday’s \(meal.phrase)" : "Same as the day before")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(HealthTheme.ink)
-                    Text(names(of: foods)).secondaryInk(.subheadline).lineLimit(2)
+                    Text(names(of: foods)).secondaryInk(.subheadline)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if missing.isEmpty {
