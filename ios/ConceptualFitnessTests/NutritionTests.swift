@@ -541,34 +541,89 @@ final class FoodCatalogueTests: XCTestCase {
         XCTAssertTrue(requests.isEmpty)
     }
 
-    func testAFailedSearchCanBeRetriedAndPagesAddUp() async {
-        var fails = true
-        var pages: [Int] = []
-        let results = FoodResults { _, page in
-            pages.append(page)
-            if fails { throw HTTPResponseError(statusCode: 429, code: nil) }
-            let foods = [page, page + 1].map { FoundFood(id: .usda($0), name: "Food \($0)", per100: [:]) }
-            return FoundFoods(foods: foods, hasMore: page == 1)
-        }
-        results.search(for: "oats")
-        XCTAssertEqual(results.status, .loading)
-        await results.finishLoading()
-        XCTAssertEqual(results.status, .failed(FoodResults.message(for: HTTPResponseError(statusCode: 429, code: nil))))
+    private func everyday(_ id: Int, _ name: String) -> FoundFood { FoundFood(id: .usda(id), name: name, per100: [:]) }
 
-        fails = false
-        results.loadNext()
+    private func packaged(_ code: String, _ name: String, brand: String? = nil, kcal: Double = 90) -> FoundFood {
+        FoundFood(id: .openFoodFacts(barcode: code), name: name, brand: brand, per100: [.calories: kcal])
+    }
+
+    func testThePlainestMatchComesFirstAndSourcesTakeTurns() {
+        func names(_ query: String, _ everyday: [String], _ packaged: [String] = []) -> [String] {
+            FoodRanking(query).merge(
+                everyday: everyday.enumerated().map { self.everyday($0, $1) }, packaged: packaged.map { self.packaged($0, $0) }
+            ).map(\.name)
+        }
+        XCTAssertEqual(
+            names("banana", ["Bananas, dehydrated, or banana powder", "Banana, baked", "Bananas, raw"], ["Dried banana", "Banana chips"]),
+            ["Bananas, raw", "Banana chips", "Banana, baked", "Dried banana", "Bananas, dehydrated, or banana powder"]
+        )
+        XCTAssertEqual(
+            names("chicken breast", ["Lunchmeat, chicken breast", "Chicken breast, rotisserie", "Chicken, breast, boneless, skinless, raw"]).first,
+            "Chicken, breast, boneless, skinless, raw"
+        )
+        XCTAssertEqual(names("snickers", ["Candy, snickers bar"], ["Snickers"]), ["Snickers", "Candy, snickers bar"])
+    }
+
+    func testTenFoodsShowAtFirstAndShownRowsStayPut() async {
+        var pages: [String] = []
+        let results = FoodResults { source, _, page in
+            pages.append("\(source.rawValue) \(page)")
+            guard source == .usda else {
+                return FoundFoods(foods: [self.packaged("1", "Oat bar", brand: "A"), self.packaged("2", "Oat bar", brand: "A")], hasMore: false)
+            }
+            let first = (page - 1) * 12
+            return FoundFoods(foods: (first..<first + 12).map { self.everyday($0, "Oats \($0)") }, hasMore: page == 1)
+        }
+        results.search(for: "oat")
+        XCTAssertEqual(results.loading.count, 2)
         await results.finishLoading()
-        XCTAssertTrue(results.hasMore)
-        results.loadNext()
+        XCTAssertEqual(results.visible.count, 10)
+        XCTAssertEqual(results.foods.count, 13)
+
+        let shown = results.visible.map(\.id)
+        results.showMore()
         await results.finishLoading()
-        XCTAssertEqual(pages, [1, 1, 2])
-        XCTAssertEqual(results.foods.map(\.id), [.usda(1), .usda(2), .usda(3)])
+        XCTAssertEqual(results.visible.count, 20)
+        XCTAssertEqual(Array(results.visible.map(\.id).prefix(10)), shown)
+        XCTAssertEqual(pages.sorted(), ["open_food_facts 1", "usda 1", "usda 2"])
+        results.showMore()
+        XCTAssertEqual(results.visible.count, 25)
+        XCTAssertFalse(results.hasMore)
+    }
+
+    func testOneSourceStillWorksWhenTheOtherFailsAndCanBeRetried() async {
+        var fails = true
+        let results = FoodResults { source, _, _ in
+            if source == .usda, fails { throw HTTPResponseError(statusCode: 503, code: nil) }
+            return FoundFoods(foods: [source == .usda ? self.everyday(1, "Rice") : self.packaged("1", "Rice cakes")], hasMore: false)
+        }
+        results.search(for: "rice")
+        await results.finishLoading()
+        XCTAssertEqual(results.visible.map(\.name), ["Rice cakes"])
+        XCTAssertEqual(Array(results.failures.keys), [.usda])
         XCTAssertFalse(results.hasMore)
 
-        results.search(for: "rice")
-        results.clear()
+        fails = false
+        results.retry()
         await results.finishLoading()
-        XCTAssertEqual(results.status, .idle)
+        XCTAssertEqual(results.visible.map(\.name), ["Rice cakes", "Rice"])
+        XCTAssertTrue(results.failures.isEmpty)
+
+        results.search(for: "beans")
+        results.clear()
         XCTAssertTrue(results.foods.isEmpty)
+        XCTAssertTrue(results.loading.isEmpty)
+    }
+
+    func testASlowSourceDoesNotHoldUpTheOther() async throws {
+        let results = FoodResults(patience: .milliseconds(10)) { source, _, _ in
+            if source == .openFoodFacts { try await Task.sleep(for: .seconds(60)) }
+            return FoundFoods(foods: [self.everyday(1, "Rice")], hasMore: false)
+        }
+        results.search(for: "rice")
+        for _ in 0..<200 where results.visible.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(results.visible.map(\.name), ["Rice"])
+        XCTAssertEqual(results.loading, [.openFoodFacts])
+        results.clear()
     }
 }

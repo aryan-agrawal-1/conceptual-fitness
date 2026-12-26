@@ -45,7 +45,7 @@ struct FoundFoods {
 /// Finds plain foods through the account's server, which holds the USDA key, and packaged ones in Open Food Facts.
 @MainActor
 struct FoodCatalogue {
-    enum Source: String {
+    enum Source: String, CaseIterable {
         case usda
         case openFoodFacts = "open_food_facts"
     }
@@ -168,75 +168,5 @@ private extension Nutrient {
         case .sugar: "sugar_g"
         case .sodium: "sodium_mg"
         }
-    }
-}
-
-/// The search that is open on screen, one source at a time so that either can fail alone.
-@MainActor
-final class FoodResults: ObservableObject {
-    enum Status: Equatable {
-        case idle, loading, loaded
-        case failed(String)
-    }
-
-    @Published private(set) var foods: [FoundFood] = []
-    @Published private(set) var status = Status.idle
-    private(set) var hasMore = false
-    private let load: @MainActor (String, Int) async throws -> FoundFoods
-    private var query = ""
-    private var nextPage = 1
-    private var worker: Task<Void, Never>?
-
-    init(load: @escaping @MainActor (String, Int) async throws -> FoundFoods) {
-        self.load = load
-    }
-
-    deinit { worker?.cancel() }
-
-    func search(for query: String) {
-        clear()
-        self.query = query
-        loadNext()
-    }
-
-    func clear() {
-        worker?.cancel()
-        foods = []
-        hasMore = false
-        nextPage = 1
-        status = .idle
-    }
-
-    /// Loads the next page, or tries again the one that failed.
-    func loadNext() {
-        worker?.cancel()
-        status = .loading
-        worker = Task { [weak self, load, query, nextPage] in
-            do {
-                let page = try await load(query, nextPage)
-                guard !Task.isCancelled else { return }
-                self?.add(page)
-            } catch {
-                guard !Task.isCancelled else { return }
-                self?.status = .failed(Self.message(for: error))
-            }
-        }
-    }
-
-    func finishLoading() async { await worker?.value }
-
-    private func add(_ page: FoundFoods) {
-        var known = Set(foods.map(\.id))
-        foods += page.foods.filter { known.insert($0.id).inserted }
-        hasMore = page.hasMore
-        nextPage += 1
-        status = .loaded
-    }
-
-    static func message(for error: Error) -> String {
-        if (error as? URLError)?.code == .notConnectedToInternet { return "You’re offline. Connect to search for foods." }
-        return InsightsConnection.status(error) == 429
-            ? "That’s a lot of searches. Wait a minute, then try again."
-            : "This search isn’t working right now. Try again, or add the food yourself."
     }
 }

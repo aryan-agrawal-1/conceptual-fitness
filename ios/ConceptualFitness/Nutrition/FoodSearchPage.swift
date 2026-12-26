@@ -8,8 +8,7 @@ struct FoodSearchPage: View {
     let open: (FoundFood) -> Void
     @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
     @Environment(\.dynamicTypeSize) private var typeSize
-    @StateObject private var plain: FoodResults
-    @StateObject private var packaged: FoodResults
+    @StateObject private var results: FoodResults
     @State private var query = ""
     @State private var searched = ""
     @State private var isSearching = true
@@ -21,8 +20,7 @@ struct FoodSearchPage: View {
         self.close = close
         self.create = create
         self.open = open
-        _plain = StateObject(wrappedValue: FoodResults { try await catalogue.search(.usda, for: $0, page: $1) })
-        _packaged = StateObject(wrappedValue: FoodResults { try await catalogue.search(.openFoodFacts, for: $0, page: $1) })
+        _results = StateObject(wrappedValue: FoodResults { try await catalogue.search($0, for: $1, page: $2) })
     }
 
     private var name: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -42,18 +40,7 @@ struct FoodSearchPage: View {
                 } else if searched.isEmpty {
                     searchButton
                 } else {
-                    FoundFoodsSection(
-                        title: "Everyday foods", empty: "No everyday foods match.", results: plain,
-                        hidesNumbers: hidesNumbers, open: open
-                    ) {
-                        Text("From USDA FoodData Central")
-                    }
-                    FoundFoodsSection(
-                        title: "Packaged foods", empty: "No packaged foods match.", results: packaged,
-                        hidesNumbers: hidesNumbers, open: open
-                    ) {
-                        OpenFoodFactsCredit(link: OpenFoodFacts.website)
-                    }
+                    AllFoodsSection(results: results, hidesNumbers: hidesNumbers, open: open)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -78,15 +65,13 @@ struct FoodSearchPage: View {
     private func search() {
         guard !name.isEmpty, name != searched else { return }
         searched = name
-        plain.search(for: name)
-        packaged.search(for: name)
+        results.search(for: name)
     }
 
     private func clear() {
         guard !searched.isEmpty else { return }
         searched = ""
-        plain.clear()
-        packaged.clear()
+        results.clear()
     }
 
     private func note(_ text: String) -> some View {
@@ -123,10 +108,11 @@ struct FoodSearchPage: View {
 
 /// The credit that the Open Database License asks for wherever the data is shown.
 private struct OpenFoodFactsCredit: View {
+    var source = "From"
     let link: URL
 
     private var markdown: String {
-        "From [Open Food Facts](\(link.absoluteString)), under the [Open Database License](\(OpenFoodFacts.license.absoluteString))"
+        "\(source) [Open Food Facts](\(link.absoluteString)), under the [Open Database License](\(OpenFoodFacts.license.absoluteString))"
     }
 
     var body: some View {
@@ -135,54 +121,61 @@ private struct OpenFoodFactsCredit: View {
     }
 }
 
-private struct FoundFoodsSection<Credit: View>: View {
-    let title: String
-    let empty: String
+private struct AllFoodsSection: View {
     @ObservedObject var results: FoodResults
     let hidesNumbers: Bool
     let open: (FoundFood) -> Void
-    @ViewBuilder let credit: Credit
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            NutritionSectionTitle(title: title)
-            if !results.foods.isEmpty {
+            NutritionSectionTitle(title: "All foods")
+            if !results.visible.isEmpty {
                 LazyVStack(spacing: 0) {
-                    ForEach(results.foods) { food in
-                        if food.id != results.foods.first?.id { FitnessDivider(leading: 56) }
+                    ForEach(results.visible) { food in
+                        if food.id != results.visible.first?.id { FitnessDivider(leading: 56) }
                         FoundFoodRow(food: food, hidesNumbers: hidesNumbers) { open(food) }
                     }
                 }
                 .panelSurface()
             }
-            status
-            if !results.foods.isEmpty { credit.secondaryInk(.footnote).padding(.horizontal, 4) }
-        }
-    }
-
-    @ViewBuilder private var status: some View {
-        switch results.status {
-        case .idle:
-            EmptyView()
-        case .loading:
-            ProgressView()
-                .frame(maxWidth: .infinity, minHeight: 60)
-                .accessibilityLabel("Searching \(title.lowercased())")
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 4) {
-                Text(message).secondaryInk(.subheadline)
-                button("Retry")
+            if !results.loading.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 60)
+                    .accessibilityLabel("Searching all foods")
+            } else if results.hasMore {
+                button("Show more", action: results.showMore).padding(.horizontal, 4)
+            } else if results.foods.isEmpty, results.failures.isEmpty {
+                Text("No foods match.").secondaryInk(.subheadline).padding(.horizontal, 4)
             }
-            .paddedPanel(16, cornerRadius: 22)
-        case .loaded where results.foods.isEmpty && !results.hasMore:
-            Text(empty).secondaryInk(.subheadline).padding(.horizontal, 4)
-        case .loaded:
-            if results.hasMore { button("Show more").padding(.horizontal, 4) }
+            if let failure { failureNote(failure) }
+            if !results.foods.isEmpty { credits.secondaryInk(.footnote).padding(.horizontal, 4) }
         }
     }
 
-    private func button(_ label: String) -> some View {
-        Button { results.loadNext() } label: {
+    private var failure: String? {
+        let failures = results.failures
+        guard let error = failures.values.first else { return nil }
+        if failures.count == FoodCatalogue.Source.allCases.count { return FoodSearchFailure.message(for: error) }
+        return FoodSearchFailure.message(for: error, missing: failures[.usda] == nil ? "Packaged foods" : "Everyday foods")
+    }
+
+    private func failureNote(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(message).secondaryInk(.subheadline)
+            button("Retry", action: results.retry)
+        }
+        .paddedPanel(16, cornerRadius: 22)
+    }
+
+    private var credits: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Everyday foods are from USDA FoodData Central.")
+            OpenFoodFactsCredit(source: "Packaged foods are from", link: OpenFoodFacts.website)
+        }
+    }
+
+    private func button(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             Text(label)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(HealthTheme.ink)
@@ -190,7 +183,17 @@ private struct FoundFoodsSection<Credit: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.pressScale)
-        .accessibilityLabel("\(label), \(title.lowercased())")
+        .accessibilityLabel("\(label), all foods")
+    }
+}
+
+enum FoodSearchFailure {
+    /// `missing` names the foods that are left out when only one source failed.
+    static func message(for error: any Error, missing: String? = nil) -> String {
+        if (error as? URLError)?.code == .notConnectedToInternet { return "You’re offline. Connect to search for foods." }
+        if InsightsConnection.status(error) == 429 { return "That’s a lot of searches. Wait a minute, then try again." }
+        return missing.map { "\($0) couldn’t load, so they’re missing here." }
+            ?? "Search isn’t working right now. Try again, or add the food yourself."
     }
 }
 
@@ -205,7 +208,7 @@ private struct FoundFoodRow: View {
                 FoodGlass(food: food.value(grams: 100), hidesNumbers: hidesNumbers)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(food.name).font(.body.weight(.semibold)).foregroundStyle(HealthTheme.ink)
-                    if let detail { Text(detail).secondaryInk(.subheadline) }
+                    Text(detail).secondaryInk(.subheadline)
                 }
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -224,10 +227,16 @@ private struct FoundFoodRow: View {
         .accessibilityIdentifier("logFood.found")
     }
 
-    private var detail: String? {
+    private var kind: String {
+        switch food.id {
+        case .usda: "Everyday"
+        case .openFoodFacts: food.brand ?? "Packaged"
+        }
+    }
+
+    private var detail: String {
         let energy = Nutrient.calories.text(food.per100[.calories]).map { "\($0) per 100 \(food.unit)" } ?? "Calories unknown"
-        let parts = [food.brand, hidesNumbers ? nil : energy].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        return hidesNumbers ? kind : "\(kind) · \(energy)"
     }
 }
 
