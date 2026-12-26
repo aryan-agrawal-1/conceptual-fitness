@@ -811,6 +811,18 @@ final class DailyBriefPromptTests: XCTestCase {
         }
     }
 
+    func testTheFullPromptNamesTheLowestDriverAsTheLimiter() throws {
+        func limiter(sleep: Int, load: Int) throws -> String? {
+            let details = "\"duration\": {\"score\": \(sleep)}, \"recent_load_fit\": {\"score\": \(load)}"
+            return try prompts(workoutsDaysAgo: [], details: details)[0]
+                .split(separator: "\n").first { $0.hasPrefix("- main_limiter: ") }
+                .map { String($0.dropFirst("- main_limiter: ".count)) }
+        }
+        XCTAssertEqual(try limiter(sleep: 50, load: 60), "short sleep")
+        XCTAssertEqual(try limiter(sleep: 90, load: 69), "recovery from recent training")
+        XCTAssertEqual(try limiter(sleep: 90, load: 70), "none")
+    }
+
     func testScoreDetailsDoNotLengthenTheFullPrompt() throws {
         let details = (0..<40).map { "\"detail_\($0)\": {\"value\": \($0)}" }.joined(separator: ", ")
         let short = try prompts(workoutsDaysAgo: [0])[0]

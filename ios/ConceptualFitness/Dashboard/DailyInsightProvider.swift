@@ -155,7 +155,7 @@ struct DailyInsightProvider {
         - Write directly to the user with "you" and "your". The tone should feel personal, not like a detached report.
         - Translate the data into compact plain guidance. Say what to do and why in the fewest natural words.
         - Workouts are labelled with the day they happened. Only describe a workout as today's if it is labelled today. If there are no workouts today, do not say or imply that the user exercised today.
-        - Only name a limiter if one of the drivers below is limited or low, and name that one. If they are all solid or strong, say what the good recovery allows instead.
+        - If main_limiter names something, the sentence must give it as the reason for your advice. If it is none, do not name a limiter: say what the good recovery allows.
         - Prefer natural sentences over compressed clauses.
         - Keep medical language cautious. Do not diagnose illness, injury, sleep disorders, or cardiovascular problems.
         - If data quality or confidence is weak, phrase the recommendation cautiously.
@@ -337,6 +337,7 @@ struct DailyInsightContext {
     let bundle: DashboardBundle
     let slot: BriefSlot
     let now: Date
+    private static let solidScore = 70.0
 
     var promptBlock: String {
         let snapshot = bundle.snapshot
@@ -417,6 +418,7 @@ struct DailyInsightContext {
         let strainTarget = bundle.snapshot.strainTarget
         let autonomicRecovery = scores.readiness?.components?["autonomic_recovery"]?.objectValue
         return [
+            "- main_limiter: \(mainLimiter ?? "none")",
             "- sleep_overall: \(scoreBand(scores.sleep?.value)); plain_language_sleep_drivers: \(sleepDrivers)",
             "- readiness_overall: \(scoreBand(scores.readiness?.value)); plain_language_readiness_drivers: \(readinessDrivers)",
             "- current_strain_load: \(promptText(scores.strain?.value)); plain_language_strain_sources: \(strainDrivers)",
@@ -426,6 +428,22 @@ struct DailyInsightContext {
             "- anomaly_signals: \(anomalySignals(scores.readiness?.components?["illness_anomaly_context"]))",
             "- confidence_phase: readiness=\(scores.readiness?.confidencePhase ?? "unknown"), sleep=\(scores.sleep?.confidencePhase ?? "unknown"), strain=\(scores.strain?.confidencePhase ?? "unknown")",
         ].joined(separator: "\n")
+    }
+
+    /// Picked here because the model misses a low driver, or blames one that is fine.
+    private var mainLimiter: String? {
+        let scores = bundle.snapshot.scores
+        let drivers = [
+            (label: "short sleep", value: scores.sleep?.components?["duration"]),
+            (label: "sleep debt", value: scores.readiness?.components?["sleep_adequacy_debt"]),
+            (label: "overnight recovery signals", value: scores.readiness?.components?["autonomic_recovery"]),
+            (label: "recovery from recent training", value: scores.readiness?.components?["recent_load_fit"]),
+        ]
+        let lowest = drivers
+            .compactMap { driver in driver.value?.objectValue?["score"]?.doubleValue.map { (label: driver.label, score: $0) } }
+            .min { $0.score < $1.score }
+        guard let lowest, lowest.score < Self.solidScore else { return nil }
+        return lowest.label
     }
 
     private func scoreSection(name: String, score: DailyScore?) -> String {
@@ -512,7 +530,7 @@ struct DailyInsightContext {
     private func scoreBand(_ value: Double?) -> String {
         guard let value else { return "unknown" }
         if value >= 85 { return "strong" }
-        if value >= 70 { return "solid" }
+        if value >= Self.solidScore { return "solid" }
         if value >= 55 { return "limited" }
         return "low"
     }
