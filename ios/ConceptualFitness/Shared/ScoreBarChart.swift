@@ -78,6 +78,7 @@ struct ScoreBarChart: View {
                     )
                 }
             }
+            .chartTextSize()
         }
     }
 
