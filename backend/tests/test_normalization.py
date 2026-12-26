@@ -277,6 +277,50 @@ def test_cleanup_high_volume_storage_retains_recent_hourly_activity_rollups(
     ]
 
 
+def test_cleanup_keeps_nightly_oxygen_and_removes_detailed_readings(session, account) -> None:
+    month_ago = DAY - timedelta(days=30)
+    records = {}
+    for data_type, metric in (
+        ("daily-oxygen-saturation", "oxygen_saturation"),
+        ("HKQuantityTypeIdentifierOxygenSaturation", "oxygen_saturation"),
+        ("oxygen-saturation", "oxygen_saturation"),
+        ("heart-rate-variability", "heart_rate_variability"),
+        ("heart-rate", "heart_rate"),
+    ):
+        raw = RawHealthRecord(
+            user_id=account.user_id,
+            connection_id=account.id,
+            data_type=data_type,
+            source_record_id=data_type,
+            civil_date=month_ago,
+            raw_json={},
+            content_hash=data_type,
+        )
+        session.add(raw)
+        session.flush()
+        records[raw.id] = data_type
+        session.add(
+            MetricSample(
+                user_id=account.user_id,
+                raw_record_id=raw.id,
+                metric=metric,
+                observed_at=at(3) - timedelta(days=30),
+                civil_date=month_ago,
+                value=96,
+                unit="percent",
+            )
+        )
+    session.commit()
+
+    cleanup_high_volume_storage(session, today=DAY)
+    session.commit()
+
+    assert {records[sample.raw_record_id] for sample in session.scalars(select(MetricSample))} == {
+        "daily-oxygen-saturation",
+        "HKQuantityTypeIdentifierOxygenSaturation",
+    }
+
+
 def test_daily_summary_prefers_daily_derived_samples(session, account) -> None:
     for data_type, value in (("oxygen-saturation", 50), ("daily-oxygen-saturation", 96.4)):
         raw = RawHealthRecord(
