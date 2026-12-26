@@ -20,6 +20,7 @@ jobs:
     outputs:
       backend: ${{ steps.affected.outputs.backend }}
       ios: ${{ steps.affected.outputs.ios }}
+      image: ${{ steps.affected.outputs.image }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,6 +47,18 @@ jobs:
           cache: pip
           cache-dependency-path: backend/pyproject.toml
       - run: scripts/check.sh
+
+  image:
+    name: Docker image
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.image != 'false' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/check-image.sh
 
   ios:
     name: iOS

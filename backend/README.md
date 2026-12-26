@@ -44,22 +44,12 @@ FastAPI backend for Conceptual Fitness. It handles Google Health API OAuth, encr
 
 6. Sign in from the iOS app, which opens the Google sign-in page itself.
 
-## Running in Docker instead
+## Docker image
 
-Docker is optional. It runs the API, worker, hourly scheduler, PostgreSQL and Redis
-together, and applies migrations first. After step 1, run this from the repository root:
-
-```bash
-docker compose --env-file backend/.env up --build
-```
-
-Its database is separate from the one in the local setup, and starts empty. The API uses
-port 8000, so stop a local API first or set `API_PORT` in `backend/.env`. PostgreSQL and
-Redis are only reachable from inside Docker. To open the database:
-
-```bash
-docker compose --env-file backend/.env exec postgres psql -U health health
-```
+`backend/Dockerfile` is for deploying to a server and is not needed for local work. It starts
+the API on port 8000. The same image runs migrations, the worker and the scheduler when given
+`alembic upgrade head`, `celery -A app.tasks.celery_app worker` or
+`celery -A app.tasks.celery_app beat` as its command. Settings come from environment variables.
 
 ## Useful endpoints
 
@@ -74,8 +64,7 @@ docker compose --env-file backend/.env exec postgres psql -U health health
 ## Sync and calibration
 
 Run `celery -A app.tasks.celery_app worker --loglevel=info` alongside the API for
-background imports. In Docker the worker runs one job at a time to save memory; set
-`CELERY_WORKER_CONCURRENCY` in the env file to run more. The initial import covers 14 calendar days; the historical
+background imports. Add `--concurrency=1` to save memory on a small server. The initial import covers 14 calendar days; the historical
 job then covers a fixed 90-day range with separate cursors for each source.
 Completed sources are preserved when a failed or interrupted job is retried.
 The hourly task also queues unfinished calibration work. Interrupted work becomes
