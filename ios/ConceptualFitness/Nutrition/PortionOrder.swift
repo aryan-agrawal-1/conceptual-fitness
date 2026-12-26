@@ -36,7 +36,7 @@ struct PortionOrder {
         case "large": return .large
         case "extra", "mini", "miniature", "jumbo": return .otherSize
         case "slice", "piece": return .piece
-        case "serving", "nlea": return .serving
+        case "serving": return .serving
         case "cup": return .cup
         case "tbsp", "tablespoon", "tsp", "teaspoon": return isDense ? .denseSpoon : .spoon
         case "fl", "fluid", "pint", "quart", "gallon", "liter", "ml": return .liquid

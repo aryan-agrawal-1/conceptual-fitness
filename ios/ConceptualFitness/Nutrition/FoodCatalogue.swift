@@ -138,9 +138,14 @@ enum USDAFoods {
             case per100g = "per_100g"
         }
 
+        /// Leaves out "not further specified" and the name of a labelling law.
+        private static func plain(_ portion: String) -> String {
+            portion.replacing(", NFS", with: "").replacing("NLEA serving", with: "serving")
+        }
+
         var found: FoundFood {
             let per100 = Nutrient.allCases.reduce(into: [Nutrient: Double]()) { $0[$1] = per100g[$1.serverKey] ?? nil }
-            let portions = (portions ?? []).map { FoundFood.Portion(name: $0.name, grams: $0.grams) }
+            let portions = (portions ?? []).map { FoundFood.Portion(name: Self.plain($0.name), grams: $0.grams) }
             return FoundFood(
                 id: .usda(id), name: name, per100: per100,
                 portions: PortionOrder(food: name, calories: per100[.calories]).sorted(portions)

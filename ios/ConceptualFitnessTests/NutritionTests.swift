@@ -488,8 +488,9 @@ final class FoodCatalogueTests: XCTestCase {
         let banana = FoundFood(id: .usda(9040), name: "Bananas, raw", per100: [:])
         let food = try await catalogue("""
         {"id": 9040, "name": "Bananas, raw", "per_100g": {"calories_kcal": 89, "protein_g": 1.09},
-         "portions": [{"name": "1 medium", "grams": 118}]}
+         "portions": [{"name": "1 NLEA serving", "grams": 126}, {"name": "1 medium, NFS", "grams": 118}]}
         """).details(of: banana)
+        XCTAssertEqual(food.portions.map(\.name), ["1 medium", "1 serving"])
         var amount = FoodAmount(for: food)
         XCTAssertEqual(amount.grams, 118)
         amount.text = "2"
@@ -571,10 +572,10 @@ final class FoodCatalogueTests: XCTestCase {
         XCTAssertEqual(
             order("Bananas, raw", kcal: 89, [
                 "1 cup, mashed": 225, "1 cup, sliced": 150, "1 extra small (less than 6\" long)": 81, "1 large": 136,
-                "1 medium (7\" to 7-7/8\" long)": 118, "1 small": 101, "1 NLEA serving": 126, "1 oz": 28, "1 banana": 126
+                "1 medium (7\" to 7-7/8\" long)": 118, "1 small": 101, "1 serving": 126, "1 oz": 28, "1 banana": 126
             ]),
             ["1 medium (7\" to 7-7/8\" long)", "1 banana", "1 small", "1 large", "1 extra small (less than 6\" long)",
-             "1 NLEA serving", "1 cup, mashed", "1 cup, sliced", "1 oz"]
+             "1 serving", "1 cup, mashed", "1 cup, sliced", "1 oz"]
         )
         XCTAssertEqual(order("Oil, olive", kcal: 884, ["1 cup": 216, "1 tablespoon": 13.5]), ["1 tablespoon", "1 cup"])
         XCTAssertEqual(
