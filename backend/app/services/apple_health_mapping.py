@@ -11,11 +11,10 @@ from sqlalchemy.orm import Session
 from app.core.security import aware
 from app.models import HealthConnection, MetricSample, RawHealthRecord, SleepSession, User
 from app.services.health_dates import get_or_create_profile, local_date_for_profile, timezone_for_profile
-from app.services.hrv import HRV_METRIC, SDNN
+from app.services.hrv import APPLE_HEALTH_PLATFORM, HRV_METRIC, SDNN
 from app.services.metric_rollups import HighVolumeRecord, replace_high_volume_rollups
 from app.services.workout_records import normalize_provider_workout, remove_provider_workouts
 
-APPLE_HEALTH_PLATFORM = "APPLE_HEALTH"
 SLEEP_ANALYSIS = "HKCategoryTypeIdentifierSleepAnalysis"
 WRIST_TEMPERATURE = "HKQuantityTypeIdentifierAppleSleepingWristTemperature"
 WORKOUT = "HKWorkoutTypeIdentifier"

@@ -29,7 +29,7 @@ from app.models import (
     WorkoutSet,
 )
 from app.services.health_dates import local_week_start
-from app.services.hrv import HRV_METRIC, RMSSD, SDNN, hrv_source_approved
+from app.services.hrv import APPLE_HEALTH_PLATFORM, HRV_METRIC, RMSSD, SDNN, hrv_source_approved
 
 
 BASELINE_VERSION = "baseline_v2"
@@ -500,10 +500,17 @@ def counted_sources(rows: Iterable[Any]) -> dict[SourceKey, Counter[str]]:
         elif not hrv_source_approved(platform):
             continue
         record_platform, record_device = record
-        source = ":".join(filter(None, (platform or record_platform, device or record_device)))
-        signature = f"{connection_id or 'unknown_account'}:{source or 'google_health'}"
+        source = source_name(platform or record_platform, device or record_device)
+        signature = f"{connection_id or 'unknown_account'}:{source}"
         sources[metric, measurement_type, key][signature] += count
     return sources
+
+
+def source_name(platform: str | None, device: str | None) -> str:
+    """Google changes device names on readings it already sent, so only Apple Health's tell devices apart."""
+    if platform != APPLE_HEALTH_PLATFORM:
+        return platform or "google_health"
+    return ":".join(filter(None, (platform, device)))
 
 
 def cached_during_rebuild(calculate: Callable[..., Any]) -> Callable[..., Any]:

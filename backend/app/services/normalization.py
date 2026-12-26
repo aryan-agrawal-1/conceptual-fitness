@@ -142,7 +142,21 @@ def upsert_raw_and_normalized(
 def record_identity(data_type: str, data_point: dict[str, Any]) -> tuple[str, str]:
     content_hash = _content_hash(data_point)
     source_id = data_point.get("name") or data_point.get("dataPointName")
-    return source_id or f"{data_type}:{content_hash}", content_hash
+    return source_id or _unnamed_record_id(data_type, data_point), content_hash
+
+
+def _unnamed_record_id(data_type: str, data_point: dict[str, Any]) -> str:
+    """Google renames devices on old readings and revises daily ones, so neither makes a new reading."""
+    spec = DATA_TYPE_SPECS[data_type]
+    source = _dict_or_empty(data_point.get("dataSource"))
+    if spec.filter_time_path.endswith(".date"):
+        day = _record_civil_date(_dict_or_empty(data_point.get(spec.payload_key)))
+        if day is not None:
+            return f"{data_type}:{source.get('platform')}:{day.isoformat()}"
+    device = _dict_or_empty(source.get("device"))
+    unlabelled_device = {key: value for key, value in device.items() if key != "displayName"}
+    unlabelled = data_point | {"dataSource": source | {"device": unlabelled_device}}
+    return f"{data_type}:{_content_hash(unlabelled)}"
 
 
 def _normalized_exists(session: Session, raw_record_id: str, storage: str) -> bool:

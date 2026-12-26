@@ -18,13 +18,13 @@ from app.models import (
     Workout,
 )
 from app.services.apple_health_mapping import (
-    APPLE_HEALTH_PLATFORM,
     NIGHTLY_WINDOW_METRICS,
 )
 from app.services.body_metrics import current_body
 from app.services.detail_payloads import average, band
 from app.services.health_dates import date_range, get_or_create_profile, local_date_for_profile
 from app.services.hrv import (
+    APPLE_HEALTH_PLATFORM,
     HRV_METRIC,
     RMSSD,
     RMSSD_CALIBRATION_WINDOW_DAYS,

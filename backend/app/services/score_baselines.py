@@ -12,9 +12,8 @@ import numpy as np
 
 from app.core.security import aware
 from app.models import DailyBaseline, DailyContext
-from app.services.apple_health_mapping import APPLE_HEALTH_PLATFORM
 from app.services.health_dates import parse_utc_offset
-from app.services.hrv import HRV_METRIC, SDNN
+from app.services.hrv import APPLE_HEALTH_PLATFORM, HRV_METRIC, SDNN
 from app.services.score_data import (
     BASELINE_VERSION,
     SKIN_TEMPERATURE,
