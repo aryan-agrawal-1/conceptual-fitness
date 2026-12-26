@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta, timezone
-from statistics import median
+from statistics import linear_regression, median
 from typing import Literal
 from uuid import UUID
 
@@ -35,7 +35,9 @@ NUTRIENTS = ("calories_kcal", "protein_g", "carbs_g", "fat_g", "fiber_g", "sugar
 FOOD_FIELDS = ("entry_date", "logged_at", "name", "meal", *NUTRIENTS)
 GOAL_FIELDS = ("balance_from_kcal", "balance_to_kcal", "protein_g", "carbs_g", "fat_g")
 MAX_BALANCE = 5_000
-RESTING_DAYS = 14
+BURN_DAYS = 14
+MIN_TREND_DAYS = 7
+MIN_ACTIVE_SPREAD = 100
 WATER_FIELDS = ("entry_date", "logged_at", "amount_ml")
 VALUE_FIELDS = {FoodLog: FOOD_FIELDS, WaterLog: WATER_FIELDS}
 KINDS = {FoodLog: "food", WaterLog: "water"}
@@ -392,31 +394,43 @@ def nutrition_days(session: Session, user_id: str, start: date, end: date) -> li
     ]
 
 
+def estimated_burn(recent: list[tuple[float, float]], active: float) -> float:
+    """The total burned on a day with this much activity, from recent days' active and total calories.
+
+    Totals can rise faster than active calories, because trackers count some of the extra burn as resting.
+    """
+    actives, totals = zip(*recent, strict=True)
+    slope = 1.0
+    if len(recent) >= MIN_TREND_DAYS and max(actives) - min(actives) >= MIN_ACTIVE_SPREAD:
+        slope = min(max(linear_regression(actives, totals).slope, 1.0), 2.0)
+    return median(total - slope * day_active for day_active, total in recent) + slope * active
+
+
 def burned_days(session: Session, user_id: str, start: date, end: date, today: date) -> list[dict]:
     """Calories burned each day.
 
-    Today is an estimate for the whole day: what is usually burned at rest, plus today's activity so far.
+    Today is an estimate for the whole day, from the last two weeks and today's activity so far.
     """
     summaries = {
         day: (total, active)
         for day, total, active in session.execute(
             select(DailySummary.summary_date, DailySummary.total_calories, DailySummary.active_calories).where(
                 DailySummary.user_id == user_id,
-                DailySummary.summary_date.between(min(start, today - timedelta(days=RESTING_DAYS)), today),
+                DailySummary.summary_date.between(min(start, today - timedelta(days=BURN_DAYS)), today),
             )
         )
     }
-    resting = [
-        total - active
+    recent = [
+        (active, total)
         for day, (total, active) in summaries.items()
-        if today - timedelta(days=RESTING_DAYS) <= day < today and total is not None and active is not None
+        if today - timedelta(days=BURN_DAYS) <= day < today and total is not None and active is not None
     ]
     days = []
     for offset in range((end - start).days + 1):
         day = start + timedelta(days=offset)
         burned, active = summaries.get(day, (None, None))
         if day == today:
-            burned = max(median(resting) + (active or 0), burned or 0) if resting else None
+            burned = max(estimated_burn(recent, active or 0), burned or 0) if recent else None
         days.append({"date": day, "burned_kcal": burned, "is_estimate": day == today})
     return days
 

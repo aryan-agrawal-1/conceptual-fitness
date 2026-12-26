@@ -30,7 +30,7 @@ from app.services import sync as sync_service
 from app.services.device_ingestion import active_apple_health_connection
 from app.services.account_export import build_account_export
 from app.services.health_dates import get_or_create_profile, local_date_for_profile
-from app.services.nutrition_storage import nutrition_days
+from app.services.nutrition_storage import estimated_burn, nutrition_days
 from app.services.sync import prepare_historical_backfill, sync_google_health_range
 from tests.google_points import interval
 from tests.test_sync import FakeHealthClient
@@ -205,6 +205,15 @@ def test_burned_calories_estimate_the_rest_of_today(client, session, user) -> No
     session.commit()
 
     assert burned(client, day(2), today) == [(2150, False), (2300, False), (2150, True)]
+
+
+def test_the_burn_estimate_follows_how_total_calories_rise_with_activity() -> None:
+    rising = [(active, 1900 + 1.4 * active) for active in range(100, 800, 100)]
+    assert estimated_burn(rising, 500) == pytest.approx(2600)
+    assert estimated_burn(rising[:3], 200) == pytest.approx(2180)
+    assert estimated_burn([(150, 2150)] * 10, 400) == 2400
+    falling = [(active, 2500 - active) for active in range(100, 800, 100)]
+    assert estimated_burn(falling, 400) == pytest.approx(2100)
 
 
 def test_goals_can_be_removed_from_a_day_on(client) -> None:
