@@ -254,7 +254,7 @@ async def test_google_food_and_water_are_imported(session, user, client) -> None
     google = await sync_google(session, connection, google_food(), google_water())
 
     assert google.sent("data_type") == ["nutrition-log", "hydration-log"]
-    assert 'hydration_log.interval.civil_start_time >= "2026-12-20T00:00:00"' in google.calls[1]["filter_expr"]
+    assert 'hydration_log.interval.civil_start_time >= "2026-12-13T00:00:00"' in google.calls[1]["filter_expr"]
     logged, drink = feed(client)["changes"]
     assert logged["value"] == {
         "entry_date": "2026-12-20", "logged_at": "2026-12-20T12:00:00Z", "name": "Bean chilli",
@@ -281,6 +281,37 @@ async def test_google_edits_and_deletions_reach_the_same_log(session, user, clie
     cursor = feed(client)["cursor"]
     await sync_google(session, connection, google_food("kept", kcal=350), google_water())
     assert feed(client, cursor)["changes"] == []
+
+
+@pytest.mark.asyncio
+async def test_food_changed_in_google_within_a_week_is_picked_up(session, user, client) -> None:
+    connection = google_connection(session, user)
+    eaten, today = DAY - timedelta(days=7), DAY
+
+    async def sync_today(*foods) -> FakeHealthClient:
+        google = FakeHealthClient(lambda call: [([
+            food for food in foods
+            if call["data_type"] == "nutrition-log" and f'>= "{eaten}T00:00:00"' in call["filter_expr"]
+        ], None)])
+        await sync_google_health_range(
+            session, account=connection, start=today - timedelta(days=1), end=today, client=google,
+            data_types=("exercise", "nutrition-log", "hydration-log"),
+        )
+        return google
+
+    def late_food(**values) -> dict:
+        return google_food(interval=interval(eaten, "12:00:00", "12:01:00"), **values)
+
+    google = await sync_today(late_food())
+    assert day_of(client, eaten)["totals"]["calories_kcal"] == 320
+    assert google.calls[0]["data_type"] == "exercise"
+    assert f'>= "{today - timedelta(days=1)}T00:00:00"' in google.calls[0]["filter_expr"]
+
+    await sync_today(late_food(kcal=400))
+    assert day_of(client, eaten)["totals"]["calories_kcal"] == 400
+
+    await sync_today()
+    assert not day_of(client, eaten)["is_known"]
 
 
 @pytest.mark.asyncio

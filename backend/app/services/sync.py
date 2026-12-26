@@ -194,7 +194,10 @@ async def sync_google_health_range(
                 access_token=access_token,
                 spec=spec,
                 cursor=cursor,
-                bounds=TypeSyncBounds(start=start, end=end),
+                bounds=TypeSyncBounds(
+                    start=start if historical_cursor else min(start, end - timedelta(days=spec.recheck_days)),
+                    end=end,
+                ),
                 resume_running=cursor.status == SyncStatus.running or historical_cursor is not None,
             )
             source.align_bounds_to_cursor(sync_now)
