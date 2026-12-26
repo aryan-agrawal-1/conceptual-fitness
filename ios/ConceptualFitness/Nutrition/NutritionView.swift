@@ -398,7 +398,7 @@ private struct NutritionTrend: View {
                         .frame(maxWidth: .infinity, minHeight: hasLogs ? 200 : nil)
                     if hasLogs {
                         // Keeps the card as tall as it is for the other amounts, so the choices stay in place.
-                        ChartReadout(title: " ", subtitle: " ", value: " ").accessibilityHidden(true)
+                        ChartReadout(title: "Yesterday", subtitle: "0 g average before today", value: "0 g").hidden()
                     }
                 } else {
                     chart(points)

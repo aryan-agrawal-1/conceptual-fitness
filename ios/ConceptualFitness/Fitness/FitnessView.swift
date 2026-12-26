@@ -27,6 +27,10 @@ private struct FitnessHomeView: View {
         _weekStore = StateObject(wrappedValue: FitnessWeekStore(authStore: authStore, userID: userID))
     }
 
+    /// How far up the scene ends when the clock turns dark. The dark Start button follows the scene, so the clock
+    /// stays white until that has passed too.
+    private var clockSwitchHeight: CGFloat { store.draft == nil ? -25 : 45 }
+
     var body: some View {
         ZStack {
             AppBackground()
@@ -35,7 +39,9 @@ private struct FitnessHomeView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         FitnessHero(week: weekStore.week)
                             .padding(.bottom, -18)
-                            .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 110 } action: { sceneBehindStatusBar = $0 }
+                            .onGeometryChange(for: Bool.self) { [clockSwitchHeight] in
+                                $0.frame(in: .global).maxY > clockSwitchHeight
+                            } action: { sceneBehindStatusBar = $0 }
                         if let draft = store.draft {
                             resumeCard(draft)
                         } else {
@@ -57,7 +63,6 @@ private struct FitnessHomeView: View {
                 await store.refresh()
                 await week
             }
-            .hidesTopScrollEdge(sceneBehindStatusBar)
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
