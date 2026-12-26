@@ -421,7 +421,7 @@ private struct NutritionTrend: View {
     }
 
     private func text(_ value: Double?) -> String {
-        guard let value else { return "Not logged" }
+        guard let value else { return "No amount" }
         let unit = metric.nutrient?.unit ?? units.volumeSymbol
         return "\(wholeNumberText(value)) \(unit)"
     }

@@ -70,7 +70,7 @@ struct NutritionHero: View {
     private static let fade: CGFloat = 44
     private static let floor: CGFloat = 32
     private static let spare: CGFloat = 24
-    private static let headroom: CGFloat = 30
+    private static let headroom: CGFloat = 34
 
     private var pour: NutritionPour {
         NutritionPour(day: day, usualCalories: usualCalories, hidesNumbers: hidesNumbers)
@@ -180,7 +180,7 @@ struct NutritionHero: View {
                 Text("Protein, carbs and fat not listed")
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.6)
+                    .minimumScaleFactor(0.5)
                     .padding(.top, 4)
                     .frame(height: heights[0])
             }
@@ -248,7 +248,7 @@ private struct NutritionPourScene: View {
                     .offset(y: sin(time * 0.9) * 2)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, 40)
-                    .offset(y: NutritionGarnish.size / 2 - surface - 8)
+                    .offset(y: NutritionGarnish.size / 2 - surface - 4)
                 ForEach(Self.colors.indices, id: \.self) { index in
                     let wave = Self.waves[index]
                     let level = heights[index] > 0 ? floor + heights[index...].reduce(0, +) : 0
