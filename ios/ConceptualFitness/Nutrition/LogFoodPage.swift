@@ -263,6 +263,8 @@ struct LogFoodPage: View {
             Button { path.append(.search) } label: {
                 Label("Search foods", systemImage: "magnifyingglass")
                     .foregroundStyle(HealthTheme.secondaryInk)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .padding(.horizontal, 16)
                     .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                     .panelSurface(cornerRadius: 25)
