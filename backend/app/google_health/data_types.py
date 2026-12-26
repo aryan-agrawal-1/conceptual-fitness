@@ -34,6 +34,8 @@ class DataTypeSpec:
     resume_page_tokens: bool = True
     use_timestamp_cursor: bool = False
     prune_missing: bool = False
+    # How many days before the end each sync rereads, for entries people add or change days later.
+    recheck_days: int = 0
     optional_scope: str | None = None
 
 
@@ -141,6 +143,7 @@ SPECS = (
         CIVIL_START,
         fail_sync_on_error=False,
         prune_missing=True,
+        recheck_days=7,
         optional_scope=NUTRITION_SCOPE,
     ),
     _spec(
@@ -151,6 +154,7 @@ SPECS = (
         CIVIL_START,
         fail_sync_on_error=False,
         prune_missing=True,
+        recheck_days=7,
         optional_scope=NUTRITION_SCOPE,
     ),
     _spec("blood-glucose", "blood_glucose", "sample", "mg_dl", PHYSICAL_TIME, fail_sync_on_error=False),
