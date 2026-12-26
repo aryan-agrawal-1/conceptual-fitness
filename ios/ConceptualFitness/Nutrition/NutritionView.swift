@@ -14,6 +14,7 @@ struct NutritionView: View {
     @State private var selectedDate: String?
     @State private var sheet: NutritionSheet?
     @State private var heroBehindBar = true
+    @State private var heroBehindClock = true
     @State private var isAtTop = true
 
     private static let sectionSpacing: CGFloat = 28
@@ -41,8 +42,9 @@ struct NutritionView: View {
                 .padding(.bottom, 32)
             }
             .refreshable { await refresh() }
-            .hidesTopScrollEdge(isAtTop)
+            .hidesTopScrollEdge(heroBehindBar)
             .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top < 4 } action: { isAtTop = $1 }
+            .overlay(alignment: .top) { statusBarShade }
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
@@ -81,6 +83,26 @@ struct NutritionView: View {
         Image(systemName: symbol).foregroundStyle(heroBehindBar ? .white : HealthTheme.ink)
     }
 
+    private var shadesStatusBar: Bool { heroBehindClock && !isAtTop }
+
+    private var statusBarShade: some View {
+        Rectangle()
+            .fill(.thinMaterial)
+            .environment(\.colorScheme, .dark)
+            .mask {
+                LinearGradient(
+                    stops: [.init(color: .black, location: 0.45), .init(color: .clear, location: 0.7)],
+                    startPoint: .top, endPoint: .bottom
+                )
+            }
+            .ignoresSafeArea(edges: .top)
+            .frame(height: 0)
+            .opacity(shadesStatusBar ? 1 : 0)
+            .animation(.easeOut(duration: 0.2), value: shadesStatusBar)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
     private var hero: some View {
         NutritionHero(
             day: day, date: date, today: store.today, usualCalories: store.usualCalories(before: date),
@@ -89,6 +111,7 @@ struct NutritionView: View {
         )
         .padding(.bottom, -18)
         .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 130 } action: { heroBehindBar = $0 }
+        .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 60 } action: { heroBehindClock = $0 }
     }
 
     private func status(_ message: String) -> some View {
