@@ -8,6 +8,8 @@ enum NutritionPalette {
     static let honey = Color(light: 0xF5B23E, dark: 0x94610F)
     static let layerInk = Color(light: 0x3A0F16, dark: 0xFFFFFF)
     static let selectedDay = Color(hex: 0x6B2360)
+    static let honeyBar = Color(light: 0xD98E12, dark: 0xE0A23A)
+    static let coralBar = Color(light: 0xE0604F, dark: 0xF08373)
     static let accent = Color(light: 0xC93A7C, dark: 0xE0609A)
     static let peel = Color(light: 0xF08A1D, dark: 0xB06A18)
     static let flesh = Color(light: 0xFBA93A, dark: 0xC98330)
@@ -60,15 +62,15 @@ struct NutritionHero: View {
     @Environment(\.profileUnits) private var units
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .title2) private var labelHeight: CGFloat = 46
-    @ScaledMetric(relativeTo: .largeTitle) private var valueSize: CGFloat = 48
+    @ScaledMetric(relativeTo: .title2) private var labelHeight: CGFloat = 28
+    @ScaledMetric(relativeTo: .largeTitle) private var valueSize: CGFloat = 40
 
     static let sideInset: CGFloat = 16
     private static let overscroll: CGFloat = 600
     private static let fade: CGFloat = 44
-    private static let floor: CGFloat = 40
-    private static let spare: CGFloat = 80
-    private static let headroom: CGFloat = 52
+    private static let floor: CGFloat = 32
+    private static let spare: CGFloat = 24
+    private static let headroom: CGFloat = 30
 
     private var pour: NutritionPour {
         NutritionPour(day: day, usualCalories: usualCalories, hidesNumbers: hidesNumbers)
@@ -79,7 +81,7 @@ struct NutritionHero: View {
         VStack(alignment: .leading, spacing: 0) {
             summary
                 .padding(.top, typeSize.isAccessibilitySize ? 8 : -36)
-            week.padding(.top, 14)
+            week.padding(.top, 10)
             layers(heights)
                 .frame(height: labelHeight * 3 + Self.spare + Self.headroom, alignment: .bottom)
                 .padding(.bottom, Self.floor)
@@ -177,9 +179,9 @@ struct NutritionHero: View {
             if pour.isUnlisted {
                 Text("Protein, carbs and fat not listed")
                     .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
+                    .lineLimit(1)
                     .minimumScaleFactor(0.6)
-                    .padding(.top, 6)
+                    .padding(.top, 4)
                     .frame(height: heights[0])
             }
             ForEach(Array(Nutrient.macros.enumerated()), id: \.element) { index, nutrient in
@@ -187,7 +189,7 @@ struct NutritionHero: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         if !hidesNumbers {
                             Text(amount)
-                                .font(.system(.title2, design: .rounded, weight: .bold))
+                                .font(.system(.headline, design: .rounded, weight: .bold))
                                 .monospacedDigit()
                                 .contentTransition(.numericText())
                         }
@@ -196,7 +198,7 @@ struct NutritionHero: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                     .foregroundStyle(index == 0 ? .white : NutritionPalette.layerInk)
-                    .padding(.top, 6)
+                    .padding(.top, 4)
                     .frame(height: heights[index])
                     .accessibilityElement(children: .combine)
                 }
@@ -239,7 +241,7 @@ private struct NutritionPourScene: View {
     var body: some View {
         SceneTimeline(restingTime: Self.restingTime) { time in
             ZStack(alignment: .bottom) {
-                NutritionWave(level: surface + 7, time: time, cycles: 1.3, phase: 1, speed: 0.4)
+                NutritionWave(level: surface + 5, time: time, cycles: 1.3, phase: 1, speed: 0.4)
                     .fill(NutritionPalette.berry.opacity(0.45))
                 NutritionGarnish()
                     .rotationEffect(.degrees(sin(time * 0.7) * 3))
@@ -260,7 +262,7 @@ private struct NutritionPourScene: View {
 
     private func bubbles(time: Double) -> some View {
         Canvas(rendersAsynchronously: true) { context, size in
-            for bubble in 0..<24 {
+            for bubble in 0..<16 {
                 let climb = (time * (0.03 + 0.03 * sceneNoise(bubble, 1)) + sceneNoise(bubble, 2)).truncatingRemainder(dividingBy: 1)
                 let across = 0.36 + 0.62 * sceneNoise(bubble, 3)
                 let radius = 1.5 + 3 * sceneNoise(bubble, 4)
@@ -290,7 +292,7 @@ private struct NutritionWave: Shape {
         path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
         for x in stride(from: 0, through: rect.width + 6, by: 6) {
             let turn = x / rect.width * 2 * .pi * cycles
-            let swell = 6 * sin(turn + phase + time * speed) + 2.4 * sin(turn * 2.1 + phase * 1.7 - time * speed * 0.8)
+            let swell = 3.5 * sin(turn + phase + time * speed) + 1.4 * sin(turn * 2.1 + phase * 1.7 - time * speed * 0.8)
             path.addLine(to: CGPoint(x: rect.minX + x, y: rect.maxY - level + swell))
         }
         path.addLine(to: CGPoint(x: rect.maxX + 6, y: rect.maxY))
@@ -301,19 +303,19 @@ private struct NutritionWave: Shape {
 
 /// A slice of orange with a leaf, floating on the surface.
 private struct NutritionGarnish: View {
-    static let size: CGFloat = 72
-    private static let leafWidth: CGFloat = 30
+    static let size: CGFloat = 48
+    private static let leafWidth: CGFloat = 24
 
     var body: some View {
         Canvas { context, size in
-            drawLeaf(in: context, base: CGPoint(x: 8, y: size.height / 2 + 4))
+            drawLeaf(in: context, base: CGPoint(x: 6, y: size.height / 2 + 4))
             drawSlice(in: context, center: CGPoint(x: size.width - Self.size / 2, y: size.height / 2), radius: Self.size / 2 - 2)
         }
         .frame(width: Self.size + Self.leafWidth, height: Self.size)
     }
 
     private func drawLeaf(in context: GraphicsContext, base: CGPoint) {
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: base.x + x, y: base.y + y) }
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: base.x + x * 0.75, y: base.y + y * 0.75) }
         var leaf = Path()
         leaf.move(to: point(0, 0))
         leaf.addCurve(to: point(22, -32), control1: point(-4, -18), control2: point(6, -30))

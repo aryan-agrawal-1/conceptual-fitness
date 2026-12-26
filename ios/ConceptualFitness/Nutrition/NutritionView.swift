@@ -344,8 +344,31 @@ private struct NutritionTrend: View {
     private enum Metric: String, CaseIterable, Identifiable {
         case calories = "Calories"
         case protein = "Protein"
+        case carbs = "Carbs"
+        case fat = "Fat"
         case water = "Water"
+
         var id: Self { self }
+
+        /// Nil for water, which is not part of a food.
+        var nutrient: Nutrient? {
+            switch self {
+            case .calories: .calories
+            case .protein: .protein
+            case .carbs: .carbs
+            case .fat: .fat
+            case .water: nil
+            }
+        }
+
+        var color: Color {
+            switch self {
+            case .calories, .protein: NutritionPalette.accent
+            case .carbs: NutritionPalette.coralBar
+            case .fat: NutritionPalette.honeyBar
+            case .water: HealthTheme.color(for: .activity)
+            }
+        }
     }
 
     @ObservedObject var store: NutritionStore
@@ -387,11 +410,8 @@ private struct NutritionTrend: View {
 
     private func value(on date: String) -> Double? {
         let day = store.day(date)
-        switch metric {
-        case .calories: return day.total(.calories)
-        case .protein: return day.total(.protein)
-        case .water: return day.waterMl.map(units.volume)
-        }
+        guard let nutrient = metric.nutrient else { return day.waterMl.map(units.volume) }
+        return day.total(nutrient)
     }
 
     private func average(_ points: [MetricBarPoint]) -> String {
@@ -402,12 +422,12 @@ private struct NutritionTrend: View {
 
     private func text(_ value: Double?) -> String {
         guard let value else { return "Not logged" }
-        let unit = metric == .water ? units.volumeSymbol : metric == .protein ? Nutrient.protein.unit : Nutrient.calories.unit
+        let unit = metric.nutrient?.unit ?? units.volumeSymbol
         return "\(wholeNumberText(value)) \(unit)"
     }
 
     private var style: MetricBarStyle {
-        let color = metric == .water ? HealthTheme.color(for: .activity) : NutritionPalette.accent
+        let color = metric.color
         return MetricBarStyle(
             yAxisWidth: 38, barWidth: 8...24, color: { _, _ in color }, defaultReadout: \.latest,
             text: text, tickText: compactNumberText
