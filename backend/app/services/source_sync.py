@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -19,7 +20,7 @@ from app.models import (
     SyncStatus,
     UserProfile,
 )
-from app.services.health_dates import timezone_for_profile
+from app.services.health_dates import date_range, timezone_for_profile
 from app.services.metric_rollups import (
     HIGH_VOLUME_DATA_TYPES,
     HighVolumeRecord,
@@ -170,28 +171,18 @@ class SourceSync:
         spec, bounds = self.spec, self.bounds
         is_high_volume = spec.data_type in HIGH_VOLUME_DATA_TYPES
         stores_whole_chunk = is_high_volume or spec.prune_missing
-        chunks = (
-            _timestamp_chunks(bounds.start_at, bounds.end_at, chunk_days=spec.chunk_days)
-            if bounds.uses_timestamp
-            else [(bounds.start, bounds.end)]
-        )
+        if bounds.uses_timestamp:
+            chunks = _timestamp_chunks(bounds.start_at, bounds.end_at, chunk_days=spec.chunk_days)
+        elif is_high_volume:
+            chunks = [(day, day) for day in date_range(bounds.start, bounds.end)]
+        else:
+            chunks = [(bounds.start, bounds.end)]
         for chunk_start, chunk_end in chunks:
             if self._chunk_is_complete(chunk_end):
                 continue
             first_day, last_day = _bound_date(chunk_start), _bound_date(chunk_end)
             chunk_points: list[Point] = []
-            async for points, next_page_token in self.client.iter_data_point_pages_with_tokens(
-                spec.data_type,
-                self.access_token,
-                filter_expr=_filter_for_range(
-                    spec.filter_time_path,
-                    self._range_start(chunk_start),
-                    self._range_end(chunk_end),
-                ),
-                prefer_reconcile=spec.prefer_reconcile,
-                page_size=spec.page_size,
-                page_token=self._saved_page_token(chunk_start, chunk_end),
-            ):
+            async for points, next_page_token in self._listed_pages(chunk_start, chunk_end):
                 self.records_seen += len(points)
                 if stores_whole_chunk:
                     chunk_points.extend(points)
@@ -213,6 +204,47 @@ class SourceSync:
                     self._prune_missing_records(chunk_points, first_day, last_day)
             self.advance_cursor(bounds.start_at, chunk_end)
             self._save_cursor(page_token=None)
+
+    async def _listed_pages(
+        self, chunk_start: Bound, chunk_end: Bound
+    ) -> AsyncIterator[tuple[list[Point], str | None]]:
+        start, end = self._range_start(chunk_start), self._range_end(chunk_end)
+        if self.spec.prefer_reconcile:
+            page_token = self._saved_page_token(chunk_start, chunk_end)
+            async for page in self._pages(start, end, page_token):
+                yield page
+        else:
+            yield await self._complete_listing(start, end), None
+
+    async def _complete_listing(self, start: datetime, end: datetime) -> list[Point]:
+        """Lists every point in a range, as long as each request fits on one page.
+
+        Google leaves points out of a listing that it splits into pages, unless it is reconciled.
+        """
+        pages = self._pages(start, end)
+        points, next_page_token = await anext(pages, ([], None))
+        await pages.aclose()
+        if next_page_token is None:
+            return points
+        middle = _middle(start, end, whole_days=self.spec.filter_time_path.endswith(".date"))
+        if middle is None:
+            raise RuntimeError(f"Google splits the shortest range of {self.spec.data_type} into pages")
+        return [
+            *await self._complete_listing(start, middle),
+            *await self._complete_listing(middle, end),
+        ]
+
+    def _pages(
+        self, start: datetime, end: datetime, page_token: str | None = None
+    ) -> AsyncGenerator[tuple[list[Point], str | None]]:
+        return self.client.iter_data_point_pages_with_tokens(
+            self.spec.data_type,
+            self.access_token,
+            filter_expr=_filter_for_range(self.spec.filter_time_path, start, end),
+            prefer_reconcile=self.spec.prefer_reconcile,
+            page_size=self.spec.page_size,
+            page_token=page_token,
+        )
 
     def _synced_range(self) -> tuple[Bound | None, Bound | None]:
         if self.bounds.uses_timestamp:
@@ -328,6 +360,13 @@ def _timestamp_chunks(
         chunks.append((start, chunk_end))
         start = chunk_end
     return chunks
+
+
+def _middle(start: datetime, end: datetime, *, whole_days: bool) -> datetime | None:
+    middle = (start + (end - start) / 2).replace(second=0, microsecond=0)
+    if whole_days:
+        middle = middle.replace(hour=0, minute=0)
+    return middle if start < middle < end else None
 
 
 def _filter_for_range(filter_time_path: str, start: datetime, end: datetime) -> str:

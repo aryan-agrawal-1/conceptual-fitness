@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+APPLE_HEALTH_PLATFORM = "APPLE_HEALTH"
 HRV_METRIC = "heart_rate_variability"
 RMSSD = "rmssd"
 SDNN = "sdnn"
@@ -10,7 +11,7 @@ HRV_PAYLOAD_FIELDS = (
     ("averageHeartRateVariabilityMilliseconds", RMSSD),
     ("standardDeviationMilliseconds", SDNN),
 )
-APPROVED_HRV_PLATFORMS = {"FITBIT", "APPLE_HEALTH"}
+APPROVED_HRV_PLATFORMS = {"FITBIT", APPLE_HEALTH_PLATFORM}
 RMSSD_CALIBRATED_NIGHTS = 28
 RMSSD_CALIBRATION_WINDOW_DAYS = 60
 

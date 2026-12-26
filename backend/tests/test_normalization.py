@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
+from importlib import import_module
 
 import pytest
 from sqlalchemy import select
 
+from app.db.session import engine
 from app.models import (
     DailySummary,
     HealthConnection,
@@ -23,6 +25,7 @@ from app.services.metric_rollups import (
     replace_high_volume_rollups,
 )
 from app.services.normalization import (
+    _content_hash,
     high_volume_records_for_points,
     upsert_raw_and_normalized,
 )
@@ -277,6 +280,50 @@ def test_cleanup_high_volume_storage_retains_recent_hourly_activity_rollups(
     ]
 
 
+def test_cleanup_keeps_nightly_oxygen_and_removes_detailed_readings(session, account) -> None:
+    month_ago = DAY - timedelta(days=30)
+    records = {}
+    for data_type, metric in (
+        ("daily-oxygen-saturation", "oxygen_saturation"),
+        ("HKQuantityTypeIdentifierOxygenSaturation", "oxygen_saturation"),
+        ("oxygen-saturation", "oxygen_saturation"),
+        ("heart-rate-variability", "heart_rate_variability"),
+        ("heart-rate", "heart_rate"),
+    ):
+        raw = RawHealthRecord(
+            user_id=account.user_id,
+            connection_id=account.id,
+            data_type=data_type,
+            source_record_id=data_type,
+            civil_date=month_ago,
+            raw_json={},
+            content_hash=data_type,
+        )
+        session.add(raw)
+        session.flush()
+        records[raw.id] = data_type
+        session.add(
+            MetricSample(
+                user_id=account.user_id,
+                raw_record_id=raw.id,
+                metric=metric,
+                observed_at=at(3) - timedelta(days=30),
+                civil_date=month_ago,
+                value=96,
+                unit="percent",
+            )
+        )
+    session.commit()
+
+    cleanup_high_volume_storage(session, today=DAY)
+    session.commit()
+
+    assert {records[sample.raw_record_id] for sample in session.scalars(select(MetricSample))} == {
+        "daily-oxygen-saturation",
+        "HKQuantityTypeIdentifierOxygenSaturation",
+    }
+
+
 def test_daily_summary_prefers_daily_derived_samples(session, account) -> None:
     for data_type, value in (("oxygen-saturation", 50), ("daily-oxygen-saturation", 96.4)):
         raw = RawHealthRecord(
@@ -303,6 +350,101 @@ def test_daily_summary_prefers_daily_derived_samples(session, account) -> None:
         )
 
     assert rebuilt_summary(session, account).oxygen_saturation == 96.4
+
+
+def resting_heart_rate(bpm: int, device: dict | None) -> dict:
+    return {
+        "dataSource": {"platform": "FITBIT"} | ({"device": device} if device else {}),
+        "dailyRestingHeartRate": {**civil(DAY), "beatsPerMinute": bpm},
+    }
+
+
+def hrv_reading(clock: str, device_name: str, milliseconds: int = 48) -> dict:
+    return {
+        "dataSource": {"platform": "FITBIT", "device": {"displayName": device_name}},
+        "heartRateVariability": {
+            "sampleTime": sample_time(DAY, clock),
+            "rootMeanSquareOfSuccessiveDifferencesMilliseconds": milliseconds,
+        },
+    }
+
+
+def store_points(session, account, data_type: str, *points: dict) -> None:
+    for point in points:
+        upsert_raw_and_normalized(session, account=account, data_type=data_type, data_point=point)
+    session.commit()
+
+
+def test_a_renamed_or_revised_daily_reading_replaces_the_earlier_one(session, account) -> None:
+    store_points(
+        session,
+        account,
+        "daily-resting-heart-rate",
+        resting_heart_rate(58, None),
+        resting_heart_rate(58, {"displayName": "Old name"}),
+        resting_heart_rate(56, {"displayName": "New name"}),
+    )
+
+    assert only(session, RawHealthRecord).source_device == "New name"
+    assert only(session, MetricSample).value == 56
+
+
+def test_daily_readings_from_two_platforms_both_stay(session, account) -> None:
+    other = resting_heart_rate(61, None) | {"dataSource": {"platform": "HEALTH_KIT"}}
+    store_points(session, account, "daily-resting-heart-rate", resting_heart_rate(58, None), other)
+
+    assert len(session.scalars(select(RawHealthRecord)).all()) == 2
+
+
+def test_a_renamed_device_does_not_repeat_readings_within_a_day(session, account) -> None:
+    store_points(
+        session,
+        account,
+        "heart-rate-variability",
+        hrv_reading("02:00:00", "Old name"),
+        hrv_reading("02:00:00", "New name"),
+        hrv_reading("02:05:00", "New name"),
+    )
+
+    times = sorted(sample.observed_at.minute for sample in session.scalars(select(MetricSample)))
+    assert times == [0, 5]
+
+
+def test_migration_keeps_the_newest_copy_of_each_reading(session, account, monkeypatch) -> None:
+    readings = {
+        "daily-resting-heart-rate": [
+            resting_heart_rate(58, None),
+            resting_heart_rate(56, {"displayName": "New name"}),
+        ],
+        "heart-rate-variability": [
+            hrv_reading("02:00:00", "Old name"),
+            hrv_reading("02:00:00", "New name"),
+            hrv_reading("02:05:00", "New name"),
+        ],
+    }
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "app.services.normalization._unnamed_record_id",
+            lambda data_type, point: f"{data_type}:{_content_hash(point)}",
+        )
+        for data_type, points in readings.items():
+            store_points(session, account, data_type, *points)
+    store_points(session, account, "weight", {"name": "weights/1", "weight": {"weightGrams": 70000}})
+    assert len(session.scalars(select(RawHealthRecord)).all()) == 6
+    migration = import_module("migrations.versions.0038_unnamed_google_readings")
+
+    for _ in range(2):
+        with engine.begin() as bind:
+            migration.keep_one_record_of_each_reading(bind)
+
+    session.expire_all()
+    kept = session.scalars(select(RawHealthRecord)).all()
+    assert len(kept) == 4
+    assert {record.source_device for record in kept} == {"New name", None}
+    assert sorted(sample.value for sample in session.scalars(select(MetricSample))) == [48, 48, 56]
+    for data_type, points in readings.items():
+        store_points(session, account, data_type, points[-1])
+    assert len(session.scalars(select(RawHealthRecord)).all()) == 4
 
 
 def test_unchanged_raw_record_with_missing_normalized_row_is_rebuilt(session, ingest) -> None:

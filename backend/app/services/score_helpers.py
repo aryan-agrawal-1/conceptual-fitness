@@ -12,6 +12,7 @@ from app.services.score_data import (
     SCORE_VERSIONS,
     ScoreData,
     cached_during_rebuild,
+    source_name,
 )
 
 
@@ -107,7 +108,7 @@ def _sleep_source_signature(data: ScoreData, sleep: SleepSession) -> tuple[str, 
     if record is None:
         return None
     connection_id, platform, device = record
-    return connection_id, ":".join(filter(None, (platform, device))) or "google_health"
+    return connection_id, source_name(platform, device)
 
 
 def _sleep_efficiency(sleep: SleepSession) -> float | None:

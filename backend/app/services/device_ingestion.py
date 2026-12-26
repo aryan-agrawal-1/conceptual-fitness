@@ -22,7 +22,6 @@ from app.models import (
     User,
 )
 from app.services.apple_health_mapping import (
-    APPLE_HEALTH_PLATFORM,
     DATED_BY_END,
     ROLLUP_DATA_TYPES,
     SAMPLE_MAPPINGS,
@@ -31,6 +30,7 @@ from app.services.apple_health_mapping import (
     normalize_apple_sample,
 )
 from app.services.health_dates import get_or_create_profile, local_date_for_profile
+from app.services.hrv import APPLE_HEALTH_PLATFORM
 from app.services.normalization import _content_hash, remove_normalized_records
 from app.services.nutrition_import import (
     APPLE_NUTRITION_TYPES,

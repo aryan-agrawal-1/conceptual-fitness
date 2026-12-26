@@ -44,6 +44,7 @@ EPHEMERAL_RAW_DATA_TYPES = HIGH_VOLUME_DATA_TYPES | {
     "heart-rate-variability",
 }
 EPHEMERAL_INTERVAL_METRICS = HIGH_VOLUME_METRICS | {"active_zone_minutes"}
+INTRADAY_SAMPLE_DATA_TYPES = {"heart-rate-variability", "oxygen-saturation"}
 RAW_RECORD_RETENTION_DAYS = 2
 HEART_RATE_MINUTE_RETENTION_DAYS = 14
 ACTIVITY_HOURLY_RETENTION_DAYS = 90
@@ -117,14 +118,21 @@ def replace_high_volume_rollups(
 
     _delete_buckets(session, MetricMinuteRollup, user_id, metric, bucket_start, bucket_end)
     if metric in MINUTE_ROLLUP_METRICS:
-        _insert_buckets(session, MetricMinuteRollup, _minute_aggregates(user_id, records, zone))
+        minutes = [
+            minute
+            for minute in _minute_aggregates(user_id, records, zone)
+            if bucket_start <= minute.bucket_start < bucket_end
+        ]
+        _insert_buckets(session, MetricMinuteRollup, minutes)
     if metric in HOURLY_ROLLUP_METRICS:
         # Hours used to start on the UTC hour. In a half-hour time zone the last of those
         # overlaps the first local hour, so clear it as well.
-        first_overlap = _floor(range_start, HOUR, zone) - HOUR + timedelta(microseconds=1)
+        first_hour = _floor(range_start, HOUR, zone)
+        first_overlap = first_hour - HOUR + timedelta(microseconds=1)
         hour_end = _ceil(range_end, HOUR, zone)
         _delete_buckets(session, MetricHourlyRollup, user_id, metric, first_overlap, hour_end)
-        _insert_buckets(session, MetricHourlyRollup, _hourly_aggregates(user_id, records, zone))
+        hours = _hourly_aggregates(user_id, records, zone, first=first_hour, last=hour_end - HOUR)
+        _insert_buckets(session, MetricHourlyRollup, hours)
 
     if metric in HOURLY_ROLLUP_METRICS | MINUTE_ROLLUP_METRICS:
         model = MetricHourlyRollup if metric in HOURLY_ROLLUP_METRICS else MetricMinuteRollup
@@ -140,17 +148,18 @@ def cleanup_high_volume_storage(session: Session, *, today: date) -> dict[str, i
     minute_cutoff = today - timedelta(days=HEART_RATE_MINUTE_RETENTION_DAYS)
     hourly_cutoff = today - timedelta(days=ACTIVITY_HOURLY_RETENTION_DAYS)
     baseline_cutoff = today - timedelta(days=BASELINE_RETENTION_DAYS)
-    expired_hrv_records = select(RawHealthRecord.id).where(
-        RawHealthRecord.data_type == "heart-rate-variability",
+    # Nightly readings share these metrics, and scores need them, so only the intraday records expire.
+    expired_intraday_records = select(RawHealthRecord.id).where(
+        RawHealthRecord.data_type.in_(INTRADAY_SAMPLE_DATA_TYPES),
         RawHealthRecord.civil_date < raw_cutoff,
     )
     deletions = {
         "metric_samples": delete(MetricSample).where(
-            MetricSample.metric.in_(HIGH_VOLUME_METRICS),
+            MetricSample.metric.in_(HIGH_VOLUME_METRICS - {"oxygen_saturation"}),
             MetricSample.civil_date < raw_cutoff,
         ),
-        "intraday_hrv_samples": delete(MetricSample).where(
-            MetricSample.raw_record_id.in_(expired_hrv_records)
+        "intraday_samples": delete(MetricSample).where(
+            MetricSample.raw_record_id.in_(expired_intraday_records)
         ),
         "metric_intervals": delete(MetricInterval).where(
             MetricInterval.metric.in_(EPHEMERAL_INTERVAL_METRICS),
@@ -185,11 +194,27 @@ def _minute_aggregates(
 
 
 def _hourly_aggregates(
-    user_id: str, records: list[HighVolumeRecord], zone: tzinfo
+    user_id: str,
+    records: list[HighVolumeRecord],
+    zone: tzinfo,
+    *,
+    first: datetime,
+    last: datetime,
 ) -> list[_Aggregate]:
+    """Activity that crosses the edge of the range counts in the nearest hour inside it.
+
+    The hours outside belong to other days that may already be saved, and daily totals are the
+    sum of their hours, so nothing can be left out.
+    """
     return _preferred_sources(
         _aggregate_records(
-            user_id, records, lambda record: _bucket_values(record, HOUR, zone), split_sources=True
+            user_id,
+            records,
+            lambda record: [
+                (min(max(hour, first), last), value)
+                for hour, value in _bucket_values(record, HOUR, zone)
+            ],
+            split_sources=True,
         )
     )
 
