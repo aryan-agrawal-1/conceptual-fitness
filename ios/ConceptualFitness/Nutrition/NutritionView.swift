@@ -158,7 +158,7 @@ struct NutritionView: View {
                         .panelSurface(cornerRadius: 16)
                     }
                     .buttonStyle(.pressScale)
-                    .accessibilityLabel("Add \(units.volume(volume).formatted(.number.precision(.fractionLength(0)))) \(units.volumeName) of water")
+                    .accessibilityLabel("Add \(units.volumeNumber(volume)) \(units.volumeName) of water")
                 }
             }
         }
@@ -317,7 +317,7 @@ private struct NutritionEntryRow: View {
     private var amount: String? {
         switch entry {
         case .food(let log): log.value?.caloriesKcal.map(Nutrient.calories.number)
-        case .water(let log): log.value.map { units.volume($0.amountMl).formatted(.number.precision(.fractionLength(0))) }
+        case .water(let log): log.value.map { units.volumeNumber($0.amountMl) }
         }
     }
 
@@ -396,17 +396,69 @@ private struct NutritionTrend: View {
                 if points.latest == nil {
                     Text("Nothing logged in the last 7 days.").secondaryInk(.subheadline)
                 } else {
-                    MetricBarChart(points: points, timeframe: .week, style: style, selectedID: $selectedID)
+                    chart(points)
                         .frame(height: 200)
                         .dynamicTypeSize(...DynamicTypeSize.xLarge)
                     if let selected = points.selected(selectedID, default: \.latest) {
-                        ChartReadout(title: selected.readoutLabel, subtitle: average(points),
+                        ChartReadout(title: selected.readoutLabel, subtitle: goalText(selected) ?? average(points),
                                      value: text(selected.value))
                     }
                 }
             }
             .paddedPanel(16, cornerRadius: 22)
         }
+    }
+
+    /// Bars show how much of a goal was reached. Calories have a range that moves with each day's burn, so with
+    /// that goal they are a line inside a band, like the health metrics that have a usual range.
+    @ViewBuilder private func chart(_ points: [MetricBarPoint]) -> some View {
+        let linePoints = linePoints(points)
+        if linePoints.contains(where: { $0.baselineValue != nil }) {
+            MetricLineChart(
+                points: linePoints,
+                selectedPoint: linePoints.first { $0.id == selectedID } ?? linePoints.latest,
+                timeframe: .week,
+                style: MetricLineStyle(
+                    color: metric.color, band: HealthTheme.color(for: .readiness),
+                    bounds: { points in
+                        let padded = points.paddedBounds(minimumSpan: 400, padding: 0.15)
+                        return (max(padded.lowerBound, 0)...padded.upperBound).roundedOutward(to: 100)
+                    },
+                    text: compactNumberText
+                ),
+                markColor: { _ in metric.color },
+                spokenValue: { text($0) },
+                selectedID: $selectedID
+            )
+        } else {
+            MetricBarChart(points: points, timeframe: .week, style: style, selectedID: $selectedID)
+        }
+    }
+
+    /// Today's goals, so that the whole week is compared with the same ones.
+    private var goals: GoalValue { store.goals(on: store.today) }
+
+    private func calorieRange(on date: String) -> CalorieRange? {
+        metric == .calories ? CalorieRange(goals.balance, burned: store.burned(on: date)) : nil
+    }
+
+    private func linePoints(_ points: [MetricBarPoint]) -> [MetricDisplayPoint] {
+        points.map { point in
+            let range = calorieRange(on: point.id)
+            return MetricDisplayPoint(
+                id: point.id, date: ScoreDateFormatters.date(fromDay: point.id) ?? JournalDay.date(point.id),
+                value: point.value, baselineValue: range.map { ($0.low + $0.high) / 2 },
+                baselineLowerBound: range?.low, baselineUpperBound: range?.high, comparison: nil, sampleCount: 1
+            )
+        }
+    }
+
+    private func goalText(_ point: MetricBarPoint) -> String? {
+        if let range = calorieRange(on: point.id) {
+            return point.value.map(range.status) ?? "Range \(range.text)"
+        }
+        if metric == .calories, goals.balance != nil { return "Calories burned not known" }
+        return metric.nutrient.flatMap { nutrient in goals[nutrient].flatMap(nutrient.text) }.map { "Goal \($0)" }
     }
 
     private var points: [MetricBarPoint] {
@@ -431,13 +483,18 @@ private struct NutritionTrend: View {
     private func text(_ value: Double?) -> String {
         guard let value else { return "No amount" }
         let unit = metric.nutrient?.unit ?? units.volumeSymbol
-        return "\(wholeNumberText(value)) \(unit)"
+        return "\(value.formatted(.number.precision(.fractionLength(0)).grouping(.never))) \(unit)"
     }
 
     private var style: MetricBarStyle {
         let color = metric.color
+        let goal = metric.nutrient.flatMap { goals[$0] }
         return MetricBarStyle(
-            yAxisWidth: 38, barWidth: 8...24, color: { _, _ in color }, defaultReadout: \.latest,
+            yAxisWidth: 38, barWidth: 8...24,
+            goal: goal.map {
+                MetricBarGoal(value: $0, rule: ChartGridRule(color: HealthTheme.ink.opacity(0.4), height: 1.5))
+            },
+            color: { value, _ in color.opacity(goal.map { value >= $0 } ?? true ? 1 : 0.6) }, defaultReadout: \.latest,
             text: text, tickText: compactNumberText
         )
     }

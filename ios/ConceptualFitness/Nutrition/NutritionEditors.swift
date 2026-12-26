@@ -32,7 +32,7 @@ struct FoodDraft {
     var problem: String? {
         for nutrient in Nutrient.allCases where !text(nutrient).isEmpty {
             guard let amount = ProfileInput.decimal(text(nutrient)), (0...Self.maximum).contains(amount) else {
-                return "\(nutrient.title) needs a number from 0 to \(Self.maximum.formatted())."
+                return "\(nutrient.title) needs a number from 0 to \(Nutrient.calories.number(Self.maximum))."
             }
         }
         if cleanName.count > 200 { return "Use a name of up to 200 characters." }
