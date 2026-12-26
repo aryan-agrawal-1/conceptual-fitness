@@ -415,7 +415,7 @@ Why: the research files repeatedly emphasise personal baselines, but a personal 
 
 ### Source Consistency
 
-The source account, platform, and device are part of comparability. A baseline uses the latest continuous source run; observations before a detected source change are not mixed into the new reference. Unknown source identity prevents the confidence phase from becoming fully personalised.
+The source account and platform are part of comparability. So is the device for readings that come straight from Apple Health. Google changes the device name on readings it has already sent, so a new name from Google does not start a new reference. A baseline uses the latest continuous source run; observations before a detected source change are not mixed into the new reference. Unknown source identity prevents the confidence phase from becoming fully personalised.
 
 This matters especially for HRV, sleep efficiency, respiratory rate, oxygen saturation, and temperature because a device or method change can shift the measurement even when the person has not changed.
 

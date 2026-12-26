@@ -1232,7 +1232,27 @@ def test_one_day_rebuild_query_count_does_not_grow_with_history(session, execute
 def test_equally_common_sources_resolve_by_name(session, user) -> None:
     day = date(2026, 6, 1)
     _add_summary(session, user, day)
-    for device in ("Zephyr", "Aria"):
+    for platform in ("HEALTH_KIT", "FITBIT"):
+        add_sample(
+            session,
+            user,
+            moment(day, 3),
+            56,
+            "resting_heart_rate",
+            source_platform=platform,
+        )
+
+    next_day = day + timedelta(days=1)
+    _rebuild(session, user, next_day, next_day)
+    baseline = _baseline(session, user.id, next_day, "resting_heart_rate")
+    assert baseline.metadata_json["source"] == "unknown_account:FITBIT"
+
+
+def test_a_renamed_google_device_does_not_restart_the_baseline(session, user) -> None:
+    first_day = date(2026, 6, 1)
+    for offset in range(20):
+        day = first_day + timedelta(days=offset)
+        _add_summary(session, user, day)
         add_sample(
             session,
             user,
@@ -1240,10 +1260,10 @@ def test_equally_common_sources_resolve_by_name(session, user) -> None:
             56,
             "resting_heart_rate",
             source_platform="FITBIT",
-            source_device=device,
+            source_device="Old name" if offset < 15 else "New name",
         )
 
-    next_day = day + timedelta(days=1)
-    _rebuild(session, user, next_day, next_day)
-    baseline = _baseline(session, user.id, next_day, "resting_heart_rate")
-    assert baseline.metadata_json["source"] == "unknown_account:FITBIT:Aria"
+    day = first_day + timedelta(days=20)
+    _rebuild(session, user, day, day)
+
+    assert _baseline(session, user.id, day, "resting_heart_rate").valid_day_count == 20
