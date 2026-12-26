@@ -418,10 +418,12 @@ struct NutritionDay {
     static func byDate(_ snapshot: NutritionSnapshot) -> [String: NutritionDay] {
         var days: [String: NutritionDay] = [:]
         for (log, value) in listed(snapshot.food) {
-            days[value.entryDate, default: NutritionDay()][keyPath: log.isLeftOut ? \.leftOutFood : \.food].append(log)
+            let list = log.isLeftOut ? \NutritionDay.leftOutFood : \NutritionDay.food
+            days[value.entryDate, default: NutritionDay()][keyPath: list].append(log)
         }
         for (log, value) in listed(snapshot.water) {
-            days[value.entryDate, default: NutritionDay()][keyPath: log.isLeftOut ? \.leftOutWater : \.water].append(log)
+            let list = log.isLeftOut ? \NutritionDay.leftOutWater : \NutritionDay.water
+            days[value.entryDate, default: NutritionDay()][keyPath: list].append(log)
         }
         return days.mapValues { day in
             var day = day
