@@ -82,6 +82,7 @@ struct NutritionGoal: Codable, JournalEdit {
 struct GoalDraft {
     static let usualBalance = -200 ... -100
     static let balanceStep = 50
+    static let balanceLimit = 1500
 
     var balance: ClosedRange<Int>?
     var amounts: [Nutrient: String]
@@ -93,19 +94,25 @@ struct GoalDraft {
 
     /// Every step, and the current ends in case they were set to something between steps.
     var balanceChoices: [Int] {
-        let steps = Set(stride(from: -1500, through: 1500, by: Self.balanceStep))
+        let steps = Set(stride(from: -Self.balanceLimit, through: Self.balanceLimit, by: Self.balanceStep))
         return steps.union([balance?.lowerBound, balance?.upperBound].compactMap(\.self)).sorted()
     }
 
     /// Moving one end past the other moves both, and they stay a step apart.
     var balanceFrom: Int {
         get { (balance ?? Self.usualBalance).lowerBound }
-        set { balance = newValue...max(newValue + Self.balanceStep, balanceTo) }
+        set {
+            let from = min(newValue, Self.balanceLimit - Self.balanceStep)
+            balance = from...max(from + Self.balanceStep, balanceTo)
+        }
     }
 
     var balanceTo: Int {
         get { (balance ?? Self.usualBalance).upperBound }
-        set { balance = min(newValue - Self.balanceStep, balanceFrom)...newValue }
+        set {
+            let to = max(newValue, Self.balanceStep - Self.balanceLimit)
+            balance = min(to - Self.balanceStep, balanceFrom)...to
+        }
     }
 
     static func balanceText(_ balance: Int) -> String {
@@ -237,7 +244,7 @@ struct GoalsEditor: View {
             .accessibilityValue(GoalDraft.balanceText(selection.wrappedValue))
             .accessibilityAdjustableAction { direction in
                 let step = direction == .increment ? GoalDraft.balanceStep : -GoalDraft.balanceStep
-                selection.wrappedValue = min(max(selection.wrappedValue + step, -1500), 1500)
+                selection.wrappedValue = min(max(selection.wrappedValue + step, -GoalDraft.balanceLimit), GoalDraft.balanceLimit)
             }
         }
         .frame(maxWidth: .infinity)

@@ -139,6 +139,7 @@ final class NutritionStore: ObservableObject {
             lastSyncFailed = false
             message = nil
             await refreshBurned(from: JournalDay.shift(today, by: -Self.burnedDays), to: today)
+            if syncAgain { worker = Task { [weak self] in await self?.synchronize() } }
         } catch let error where InsightsConnection.isCancellation(error) {
         } catch {
             lastSyncFailed = true

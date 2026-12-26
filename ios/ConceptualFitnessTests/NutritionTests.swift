@@ -103,6 +103,10 @@ final class NutritionDayTests: XCTestCase {
         XCTAssertNil(draft.warning(sex: "female", burned: 2000))
         XCTAssertNotNil(draft.warning(sex: "male", burned: 2000))
         XCTAssertNil(draft.warning(sex: "male", burned: nil))
+        draft.balanceTo = -1500
+        XCTAssertEqual(draft.balance, -1500 ... -1450)
+        draft.balanceFrom = 1500
+        XCTAssertEqual(draft.balance, 1450...1500)
         for bad in ["0", "-5", "lots", "100001"] {
             draft.amounts[.protein] = bad
             XCTAssertNotNil(draft.problem, bad)
@@ -152,6 +156,7 @@ private final class FakeNutritionServer {
     var rejectsFutureChanges = false
     var uploads: [[String: Any]] = []
     var duringUpload: (() -> Void)?
+    var duringBurned: (() -> Void)?
 
     func save(_ row: [String: Any]) {
         revision += 1
@@ -163,6 +168,8 @@ private final class FakeNutritionServer {
     func handle(_ request: URLRequest) async throws -> Data {
         if isOffline { throw URLError(.notConnectedToInternet) }
         if request.url!.path == "/nutrition/burned" {
+            duringBurned?()
+            duringBurned = nil
             return try JSONSerialization.data(withJSONObject: ["days": burned.map { ["date": $0, "burned_kcal": $1, "is_estimate": false] }])
         }
         if request.httpMethod != "POST" {
@@ -306,6 +313,17 @@ final class NutritionStoreTests: XCTestCase {
 
         XCTAssertEqual(calories(store), 450)
         XCTAssertEqual((server.rows["a"]?["value"] as? [String: Any])?["calories_kcal"] as? Double, 450)
+        XCTAssertFalse(store.needsRetry)
+    }
+
+    func testAnEditMadeWhileLoadingCaloriesBurnedIsSent() async {
+        let store = makeStore()
+        server.duringBurned = { store.saveFood(food(kcal: 450), id: "a") }
+
+        await store.synchronize()
+        for _ in 0..<100 where store.needsRetry { try? await Task.sleep(for: .milliseconds(10)) }
+
+        XCTAssertNotNil(server.rows["a"])
         XCTAssertFalse(store.needsRetry)
     }
 

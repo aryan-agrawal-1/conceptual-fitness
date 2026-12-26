@@ -115,7 +115,7 @@ struct AppShellView: View {
             journalReminders.stop()
             nutritionStore.stop()
         }
-        .onChange(of: journalStore.timezone, initial: true) { _, timezone in
+        .onChange(of: profileStore.profile?.timezone ?? journalStore.timezone, initial: true) { _, timezone in
             if let timezone { nutritionStore.timezone = timezone }
         }
         .onChange(of: syncCoordinator.refreshToken) { _, _ in Task { await nutritionStore.synchronize() } }
