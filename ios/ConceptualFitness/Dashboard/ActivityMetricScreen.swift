@@ -265,10 +265,10 @@ private struct ActivityTimeline: View {
             TintedCircleIcon(systemImage: systemImage, tint: tint)
 
             VStack(alignment: .leading, spacing: 5) {
-                HStack {
+                AdaptiveStack(largeSpacing: 2) {
                     Text(title)
                         .font(.subheadline.weight(.semibold))
-                    Spacer()
+                    Spacer(minLength: 0)
                     Text(text(value))
                         .font(.subheadline.weight(.bold))
                         .monospacedDigit()
@@ -361,7 +361,7 @@ struct GoalSummaryPanel: View {
 
 func wholeNumberText(_ value: Double?) -> String {
     guard let value else { return "--" }
-    return Int(value.rounded()).formatted()
+    return String(Int(value.rounded()))
 }
 
 func compactNumberText(_ value: Double) -> String {

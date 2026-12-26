@@ -32,7 +32,7 @@ enum ProfileUnits: String, Codable, CaseIterable, Identifiable {
         if abs(meters) < divisor {
             return "\(Int(shortDistance(meters).rounded()))\(separator)\(shortDistanceSymbol)"
         }
-        return "\((meters / divisor).formatted(.number.precision(.fractionLength(0...1))))\(separator)\(distanceSymbol)"
+        return "\((meters / divisor).formatted(.number.grouping(.never).precision(.fractionLength(0...1))))\(separator)\(distanceSymbol)"
     }
 
     func distanceText(_ meters: Double?) -> String {
@@ -40,7 +40,7 @@ enum ProfileUnits: String, Codable, CaseIterable, Identifiable {
     }
 
     func massText(_ kg: Double) -> String {
-        "\(mass(kg).formatted(.number.precision(.fractionLength(0...1)))) \(massSymbol)"
+        "\(mass(kg).formatted(.number.grouping(.never).precision(.fractionLength(0...1)))) \(massSymbol)"
     }
 }
 

@@ -327,6 +327,11 @@ enum JournalCoding {
         try decoder().decode(type, from: data)
     }
     static func timestamp(_ date: Date = Date()) -> String { DashboardFormatters.fractionalInternetDateTime.string(from: date) }
+    /// An edit must be dated after the one it replaces, or the older one would win.
+    static func stamp(after previous: String?) -> String {
+        let earliest = previous.map { instant($0).addingTimeInterval(0.001) } ?? .distantPast
+        return timestamp(max(Date(), earliest))
+    }
     static func instant(_ value: String) -> Date {
         DashboardFormatters.parseBackendDateTime(value) ?? .distantPast
     }

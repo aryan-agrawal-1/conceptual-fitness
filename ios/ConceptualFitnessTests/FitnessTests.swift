@@ -19,6 +19,12 @@ private func exercise(
 
 @MainActor
 final class FitnessTests: XCTestCase {
+    func testNumbersOverAThousandHaveNoCommas() {
+        XCTAssertEqual(wholeNumberText(2319.6), "2320")
+        XCTAssertEqual(ProfileUnits.metric.massText(12_320), "12320 kg")
+        XCTAssertEqual(ProfileUnits.metric.distanceText(2_320_000), "2320 km")
+    }
+
     private func withWorkout(_ body: (FitnessStore, [LocalWorkoutExercise]) throws -> Void) async throws {
         let store = FitnessStore(authStore: .signedOut, userID: "test-\(UUID().uuidString)")
         XCTAssertTrue(store.startWorkout())
@@ -109,7 +115,8 @@ final class WorkoutSavingTests: XCTestCase {
 
         let sent = AuthStubProtocol.bodies("POST", workouts) + AuthStubProtocol.bodies("PUT", workout)
         let editors = sent.map { $0["editor_id"] as? String }
-        XCTAssertEqual(sent.count, 4)
+        // A slow run can also catch the autosave, which has to name the same editor.
+        XCTAssertGreaterThanOrEqual(sent.count, 4)
         XCTAssertNotNil(editors[0])
         XCTAssertEqual(Set(editors).count, 1)
         XCTAssertNil(relaunched.draft)

@@ -8,11 +8,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
 from app.api.deps import CurrentUser, DbSession
+from app.services.health_dates import get_or_create_profile, local_date_for_profile
 from app.services.journal_storage import CLOCK_AHEAD, JournalAccountUnavailable
 from app.services.nutrition_storage import (
     ImportedLogError,
     NutritionSync,
     apply_sync,
+    burned_days,
     changes,
     nutrition_days,
 )
@@ -63,8 +65,19 @@ def get_changes(session: DbSession, user: CurrentUser, after: int = Query(0, ge=
     return changes(session, user.id, after, limit)
 
 
-@router.get("/days")
-def get_days(session: DbSession, user: CurrentUser, start: date, end: date) -> dict:
+def check_range(start: date, end: date) -> None:
     if not timedelta() <= end - start < timedelta(days=MAX_DAYS):
         raise HTTPException(422, f"Choose a range of 1 to {MAX_DAYS} days")
+
+
+@router.get("/burned")
+def get_burned(session: DbSession, user: CurrentUser, start: date, end: date) -> dict:
+    check_range(start, end)
+    today = local_date_for_profile(get_or_create_profile(session, user.id))
+    return {"days": burned_days(session, user.id, start, end, today)}
+
+
+@router.get("/days")
+def get_days(session: DbSession, user: CurrentUser, start: date, end: date) -> dict:
+    check_range(start, end)
     return {"days": nutrition_days(session, user.id, start, end)}

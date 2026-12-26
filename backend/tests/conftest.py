@@ -49,6 +49,7 @@ os.environ.update(
         "CELERY_SYNC_HOUR": "*",
         "CELERY_SYNC_MINUTE": "0",
         "GOOGLE_HEALTH_SYNC_FRESHNESS_MINUTES": "15",
+        "FOODDATA_CENTRAL_API_KEY": "test-usda-key",
     }
 )
 time.tzset()

@@ -29,7 +29,7 @@ struct ExperimentTestSection: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.capsule)
-                        .tint(HealthTheme.color(for: .activity))
+                        .tint(HealthTheme.whiteTextFill)
                         .accessibilityLabel("Test this yourself")
                         .accessibilityHint("Sets up a 4-week experiment")
                         .accessibilityIdentifier("experiment.test")
@@ -241,7 +241,7 @@ struct ExperimentResultView: View {
             if result.isReady {
                 Label(result.benefit == "none" ? "No clear difference" : "Difference seen",
                       systemImage: result.benefit == "none" ? "equal.circle" : "circle.lefthalf.filled")
-                    .font(.caption.weight(.semibold)).foregroundStyle(tint)
+                    .font(.caption.weight(.semibold)).foregroundStyle(tint.forText)
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(tint.opacity(0.1), in: Capsule())
             }
@@ -282,7 +282,7 @@ struct ExperimentOffTrackCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Off track", systemImage: "arrow.uturn.backward.circle")
-                .font(.headline).foregroundStyle(HealthTheme.color(for: .activity))
+                .font(.headline).foregroundStyle(HealthTheme.color(for: .activity).forText)
                 .accessibilityAddTraits(.isHeader)
             Text(offTrack.summary).font(.subheadline).fixedSize(horizontal: false, vertical: true)
             Text(offTrack.restartText).font(.footnote).foregroundStyle(.secondary)
@@ -291,7 +291,7 @@ struct ExperimentOffTrackCard: View {
                 WorkingLabel(title: "Restart from tomorrow", isWorking: store.action == .working)
             }
             .buttonStyle(.borderedProminent)
-            .tint(HealthTheme.color(for: .activity))
+            .tint(HealthTheme.whiteTextFill)
             .disabled(store.action == .working)
             .accessibilityIdentifier("experiment.restart")
             if case .failed(let message) = store.action {
@@ -474,7 +474,7 @@ struct ExperimentSetupView: View {
                                  isWorking: store.action == .working)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(HealthTheme.color(for: .activity))
+                .tint(HealthTheme.whiteTextFill)
                 .disabled(store.action == .working || (step != .usual && chosen == nil))
                 .accessibilityIdentifier(step == .plan ? "experiment.start" : "experiment.next")
             }

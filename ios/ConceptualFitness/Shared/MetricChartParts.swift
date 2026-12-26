@@ -26,6 +26,7 @@ struct InspectableChart<Content: View>: View {
                     }
             )
         }
+        .chartTextSize()
     }
 }
 

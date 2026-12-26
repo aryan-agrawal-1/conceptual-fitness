@@ -67,13 +67,13 @@ struct FitnessHero: View {
             Text("This week")
                 .font(.subheadline.weight(.semibold))
                 .opacity(0.82)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(week.load.map { "\(Int($0.rounded()))" } ?? "--")
-                    .font(.system(size: 48, weight: .bold, design: .rounded))
+            AdaptiveStack(alignment: .firstTextBaseline, spacing: 8, largeSpacing: 0) {
+                Text(wholeNumberText(week.load))
+                    .scaledNumberFont(48, relativeTo: .largeTitle)
                     .monospacedDigit()
                     .contentTransition(.numericText())
                 if let target = week.target {
-                    Text("of \(Int(target.rounded())) load")
+                    Text("of \(wholeNumberText(target)) load")
                         .font(.body.weight(.semibold))
                         .opacity(0.82)
                 }

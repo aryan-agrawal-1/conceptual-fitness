@@ -118,7 +118,7 @@ INPUT_WORDS = dict(
     workout_end_before_bed=InputWords("Workout timing", "days with earlier workouts", "days with later ones",
                                       1.0, "per extra hour between workout and bedtime"),
     workout_type_strength=InputWords("Strength vs cardio", "strength days", "cardio days"),
-    steps=InputWords("Steps", "days with more steps", "days with fewer", 1000.0, "per 1,000 steps"),
+    steps=InputWords("Steps", "days with more steps", "days with fewer", 1000.0, "per 1000 steps"),
     last_night_sleep_minutes=InputWords("Last night's sleep", "mornings after longer sleep",
                                         "mornings after shorter sleep", 60.0, "per extra hour of sleep"),
     last_night_sleep_efficiency=InputWords("Last night's sleep efficiency", "mornings after more efficient sleep",
@@ -133,7 +133,7 @@ IMPACT_STATES = ("consistent", "possible", "early_signal", "neutral")
 def number(value):
     size = abs(value)
     if size >= 10:
-        return f"{round(size):,}"
+        return str(round(size))
     return f"{size:.1f}".rstrip("0").rstrip(".") if size >= 0.05 else "0"
 
 

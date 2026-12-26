@@ -86,7 +86,7 @@ struct JournalEntryEditor: View {
             Form {
                 if isNote { noteSections } else { answerSections }
                 if let saveError {
-                    Section { Text(saveError).foregroundStyle(.red).accessibilityIdentifier("journal.saveError") }
+                    Section { Text(saveError).foregroundStyle(Color.red.forText).accessibilityIdentifier("journal.saveError") }
                 }
                 if existing != nil {
                     Section {
@@ -232,13 +232,13 @@ private struct JournalFieldControl: View {
                 }
                 if let maximum = field.maximum {
                     let multiplier = units.first { $0.id == draft.unit }?.multiplier ?? 1
-                    Text("Range: \(((field.minimum ?? 0) / multiplier).formatted())–\((maximum / multiplier).formatted()) \(draft.unit)")
+                    Text("Range: \(((field.minimum ?? 0) / multiplier).formatted(.number.grouping(.never)))–\((maximum / multiplier).formatted(.number.grouping(.never))) \(draft.unit)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             if field.inputType != "text" && !draft.text.isEmpty && !draft.valid(for: field, units: units) {
                 Text("Enter a valid \(field.inputType) within the shown limits.")
-                    .font(.footnote).foregroundStyle(.red)
+                    .font(.footnote).foregroundStyle(Color.red.forText)
             }
         }
     }

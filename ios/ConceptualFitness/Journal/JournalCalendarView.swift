@@ -136,12 +136,11 @@ struct JournalCalendarView: View {
 
 struct JournalDayShape: View {
     let status: JournalDayStatus
-    private var tint: Color { HealthTheme.color(for: .activity) }
 
     var body: some View {
         switch status {
         case .completed:
-            Circle().fill(tint)
+            Circle().fill(HealthTheme.whiteTextFill)
         case .incomplete:
             Circle().strokeBorder(Color.orange, lineWidth: 2)
         case .missing:
