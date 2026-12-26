@@ -40,11 +40,20 @@ final class NutritionDayTests: XCTestCase {
         XCTAssertNil(summary(log("a", food(kcal: 100))).waterMl)
     }
 
-    func testFoodsAreGroupedByMealInTimeOrder() {
-        let result = summary(log("late", food("Pie", at: "13:00")), log("early", food("Soup")),
-                             log("none", food("Shake", meal: nil)))
-        XCTAssertEqual(result.food(in: .lunch).map(\.id), ["early", "late"])
-        XCTAssertEqual(result.food(in: nil).map(\.id), ["none"])
+    func testFoodAndWaterAreListedTogetherNewestFirst() {
+        let result = summary(log("late", food("Pie", at: "13:00")), log("early", food("Toast", at: "08:00")), water: 250)
+        XCTAssertEqual(result.entries.map(\.id), ["late", "w", "early"])
+    }
+
+    func testPourLayersFollowTheMacros() {
+        let result = summary(log("a", food(kcal: 500, protein: 30)))
+        let pour = NutritionPour(day: result, usualCalories: 1000, hidesNumbers: false)
+        XCTAssertEqual(pour.shares, [1, nil, nil])
+        XCTAssertEqual(pour.heights(label: 40, spare: 80), [80, 0, 0])
+        let hidden = NutritionPour(day: result, usualCalories: 1000, hidesNumbers: true)
+        XCTAssertEqual(hidden.heights(label: 40, spare: 80), [120, 0, 0])
+        XCTAssertEqual(NutritionPour(day: NutritionDay(), usualCalories: nil, hidesNumbers: false)
+            .heights(label: 40, spare: 80), [20, 0, 0])
     }
 
     func testDashboardCardHidesNumbers() {

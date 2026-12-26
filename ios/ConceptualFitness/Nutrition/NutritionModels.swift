@@ -237,6 +237,25 @@ struct NutritionSnapshot: Codable {
     }
 }
 
+enum NutritionEntry: Identifiable {
+    case food(NutritionLog<FoodValue>)
+    case water(NutritionLog<WaterValue>)
+
+    var id: String {
+        switch self {
+        case .food(let log): log.id
+        case .water(let log): log.id
+        }
+    }
+
+    var loggedAt: String {
+        switch self {
+        case .food(let log): log.value?.loggedAt ?? log.editedAt
+        case .water(let log): log.value?.loggedAt ?? log.editedAt
+        }
+    }
+}
+
 struct NutritionDay {
     var food: [NutritionLog<FoodValue>] = []
     var water: [NutritionLog<WaterValue>] = []
@@ -247,15 +266,15 @@ struct NutritionDay {
         water.isEmpty ? nil : water.reduce(0) { $0 + ($1.value?.amountMl ?? 0) }
     }
 
-    func food(in meal: Meal?) -> [NutritionLog<FoodValue>] {
-        food.filter { $0.value?.meal == meal }
+    /// Food and water together, newest first.
+    var entries: [NutritionEntry] {
+        (food.map(NutritionEntry.food) + water.map(NutritionEntry.water))
+            .map { (entry: $0, time: JournalCoding.instant($0.loggedAt)) }
+            .sorted { $0.time == $1.time ? $0.entry.id < $1.entry.id : $0.time > $1.time }
+            .map(\.entry)
     }
 
     func total(_ nutrient: Nutrient) -> Double? {
-        Self.total(nutrient, of: food)
-    }
-
-    static func total(_ nutrient: Nutrient, of food: [NutritionLog<FoodValue>]) -> Double? {
         let known = food.compactMap { $0.value?[keyPath: nutrient.amount] }
         return known.isEmpty ? nil : known.reduce(0, +)
     }

@@ -13,6 +13,9 @@ struct NutritionView: View {
     @Environment(\.profileUnits) private var units
     @State private var selectedDate: String?
     @State private var sheet: NutritionSheet?
+    @State private var heroBehindBar = true
+
+    private static let sectionSpacing: CGFloat = 28
 
     private var date: String { selectedDate ?? store.today }
     private var day: NutritionDay { store.day(date) }
@@ -21,32 +24,37 @@ struct NutritionView: View {
         ZStack {
             AppBackground()
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    dayPicker
-                    if let message = store.message { status(message) }
-                    if store.isWaitingForFirstSync {
-                        ProgressView("Loading your food and water…").frame(maxWidth: .infinity, minHeight: 240)
-                    } else {
-                        NutritionTotals(day: day, isToday: date == store.today, hidesNumbers: hidesNumbers)
-                        logButton
-                        meals
-                        water
-                        if !hidesNumbers { NutritionTrend(store: store) }
+                VStack(alignment: .leading, spacing: 0) {
+                    hero
+                    VStack(spacing: 10) {
+                        actions
+                        if let message = store.message { status(message) }
+                    }
+                    if !store.isWaitingForFirstSync {
+                        entries
+                        otherNutrients
+                        if !hidesNumbers { NutritionTrend(store: store).padding(.top, Self.sectionSpacing) }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
+                .padding(.horizontal, NutritionHero.sideInset)
+                .padding(.bottom, 32)
             }
             .refreshable { await refresh() }
+            .hidesTopScrollEdge(heroBehindBar)
         }
-        .navigationTitle("Nutrition")
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(heroBehindBar ? .dark : nil, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { sheet = .calendar } label: { barIcon("calendar") }
+                    .accessibilityLabel("Choose a day")
                 Menu {
                     Toggle("Hide numbers", isOn: $hidesNumbers)
                     Toggle("Show on Dashboard", isOn: $showsDashboardCard)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    barIcon("ellipsis")
                 }
                 .accessibilityLabel("Nutrition settings")
             }
@@ -57,46 +65,28 @@ struct NutritionView: View {
             case .food(let log) where log.isImported: FoodDetails(log: log, timezone: store.timezone, hidesNumbers: hidesNumbers)
             case .food(let log): FoodEditor(store: store, log: log, date: date)
             case .water: WaterEditor(store: store, date: date)
-            case .calendar: NutritionCalendar(date: date, today: store.today) { selectedDate = $0 == store.today ? nil : $0 }
+            case .calendar: NutritionCalendar(date: date, today: store.today, choose: select)
             }
         }
         .task { await store.synchronize() }
     }
 
-    private var dayPicker: some View {
-        HStack {
-            dayButton("Previous day", symbol: "chevron.left") { selectedDate = JournalDay.previous(date) }
-            Spacer(minLength: 4)
-            Button { sheet = .calendar } label: {
-                Text(JournalDay.title(date, today: store.today))
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(HealthTheme.ink)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Choose a day")
-            .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 4)
-            dayButton("Next day", symbol: "chevron.right") {
-                let next = JournalDay.next(date)
-                selectedDate = next >= store.today ? nil : next
-            }
-            .disabled(date >= store.today)
-            .opacity(date >= store.today ? 0.3 : 1)
-        }
+    private func select(_ day: String) {
+        selectedDate = day == store.today ? nil : day
     }
 
-    private func dayButton(_ label: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(HealthTheme.ink)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+    private func barIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol).foregroundStyle(heroBehindBar ? .white : HealthTheme.ink)
+    }
+
+    private var hero: some View {
+        NutritionHero(
+            day: day, date: date, today: store.today, usualCalories: store.usualCalories(before: date),
+            isLoading: store.isWaitingForFirstSync, hidesNumbers: hidesNumbers,
+            hasLogs: { !store.day($0).isEmpty }, choose: select
+        )
+        .padding(.bottom, -18)
+        .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 130 } action: { heroBehindBar = $0 }
     }
 
     private func status(_ message: String) -> some View {
@@ -117,87 +107,79 @@ struct NutritionView: View {
         .panelSurface(cornerRadius: 16)
     }
 
-    private var logButton: some View {
-        Button { sheet = .newFood } label: { PrimaryActionLabel(title: "Log food") }
-            .buttonStyle(.pressScale)
-            .disabled(store.storageBlocked)
-            .opacity(store.storageBlocked ? 0.4 : 1)
-            .accessibilityIdentifier("nutrition.logFood")
-    }
-
-    private var meals: some View {
-        ForEach(Meal.allCases.map(Optional.some) + [nil], id: \.self) { meal in
-            let food = day.food(in: meal)
-            if !food.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    mealHeader(meal?.title ?? "No meal set", calories: food.count > 1 ? NutritionDay.total(.calories, of: food) : nil)
-                    VStack(spacing: 0) {
-                        ForEach(Array(food.enumerated()), id: \.element.id) { index, log in
-                            if index > 0 { FitnessDivider(leading: 16) }
-                            Button { sheet = .food(log) } label: {
-                                FoodRow(log: log, timezone: store.timezone, hidesNumbers: hidesNumbers)
-                            }
-                            .buttonStyle(.plain)
+    private var actions: some View {
+        VStack(spacing: 10) {
+            Button { sheet = .newFood } label: { PrimaryActionLabel(title: "Log food") }
+                .buttonStyle(.pressScale)
+                .accessibilityIdentifier("nutrition.logFood")
+            AdaptiveRow(spacing: 10) {
+                ForEach(units.quickVolumes, id: \.self) { volume in
+                    Button { store.addWater(volume, on: date) } label: {
+                        Label {
+                            Text("+\(units.volumeText(volume))")
+                        } icon: {
+                            Image(systemName: "drop.fill").foregroundStyle(HealthTheme.color(for: .activity))
                         }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(HealthTheme.ink)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .panelSurface(cornerRadius: 16)
                     }
-                    .panelSurface(cornerRadius: 22)
+                    .buttonStyle(.pressScale)
+                    .accessibilityLabel("Add \(units.volume(volume).formatted(.number.precision(.fractionLength(0)))) \(units.volumeName) of water")
                 }
-                .padding(.top, 8)
             }
         }
+        .disabled(store.storageBlocked)
+        .opacity(store.storageBlocked ? 0.4 : 1)
     }
 
-    private func mealHeader(_ title: String, calories: Double?) -> some View {
-        AdaptiveRow(alignment: .firstTextBaseline, spacing: 8) {
-            NutritionSectionTitle(title: title).frame(maxWidth: .infinity, alignment: .leading)
-            if !hidesNumbers, let calories = Nutrient.calories.text(calories) {
-                Text(calories).secondaryInk(.subheadline.weight(.semibold)).monospacedDigit().padding(.leading, 4)
-            }
-        }
-        .padding(.trailing, 4)
-    }
-
-    private var water: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            NutritionSectionTitle(title: "Water")
-            VStack(alignment: .leading, spacing: 14) {
-                Button { sheet = .water } label: {
-                    HStack {
-                        Label(waterText, systemImage: "drop.fill")
-                            .font(.system(.title3, design: .rounded, weight: .bold))
-                            .foregroundStyle(HealthTheme.ink)
-                        Spacer(minLength: 8)
-                        DisclosureChevron()
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Water, \(waterText)")
-                .accessibilityHint("Add another amount or remove one")
-                AdaptiveRow(spacing: 10) {
-                    ForEach(units.quickVolumes, id: \.self) { volume in
-                        Button { store.addWater(volume, on: date) } label: {
-                            Text("+ \(units.volumeText(volume))")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(HealthTheme.ink)
-                                .frame(maxWidth: .infinity, minHeight: 48)
-                                .background(HealthTheme.track, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    private var entries: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            NutritionSectionTitle(title: JournalDay.title(date, today: store.today))
+            if day.isEmpty {
+                Text("Food and water you log appear here, along with what you log in Google Health or Apple Health.")
+                    .secondaryInk(.subheadline)
+                    .paddedPanel(16, cornerRadius: 22)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(day.entries.enumerated()), id: \.element.id) { index, entry in
+                        if index > 0 { FitnessDivider(leading: 66) }
+                        Button { open(entry) } label: {
+                            NutritionEntryRow(entry: entry, timezone: store.timezone, hidesNumbers: hidesNumbers)
                         }
                         .buttonStyle(.pressScale)
-                        .accessibilityLabel("Add \(units.volume(volume).formatted(.number.precision(.fractionLength(0)))) \(units.volumeName) of water")
                     }
                 }
-                .disabled(store.storageBlocked)
+                .panelSurface(cornerRadius: 22)
             }
-            .paddedPanel(16, cornerRadius: 22)
         }
-        .padding(.top, 8)
+        .padding(.top, Self.sectionSpacing)
     }
 
-    private var waterText: String {
-        guard let total = day.waterMl else { return "None logged" }
-        return hidesNumbers ? "Logged" : units.volumeText(total)
+    private func open(_ entry: NutritionEntry) {
+        switch entry {
+        case .food(let log): sheet = .food(log)
+        case .water: sheet = .water
+        }
+    }
+
+    @ViewBuilder private var otherNutrients: some View {
+        let known = Nutrient.others.filter { day.total($0) != nil }
+        if !hidesNumbers, !known.isEmpty || day.hasPartialTotals {
+            VStack(alignment: .leading, spacing: 12) {
+                if !known.isEmpty {
+                    AdaptiveRow {
+                        ForEach(known) { MetricHeroStat(title: $0.title, value: $0.text(day.total($0)) ?? "") }
+                    }
+                }
+                if day.hasPartialTotals {
+                    Text("Some foods don’t list every amount, so totals may be low.").secondaryInk(.footnote)
+                }
+            }
+            .paddedPanel(16, cornerRadius: 22)
+            .padding(.top, 10)
+        }
     }
 }
 
@@ -228,71 +210,6 @@ struct NutritionSectionTitle: View {
     }
 }
 
-private struct NutritionTotals: View {
-    let day: NutritionDay
-    let isToday: Bool
-    let hidesNumbers: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if day.food.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("No food logged").font(.headline)
-                    Text(isToday ? "Log something to see today’s totals." : "Totals show once something is logged for this day.")
-                        .secondaryInk(.subheadline)
-                }
-                .accessibilityElement(children: .combine)
-            } else if hidesNumbers {
-                Label("Food logged", systemImage: "checkmark.circle.fill").font(.headline)
-            } else {
-                calories
-                AdaptiveRow {
-                    ForEach(Nutrient.macros) { macro($0) }
-                }
-                let others = Nutrient.others.filter { day.total($0) != nil }
-                if !others.isEmpty {
-                    FitnessDivider()
-                    VStack(spacing: 8) {
-                        ForEach(others) { nutrient in
-                            LabeledContent(nutrient.title, value: nutrient.text(day.total(nutrient)) ?? "")
-                                .font(.subheadline)
-                        }
-                    }
-                }
-                if day.hasPartialTotals {
-                    Text("Some foods don’t list every amount, so totals may be low.").secondaryInk(.footnote)
-                }
-            }
-        }
-        .paddedPanel(cornerRadius: 22)
-    }
-
-    private var calories: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(day.total(.calories).map(Nutrient.calories.number) ?? "--")
-                .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                .monospacedDigit()
-                .foregroundStyle(HealthTheme.ink)
-            Text(Nutrient.calories.unit).secondaryInk(.headline)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Calories, \(Nutrient.calories.text(day.total(.calories)) ?? "unknown")")
-    }
-
-    private func macro(_ nutrient: Nutrient) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(nutrient.title).secondaryInk(.footnote.weight(.semibold))
-            Text(nutrient.text(day.total(nutrient)) ?? "--")
-                .font(.system(.title3, design: .rounded, weight: .bold))
-                .monospacedDigit()
-                .foregroundStyle(HealthTheme.ink)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(nutrient.title), \(nutrient.text(day.total(nutrient)) ?? "unknown")")
-    }
-}
-
 /// A row that becomes a column at the accessibility text sizes.
 private struct AdaptiveRow<Content: View>: View {
     var alignment = VerticalAlignment.top
@@ -308,41 +225,90 @@ private struct AdaptiveRow<Content: View>: View {
     }
 }
 
-private struct FoodRow: View {
-    let log: NutritionLog<FoodValue>
+private struct NutritionEntryRow: View {
+    let entry: NutritionEntry
     let timezone: String
     let hidesNumbers: Bool
+    @Environment(\.profileUnits) private var units
 
     var body: some View {
-        if let value = log.value {
-            HStack(spacing: 12) {
-                AdaptiveRow(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(value.displayName)
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(HealthTheme.ink)
-                            .multilineTextAlignment(.leading)
-                        Text(details(value)).secondaryInk(.footnote).multilineTextAlignment(.leading)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if !hidesNumbers {
-                        Text(Nutrient.calories.text(value.caloriesKcal) ?? "--")
-                            .font(.subheadline.weight(.bold))
-                            .monospacedDigit()
-                            .foregroundStyle(HealthTheme.ink)
-                            .accessibilityLabel(Nutrient.calories.text(value.caloriesKcal) ?? "Calories unknown")
-                    }
-                }
-                DisclosureChevron()
+        AdaptiveRow(alignment: .center) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(tint)
+                .frame(width: 40, height: 40)
+                .background(tint.opacity(0.14), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(HealthTheme.ink)
+                Text(details).secondaryInk(.subheadline)
             }
-            .padding(16)
-            .contentShape(Rectangle())
-            .accessibilityElement(children: .combine)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !hidesNumbers {
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text(amount ?? "--")
+                        .font(.system(.title3, design: .rounded, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(HealthTheme.ink)
+                    Text(unit).secondaryInk(.caption)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(amount.map { "\($0) \(unit)" } ?? "Calories unknown")
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 16)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private var meal: Meal? {
+        if case .food(let log) = entry { log.value?.meal } else { nil }
+    }
+
+    private var title: String {
+        if case .food(let log) = entry { log.value?.displayName ?? "Food" } else { "Water" }
+    }
+
+    private var details: String {
+        [NutritionTime.clock(entry.loggedAt, timezone: timezone), meal?.title].compactMap(\.self).joined(separator: " · ")
+    }
+
+    private var amount: String? {
+        switch entry {
+        case .food(let log): log.value?.caloriesKcal.map(Nutrient.calories.number)
+        case .water(let log): log.value.map { units.volume($0.amountMl).formatted(.number.precision(.fractionLength(0))) }
         }
     }
 
-    private func details(_ value: FoodValue) -> String {
-        [NutritionTime.clock(value.loggedAt, timezone: timezone), value.sourceName].compactMap(\.self).joined(separator: " · ")
+    private var unit: String {
+        if case .food = entry { Nutrient.calories.unit } else { units.volumeSymbol }
+    }
+
+    private var symbol: String {
+        if case .water = entry { return "drop.fill" }
+        return switch meal {
+        case .breakfast: "sunrise.fill"
+        case .lunch: "sun.max.fill"
+        case .dinner: "moon.fill"
+        case .snack: "carrot.fill"
+        case nil: "fork.knife"
+        }
+    }
+
+    private var tint: Color {
+        if case .water = entry { return HealthTheme.color(for: .activity) }
+        return switch meal {
+        case .breakfast: HealthTheme.color(for: .temperature)
+        case .lunch: HealthTheme.color(for: .energy)
+        case .dinner: HealthTheme.color(for: .sleep)
+        case .snack: HealthTheme.color(for: .readiness)
+        case nil: NutritionPalette.accent
+        }
     }
 }
 
@@ -361,7 +327,7 @@ private struct NutritionTrend: View {
 
     var body: some View {
         let points = points
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             NutritionSectionTitle(title: "Last 7 days")
             VStack(alignment: .leading, spacing: 14) {
                 Picker("Show", selection: $metric) {
@@ -382,7 +348,6 @@ private struct NutritionTrend: View {
             }
             .paddedPanel(16, cornerRadius: 22)
         }
-        .padding(.top, 8)
     }
 
     private var points: [MetricBarPoint] {
@@ -414,7 +379,7 @@ private struct NutritionTrend: View {
     }
 
     private var style: MetricBarStyle {
-        let color = HealthTheme.color(for: metric == .water ? .activity : .energy)
+        let color = metric == .water ? HealthTheme.color(for: .activity) : NutritionPalette.accent
         return MetricBarStyle(
             yAxisWidth: 38, barWidth: 8...24, color: { _, _ in color }, defaultReadout: \.latest,
             text: text, tickText: compactNumberText
@@ -479,7 +444,7 @@ struct NutritionDashboardCard: View {
                     AdaptiveRow(alignment: .center, spacing: 14) {
                         Image(systemName: "fork.knife")
                             .font(.title3.weight(.semibold))
-                            .foregroundStyle(HealthTheme.color(for: .energy))
+                            .foregroundStyle(NutritionPalette.accent)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Nutrition").font(.headline).foregroundStyle(HealthTheme.ink)

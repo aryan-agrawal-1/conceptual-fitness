@@ -36,6 +36,12 @@ final class NutritionStore: ObservableObject {
 
     func day(_ date: String) -> NutritionDay { days[date] ?? NutritionDay() }
 
+    /// The average of the logged days in the week before a date.
+    func usualCalories(before date: String) -> Double? {
+        let known = JournalDay.week(endingOn: JournalDay.previous(date)).compactMap { day($0.id).total(.calories) }
+        return known.isEmpty ? nil : known.reduce(0, +) / Double(known.count)
+    }
+
     /// The latest version of each food logged by name, newest first.
     func recentFoods(limit: Int = 6) -> [FoodValue] {
         var names: Set<String> = []
