@@ -124,8 +124,12 @@ struct FoodSearchPage: View {
 private struct OpenFoodFactsCredit: View {
     let link: URL
 
+    private var markdown: String {
+        "From [Open Food Facts](\(link.absoluteString)), under the [Open Database License](\(OpenFoodFacts.license.absoluteString))"
+    }
+
     var body: some View {
-        Text("From [Open Food Facts](\(link.absoluteString)), under the [Open Database License](\(OpenFoodFacts.license.absoluteString))")
+        Text(LocalizedStringKey(markdown))
             .tint(HealthTheme.ink)
     }
 }
