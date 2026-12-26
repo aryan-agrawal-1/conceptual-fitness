@@ -203,14 +203,18 @@ class WaterLog(NutritionLog, Base):
 
 
 class NutritionGoal(Base):
-    """The daily goals from `start_date` until the next row starts. All empty means no goals."""
+    """The daily goals from `start_date` until the next row starts. All empty means no goals.
+
+    The calorie goal is a range relative to what is burned that day: -200 to -100 is a deficit.
+    """
 
     __tablename__ = "nutrition_goals"
     __table_args__ = (Index("ix_nutrition_goals_user_revision", "user_id", "revision"),)
 
     user_id: Mapped[str] = cascading_key("users.id", primary_key=True)
     start_date: Mapped[date] = mapped_column(primary_key=True)
-    calories_kcal: Mapped[float | None]
+    balance_from_kcal: Mapped[int | None]
+    balance_to_kcal: Mapped[int | None]
     protein_g: Mapped[float | None]
     carbs_g: Mapped[float | None]
     fat_g: Mapped[float | None]

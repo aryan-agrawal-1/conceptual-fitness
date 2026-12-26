@@ -17,6 +17,7 @@ from app.core.security import encrypt_secret, utcnow
 from app.db.session import engine
 from app.models import (
     ConnectionStatus,
+    DailySummary,
     FoodLog,
     HealthConnection,
     HistoricalBackfill,
@@ -28,7 +29,8 @@ from app.models import (
 from app.services import sync as sync_service
 from app.services.device_ingestion import active_apple_health_connection
 from app.services.account_export import build_account_export
-from app.services.nutrition_storage import nutrition_days
+from app.services.health_dates import get_or_create_profile, local_date_for_profile
+from app.services.nutrition_storage import estimated_burn, nutrition_days
 from app.services.sync import prepare_historical_backfill, sync_google_health_range
 from tests.google_points import interval
 from tests.test_sync import FakeHealthClient
@@ -161,30 +163,69 @@ def test_a_change_from_a_fast_clock_is_held_back_and_the_rest_is_saved(client) -
     assert [item["value"]["calories_kcal"] for item in feed(client)["changes"]] == [80]
 
 
+DEFICIT = {"balance_from_kcal": -200, "balance_to_kcal": -100}
+
+
 def goal(start: str = str(DAY), *, edited: str = "2026-12-20T13:00:00Z", **value) -> dict:
     return {"start_date": start, "edited_at": edited, "mutation_id": str(uuid4()), "value": value}
 
 
 def test_goals_keep_their_history_and_reach_other_devices(client) -> None:
-    sync(client, food=[food()], goals=[goal("2026-12-01", calories_kcal=2200), goal(protein_g=140)])
+    sync(client, food=[food()], goals=[goal("2026-12-01", **DEFICIT), goal(protein_g=140)])
     sync(client, goals=[goal(edited="2026-12-20T14:00:00Z", protein_g=150, fat_g=70)])
     sync(client, goals=[goal(edited="2026-12-20T12:00:00Z", protein_g=90)])
 
     goals = {item["start_date"]: item["value"] for item in feed(client)["changes"] if item["kind"] == "goal"}
 
     assert goals == {
-        "2026-12-01": {"calories_kcal": 2200, "protein_g": None, "carbs_g": None, "fat_g": None},
-        "2026-12-20": {"calories_kcal": None, "protein_g": 150, "carbs_g": None, "fat_g": 70},
+        "2026-12-01": {**DEFICIT, "protein_g": None, "carbs_g": None, "fat_g": None},
+        "2026-12-20": {
+            "balance_from_kcal": None, "balance_to_kcal": None, "protein_g": 150, "carbs_g": None, "fat_g": 70,
+        },
     }
 
 
+def burned(client, start: date, end: date) -> list[tuple]:
+    days = client.get("/nutrition/burned", params={"start": start, "end": end}).json()["days"]
+    return [(day["burned_kcal"], day["is_estimate"]) for day in days]
+
+
+def test_burned_calories_estimate_the_rest_of_today(client, session, user) -> None:
+    today = local_date_for_profile(get_or_create_profile(session, user.id))
+
+    def day(ago: int) -> date:
+        return today - timedelta(days=ago)
+
+    assert burned(client, day(1), today) == [(None, False), (None, True)]
+
+    for ago, total, active in ((3, 2600, 500), (2, 2150, 150), (1, 2300, 300), (0, 900, 150)):
+        session.add(DailySummary(
+            user_id=user.id, summary_date=day(ago), total_calories=total, active_calories=active,
+        ))
+    session.commit()
+
+    assert burned(client, day(2), today) == [(2150, False), (2300, False), (2150, True)]
+
+
+def test_the_burn_estimate_follows_how_total_calories_rise_with_activity() -> None:
+    rising = [(active, 1900 + 1.4 * active) for active in range(100, 800, 100)]
+    assert estimated_burn(rising, 500) == pytest.approx(2600)
+    assert estimated_burn(rising[:3], 200) == pytest.approx(2180)
+    assert estimated_burn([(150, 2150)] * 10, 400) == 2400
+    falling = [(active, 2500 - active) for active in range(100, 800, 100)]
+    assert estimated_burn(falling, 400) == pytest.approx(2100)
+
+
 def test_goals_can_be_removed_from_a_day_on(client) -> None:
-    sync(client, goals=[goal(calories_kcal=2200)])
+    sync(client, goals=[goal(**DEFICIT)])
     [removed] = sync(client, goals=[goal(edited="2026-12-20T14:00:00Z")])["acknowledgements"]
     assert set(removed["value"].values()) == {None}
 
 
-@pytest.mark.parametrize("value", [{"calories_kcal": 0}, {"protein_g": -5}, {"fat_g": 1e9}, {"water_ml": 2000}])
+@pytest.mark.parametrize("value", [
+    {"protein_g": 0}, {"protein_g": -5}, {"fat_g": 1e9}, {"water_ml": 2000}, {"balance_from_kcal": -200},
+    {"balance_from_kcal": -100, "balance_to_kcal": -200}, {"balance_from_kcal": -9000, "balance_to_kcal": 0},
+])
 def test_impossible_goals_are_refused(client, value) -> None:
     assert sync(client, status=422, goals=[goal(**value)]) == {"detail": "Invalid nutrition request"}
     assert feed(client)["changes"] == []
@@ -207,26 +248,28 @@ def test_logs_belong_to_one_account(client, make_user, signed_in) -> None:
     assert day_of(other)["totals"]["calories_kcal"] == 999
 
 
-@pytest.mark.parametrize("path", ["/nutrition/changes", f"/nutrition/days?start={DAY}&end={DAY}"])
+@pytest.mark.parametrize("path", [
+    "/nutrition/changes", f"/nutrition/burned?start={DAY}&end={DAY}", f"/nutrition/days?start={DAY}&end={DAY}"])
 def test_nutrition_needs_a_login(client, path) -> None:
     client.headers.pop("Authorization")
     assert client.get(path).status_code == 401
 
 
 def test_day_ranges_are_bounded(client) -> None:
-    for start, end in (("2026-12-20", "2026-12-19"), ("2025-01-01", "2026-12-20")):
-        assert client.get("/nutrition/days", params={"start": start, "end": end}).status_code == 422
+    for path in ("/nutrition/days", "/nutrition/burned"):
+        for start, end in (("2026-12-20", "2026-12-19"), ("2025-01-01", "2026-12-20")):
+            assert client.get(path, params={"start": start, "end": end}).status_code == 422
 
 
 def test_export_holds_logs_and_deleting_the_account_erases_them(client, session, user) -> None:
-    sync(client, food=[food(name="Porridge")], goals=[goal(calories_kcal=2200)])
+    sync(client, food=[food(name="Porridge")], goals=[goal(**DEFICIT)])
 
     archive = build_account_export(session, user_id=user.id, categories={"health_and_workouts"}, local_insights=[])
     tables = json.loads(ZipFile(BytesIO(archive.read())).read("health_and_workouts.json"))["tables"]
 
     assert [row["name"] for row in tables["food_logs"]] == ["Porridge"]
     assert tables["water_logs"] == []
-    assert [row["calories_kcal"] for row in tables["nutrition_goals"]] == [2200]
+    assert [row["balance_to_kcal"] for row in tables["nutrition_goals"]] == [-100]
     for table in ("food_logs", "water_logs", "nutrition_goals", "nutrition_states"):
         [key] = FoodLog.metadata.tables[table].foreign_keys
         assert key.target_fullname == "users.id" and key.ondelete == "CASCADE"
