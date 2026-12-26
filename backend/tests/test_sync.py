@@ -576,10 +576,90 @@ async def test_incremental_timestamp_sync_uses_hour_overlap(session, account) ->
     )
 
     assert client.sent("filter_expr") == [
-        date_filter(f"{field}.interval.civil_start_time", "2026-06-22T00:00:00", "2026-06-24T00:00:00")
+        date_filter(f"{field}.interval.civil_start_time", start, end)
         for field in ("active_energy_burned", "time_in_heart_rate_zone")
+        for start, end in (
+            ("2026-06-22T00:00:00", "2026-06-23T00:00:00"),
+            ("2026-06-23T00:00:00", "2026-06-24T00:00:00"),
+        )
     ]
     assert {cursor_for(session, account, item).last_successful_end for item in data_types} == {day}
+
+
+class LossyGoogle:
+    """Leaves out the first point of each page after the first, as Google does for listed types."""
+
+    def __init__(self, points: dict[datetime, dict], page_size: int) -> None:
+        self.points, self.page_size = points, page_size
+
+    def __call__(self, call):
+        start, end = (
+            datetime.fromisoformat(part.split('"')[1]) for part in call["filter_expr"].split(" AND ")
+        )
+        found = [point for at, point in self.points.items() if start <= at.replace(tzinfo=None) < end]
+        for index in range(0, max(1, len(found)), self.page_size):
+            page = found[index : index + self.page_size]
+            has_more = index + self.page_size < len(found)
+            yield page[1:] if index else page, "next" if has_more else None
+
+
+def step_points(days: list[date], hours: range) -> dict[datetime, dict]:
+    return {
+        midnight(day) + timedelta(hours=hour): {
+            "dataSource": {"platform": "FITBIT"},
+            "steps": {"interval": interval(day, f"{hour:02}:00:00", f"{hour:02}:01:00"), "count": "10"},
+        }
+        for day in days
+        for hour in hours
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page_size", [1, 3, 10, 24])
+async def test_steps_are_complete_when_google_leaves_points_out_between_pages(
+    session, account, page_size
+) -> None:
+    days = [JUNE_18 - timedelta(days=offset) for offset in range(3)]
+    client = FakeHealthClient(LossyGoogle(step_points(days, range(24)), page_size))
+
+    result = await sync_days(session, account, client, min(days), JUNE_18, "steps")
+
+    assert result.data_types == ["steps"]
+    assert result.records_seen == 72
+    totals = {row.civil_date: row.sum_value for row in rows_of(session, MetricDailyRollup, "steps")}
+    assert totals == {day: 240 for day in days}
+
+
+@pytest.mark.asyncio
+async def test_a_listing_that_never_fits_on_one_page_keeps_the_saved_day(session, account) -> None:
+    points = step_points([JUNE_18], range(24))
+    await sync_days(
+        session, account, FakeHealthClient(LossyGoogle(points, 24)), JUNE_18, JUNE_18, "steps"
+    )
+
+    client = FakeHealthClient(lambda call: [([], "next")])
+    result = await sync_days(session, account, client, JUNE_18, JUNE_18, "steps")
+
+    assert result.data_types == []
+    assert cursor_for(session, account, "steps").status == SyncStatus.failed
+    assert [row.sum_value for row in rows_of(session, MetricDailyRollup, "steps")] == [240]
+
+
+@pytest.mark.asyncio
+async def test_workouts_left_out_between_pages_are_not_removed(session, account) -> None:
+    days = [JUNE_18 - timedelta(days=offset) for offset in range(6)]
+    workouts = {
+        midnight(day) + timedelta(hours=8): {
+            "name": f"users/me/dataTypes/exercise/dataPoints/{day}",
+            "exercise": {"interval": interval(day, "08:00:00", "08:30:00"), "exerciseType": "WALKING"},
+        }
+        for day in days
+    }
+    for page_size in (6, 2):
+        client = FakeHealthClient(LossyGoogle(workouts, page_size))
+        await sync_days(session, account, client, min(days), JUNE_18, "exercise")
+
+    assert sorted(session.scalars(select(Workout.civil_date))) == sorted(days)
 
 
 @pytest.mark.asyncio

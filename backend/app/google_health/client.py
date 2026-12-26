@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 import json
 from typing import Any
 
@@ -115,7 +115,7 @@ class GoogleHealthClient:
         prefer_reconcile: bool = False,
         page_size: int,
         page_token: str | None = None,
-    ) -> AsyncIterator[tuple[list[dict[str, Any]], str | None]]:
+    ) -> AsyncGenerator[tuple[list[dict[str, Any]], str | None]]:
         path = f"/users/me/dataTypes/{data_type}/dataPoints"
         params: dict[str, Any] = {}
         if prefer_reconcile:
