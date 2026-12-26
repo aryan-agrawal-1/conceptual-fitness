@@ -461,7 +461,7 @@ final class AuthStore: ObservableObject {
         localDataEpoch += 1
         let defaults = UserDefaults.standard
         for key in defaults.dictionaryRepresentation().keys
-            where key.hasPrefix("dailyInsight.v10.") || key.hasPrefix("history")
+            where key.hasPrefix("dailyInsight.") || key.hasPrefix("history")
                 || key.hasPrefix("journalReminder") || key.hasPrefix("journalPrompted")
                 || key.hasPrefix(AppleHealthState.keyPrefix) {
             defaults.removeObject(forKey: key)

@@ -3,7 +3,7 @@ import CryptoKit
 import FoundationModels
 
 struct DailyInsightProvider {
-    private static let cachePrefix = "dailyInsight.v10."
+    private static let cachePrefix = "dailyInsight.v11."
     private static let cacheKind = "dailyBrief"
     private static let maximumResponseTokens = 80
     private static let maximumCharacters = 260
@@ -45,7 +45,7 @@ struct DailyInsightProvider {
         let snapshot = bundle.snapshot
         let slot = BriefSlot(date: now)
         debugLog("dailyBrief requested user=\(snapshot.userID) date=\(snapshot.date) slot=\(slot.rawValue) cacheable=\(snapshot.isCacheableForDailyInsight)")
-        let context = DailyInsightContext(bundle: bundle, slot: slot).promptBlock
+        let context = DailyInsightContext(bundle: bundle, slot: slot, now: now).promptBlock
         let fingerprint = SHA256.hash(data: Data(context.utf8)).map { String(format: "%02x", $0) }.joined()
         if let (entry, data) = cachedInsight(for: snapshot, slot: slot), entry.fingerprint == fingerprint {
             UserDefaults.standard.set(data, forKey: lastCacheKey(userID: snapshot.userID, slot: slot))
@@ -59,7 +59,7 @@ struct DailyInsightProvider {
         }
 
         if #available(iOS 26.0, *) {
-            if let generated = await generatedSummary(for: bundle, slot: slot, context: context) {
+            if let generated = await generatedSummary(for: bundle, slot: slot, context: context, now: now) {
                 cache(generated, for: snapshot, slot: slot, fingerprint: fingerprint)
                 debugLog("dailyBrief generated characters=\(generated.count)")
                 return generated
@@ -86,7 +86,7 @@ struct DailyInsightProvider {
     }
 
     @available(iOS 26.0, *)
-    private func generatedSummary(for bundle: DashboardBundle, slot: BriefSlot, context: String) async -> String? {
+    private func generatedSummary(for bundle: DashboardBundle, slot: BriefSlot, context: String, now: Date) async -> String? {
         let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
         let availability = String(describing: model.availability)
         debugLog("\(slot.logName) model availability=\(availability)")
@@ -95,71 +95,27 @@ struct DailyInsightProvider {
             return nil
         }
 
-        let prompt = """
-        \(slot.task)
-
-        Output rules:
-        - Missing, unknown, or unavailable scores are not zero or low; never infer a recovery or sleep-quality assessment from an unavailable score.
-        - Write exactly one sentence.
-        - Do not use bullet points.
-        - Do not quote numeric scores, metric values, component scores, percentages, load points, or thresholds.
-        - Write directly to the user with "you" and "your". The tone should feel personal, not like a detached report.
-        - Translate the data into compact plain guidance. Say what to do and why in the fewest natural words.
-        - Name your dominant limiter or opportunity when one is clear.
-        - Prefer natural sentences over compressed clauses. For example: "Your main limiter today is recent training load" instead of "The limiter is recent load."
-        - Keep medical language cautious. Do not diagnose illness, injury, sleep disorders, or cardiovascular problems.
-        - If data quality or confidence is weak, phrase the recommendation cautiously.
-        - Do not echo internal component keys from the data, such as recent_load_fit or illness_anomaly_context.
-        - Do name user-facing metrics when they explain the recommendation, such as HRV, resting heart rate, respiratory rate, oxygen saturation, sleep duration, strain, and sleep debt.
-        - If an anomaly signal matters, name the metric behind it instead of saying "one recovery signal" or "a metric."
-
-        Current local phase: \(slot.rawValue)
-
-        Domain contract:
-        \(Self.domainContract)
-
-        User data:
-        \(context)
-        """
-
         do {
             return try await summary(
                 slot: slot,
                 stage: "generation",
                 model: model,
                 instructions: "You write practical wearable-based recovery, sleep, and training guidance for a fitness dashboard. You understand the app's Sleep, Strain, and Readiness scores from their components and personal baselines, then convert them into concise user-facing coaching.",
-                prompt: prompt
+                prompt: Self.fullPrompt(slot: slot, context: context)
             )
         } catch {
-            return await fallbackSummary(for: bundle, slot: slot, model: model)
+            return await fallbackSummary(for: bundle, slot: slot, model: model, now: now)
         }
     }
 
     @available(iOS 26.0, *)
-    private func fallbackSummary(for bundle: DashboardBundle, slot: BriefSlot, model: SystemLanguageModel) async -> String? {
-        let metrics = bundle.snapshot.metrics
-        let scores = bundle.snapshot.scores
-        let prompt = """
-        \(slot.fallbackTask)
-
-        Phase: \(slot.rawValue)
-        Sleep score: \(promptText(scores.sleep?.value))
-        Readiness score: \(promptText(scores.readiness?.value))
-        Strain load: \(promptText(scores.strain?.value))
-        Sleep minutes: \(promptText(metrics?.sleepMinutes))
-        Resting heart rate: \(promptText(metrics?.restingHeartRate))
-        HRV: \(promptText(metrics?.heartRateVariability))
-        Recent workouts: \(bundle.recentWorkouts.prefix(3).map { $0.workoutType ?? "workout" }.joined(separator: ", "))
-
-        Missing or unknown scores are unavailable, never zero or low; do not assess recovery or sleep quality from unavailable scores.
-        Do not use bullet points or quote the numbers. Write directly to the user. Write exactly one sentence.
-        """
-        return try? await summary(
+    private func fallbackSummary(for bundle: DashboardBundle, slot: BriefSlot, model: SystemLanguageModel, now: Date) async -> String? {
+        try? await summary(
             slot: slot,
             stage: "fallback",
             model: model,
             instructions: "You write concise wearable-based fitness guidance.",
-            prompt: prompt
+            prompt: Self.backupPrompt(for: bundle, slot: slot, now: now)
         )
     }
 
@@ -184,6 +140,82 @@ struct DailyInsightProvider {
         } catch {
             debugLog("\(slot.logName) \(stage) failed: \(String(describing: error))")
             throw error
+        }
+    }
+
+    static func fullPrompt(slot: BriefSlot, context: String) -> String {
+        """
+        \(slot.task)
+
+        Output rules:
+        - Missing, unknown, or unavailable scores are not zero or low; never infer a recovery or sleep-quality assessment from an unavailable score.
+        - Write exactly one sentence.
+        - Do not use bullet points.
+        - Do not quote numeric scores, metric values, component scores, percentages, load points, or thresholds.
+        - Write directly to the user with "you" and "your". The tone should feel personal, not like a detached report.
+        - Translate the data into compact plain guidance. Say what to do and why in the fewest natural words.
+        - Workouts are labelled with the day they happened. Only describe a workout as today's if it is labelled today. If there are no workouts today, do not say or imply that the user exercised today.
+        - Name your dominant limiter or opportunity when one is clear.
+        - Prefer natural sentences over compressed clauses. For example: "Your main limiter today is recent training load" instead of "The limiter is recent load."
+        - Keep medical language cautious. Do not diagnose illness, injury, sleep disorders, or cardiovascular problems.
+        - If data quality or confidence is weak, phrase the recommendation cautiously.
+        - Do not echo internal component keys from the data, such as recent_load_fit or illness_anomaly_context.
+        - Do name user-facing metrics when they explain the recommendation, such as HRV, resting heart rate, respiratory rate, oxygen saturation, sleep duration, strain, and sleep debt.
+        - If an anomaly signal matters, name the metric behind it instead of saying "one recovery signal" or "a metric."
+
+        Current local phase: \(slot.rawValue)
+
+        Domain contract:
+        \(domainContract)
+
+        User data:
+        \(context)
+        """
+    }
+
+    static func backupPrompt(for bundle: DashboardBundle, slot: BriefSlot, now: Date) -> String {
+        let metrics = bundle.snapshot.metrics
+        let scores = bundle.snapshot.scores
+        return """
+        \(slot.fallbackTask)
+
+        Phase: \(slot.rawValue)
+        Sleep score: \(promptText(scores.sleep?.value))
+        Readiness score: \(promptText(scores.readiness?.value))
+        Strain load: \(promptText(scores.strain?.value))
+        Sleep minutes: \(promptText(metrics?.sleepMinutes))
+        Resting heart rate: \(promptText(metrics?.restingHeartRate))
+        HRV: \(promptText(metrics?.heartRateVariability))
+        Workouts:
+        \(workoutLines(bundle.recentWorkouts.prefix(3), now: now) { $0.workoutType ?? "workout" })
+
+        Missing or unknown scores are unavailable, never zero or low; do not assess recovery or sleep quality from unavailable scores.
+        Workouts are labelled with the day they happened. Only describe a workout as today's if it is labelled today. If there are no workouts today, do not say or imply that the user exercised today.
+        Do not use bullet points or quote the numbers. Write directly to the user. Write exactly one sentence.
+        """
+    }
+
+    /// The model takes any workout it is given for one from today, so every line says which day it was.
+    static func workoutLines(
+        _ workouts: some Collection<WorkoutSummary>, now: Date, describe: (WorkoutSummary) -> String
+    ) -> String {
+        let labelled = workouts.map { (day: dayLabel($0.date, now: now), text: describe($0)) }
+        var lines = labelled.map { "- \($0.day): \($0.text)" }
+        if !labelled.contains(where: { $0.day == "today" }) {
+            lines.insert("- no workouts today", at: 0)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func dayLabel(_ day: String?, now: Date) -> String {
+        let calendar = ScoreDateFormatters.calendar
+        guard let date = day.flatMap(ScoreDateFormatters.date(fromDay:)),
+              let days = calendar.dateComponents([.day], from: date, to: calendar.startOfDay(for: now)).day
+        else { return "unknown day" }
+        switch days {
+        case 0: return "today"
+        case 1: return "yesterday"
+        default: return "\(days) days ago"
         }
     }
 
@@ -301,9 +333,10 @@ struct DailyInsightExport: Encodable {
     }
 }
 
-private struct DailyInsightContext {
+struct DailyInsightContext {
     let bundle: DashboardBundle
     let slot: BriefSlot
+    let now: Date
 
     var promptBlock: String {
         let snapshot = bundle.snapshot
@@ -313,7 +346,7 @@ private struct DailyInsightContext {
             "- dashboard_data_quality: \(snapshot.dataQuality ?? "unknown")",
             "- phase: \(slot.rawValue)",
             "",
-            "Score components and inputs:",
+            "Scores:",
             scoreSection(name: "sleep", score: snapshot.scores.sleep),
             scoreSection(name: "readiness", score: snapshot.scores.readiness),
             scoreSection(name: "strain", score: snapshot.scores.strain),
@@ -322,7 +355,7 @@ private struct DailyInsightContext {
             "Key metrics:",
             metricsBlock,
             "",
-            "Recent workout context:",
+            "Workouts:",
             workoutsBlock,
             "",
             "Interpretive signals:",
@@ -354,11 +387,9 @@ private struct DailyInsightContext {
     }
 
     private var workoutsBlock: String {
-        let workouts = bundle.recentWorkouts.prefix(5)
-        guard !workouts.isEmpty else { return "- no recent workouts supplied" }
-        return workouts.map { workout in
-            "- \(workout.workoutType ?? "workout") on \(workout.date ?? "unknown date"); duration_seconds: \(promptText(workout.durationSeconds)); active_calories: \(promptText(workout.activeCalories)); distance_meters: \(promptText(workout.distanceMeters)); intensity: \(workout.intensity ?? "unknown"); avg_hr: \(promptText(workout.heartRate?.averageBPM)); max_hr: \(promptText(workout.heartRate?.maxBPM))"
-        }.joined(separator: "\n")
+        DailyInsightProvider.workoutLines(bundle.recentWorkouts.prefix(5), now: now) { workout in
+            "\(workout.workoutType ?? "workout"); duration_seconds: \(promptText(workout.durationSeconds)); active_calories: \(promptText(workout.activeCalories)); distance_meters: \(promptText(workout.distanceMeters)); intensity: \(workout.intensity ?? "unknown"); avg_hr: \(promptText(workout.heartRate?.averageBPM)); max_hr: \(promptText(workout.heartRate?.maxBPM))"
+        }
     }
 
     private var interpretationBlock: String {
@@ -403,8 +434,6 @@ private struct DailyInsightContext {
             "\(name):",
             "- value: \(promptText(score.value)); unit: \(score.unit ?? "unknown"); status: \(score.status ?? "unknown"); confidence: \(score.confidencePhase ?? "unknown"); data_quality: \(score.dataQuality ?? "unknown")",
             "- reasons: \(reasonSummary(score.reasons))",
-            "- components: \(formatJSON(.object(score.components ?? [:])))",
-            "- inputs: \(formatJSON(.object(score.inputs ?? [:])))",
         ].joined(separator: "\n")
     }
 
@@ -413,8 +442,6 @@ private struct DailyInsightContext {
         return [
             "strain_target:",
             "- target_load_points: \(promptText(target.targetLoadPoints)); chronic_load_points: \(promptText(target.chronicLoadPoints)); acute_load_points: \(promptText(target.acuteLoadPoints)); progress_load_points: \(promptText(target.progressLoadPoints)); progress_ratio: \(promptText(target.progressRatio)); load_band: \(target.loadBand ?? "unknown"); confidence: \(target.confidencePhase ?? "unknown")",
-            "- components: \(formatJSON(.object(target.components ?? [:])))",
-            "- inputs: \(formatJSON(.object(target.inputs ?? [:])))",
         ].joined(separator: "\n")
     }
 
@@ -515,7 +542,7 @@ private func promptText(_ value: Int?) -> String {
     value.map(String.init) ?? "unknown"
 }
 
-private enum BriefSlot: String {
+enum BriefSlot: String {
     case daytime
     case evening
 
