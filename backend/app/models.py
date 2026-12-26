@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import Annotated, Any
 from uuid import uuid4
 
-from sqlalchemy import ForeignKey, Index, String, Text, UniqueConstraint, text
+from sqlalchemy import JSON, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, MappedColumn, mapped_column, relationship
 
 from app.core.security import utcnow
@@ -156,6 +156,9 @@ class NutritionLog:
     """A deleted log keeps its row without its values, so other devices learn it is gone.
 
     `copy_of` names the counted log when the same entry also arrived through another connection.
+
+    `correction` holds what the person changed on an imported log, and wins over the imported values, which
+    stay as they arrived. `corrected_at` and `correction_id` order corrections, and stay when one is undone.
     """
 
     user_id: Mapped[str] = cascading_key("users.id", primary_key=True)
@@ -166,6 +169,9 @@ class NutritionLog:
     source_name: Mapped[str | None] = mapped_column(String(160))
     connection_id: Mapped[str | None] = mapped_column(String(36))
     copy_of: Mapped[str | None] = mapped_column(String(36))
+    correction: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    corrected_at: Mapped[datetime | None]
+    correction_id: Mapped[str | None] = mapped_column(String(36))
     edited_at: Mapped[datetime]
     mutation_id: Mapped[str] = mapped_column(String(36))
     deleted: Mapped[bool] = mapped_column(default=False)

@@ -668,6 +668,130 @@ async def test_a_counted_food_takes_what_it_is_missing_from_its_copy(switcher, c
     assert counted(client) == (320, None)
 
 
+def correction(log_id: str, *, edited: str = "2026-12-20T20:00:00Z", **value) -> dict:
+    return {"id": log_id, "edited_at": edited, "mutation_id": str(uuid4()), "value": value or None}
+
+
+def only_log(client) -> dict:
+    [log] = [item for item in feed(client)["changes"] if not item["copy_of"] and not item["deleted"]]
+    return log
+
+
+def test_a_correction_wins_over_the_import_without_changing_it(upload, client, session) -> None:
+    upload(FOOD, apple_sample("A", nutrients={"calories_kcal": 500, "protein_g": 30}))
+    before = feed(client)
+    log_id = before["changes"][0]["id"]
+
+    [receipt] = sync(client, food_corrections=[
+        correction(log_id, calories_kcal=650, meal="dinner", name=" Salmon ")
+    ])["acknowledgements"]
+
+    [change] = feed(client, before["cursor"])["changes"]
+    assert change == receipt
+    assert change["value"] == before["changes"][0]["value"]
+    assert change["correction"]["value"] == {"calories_kcal": 650, "meal": "dinner", "name": "Salmon"}
+    assert (day_of(client)["totals"]["calories_kcal"], day_of(client)["totals"]["protein_g"]) == (650, 30)
+
+    # A later import updates what was not corrected.
+    upload(FOOD, apple_sample("A", nutrients={"calories_kcal": 520, "protein_g": 35}))
+    assert only_log(client)["value"]["calories_kcal"] == 520
+    assert (day_of(client)["totals"]["calories_kcal"], day_of(client)["totals"]["protein_g"]) == (650, 35)
+
+    sync(client, food_corrections=[correction(log_id, edited="2026-12-20T19:00:00Z", calories_kcal=1)])
+    assert day_of(client)["totals"]["calories_kcal"] == 650
+    sync(client, food_corrections=[correction(log_id, edited="2026-12-20T21:00:00Z")])
+    assert day_of(client)["totals"]["calories_kcal"] == 520
+    assert only_log(client)["correction"]["value"] is None
+
+
+def test_a_corrected_time_moves_the_food_to_its_day(upload, client) -> None:
+    upload(FOOD, apple_sample("A", nutrients={"calories_kcal": 500}))
+    moved = correction(only_log(client)["id"], entry_date="2026-12-01", logged_at="2026-12-01T19:00:00Z")
+
+    sync(client, food_corrections=[moved])
+
+    assert day_of(client)["is_known"] is False
+    assert day_of(client, date(2026, 12, 1))["totals"]["calories_kcal"] == 500
+
+
+def test_an_imported_log_can_be_left_out_and_counted_again(upload, client) -> None:
+    upload(FOOD, apple_sample("A", nutrients={"calories_kcal": 500}))
+    upload(WATER, apple_sample("B", value=330, unit="mL"))
+    ids = {item["kind"]: item["id"] for item in feed(client)["changes"]}
+
+    sync(client, food_corrections=[correction(ids["food"], counts=False)],
+         water_corrections=[correction(ids["water"], counts=False)])
+    assert day_of(client) == {"date": "2026-12-20", "is_known": False, "totals": None, "water_ml": None}
+
+    later = "2026-12-20T21:00:00Z"
+    sync(client, food_corrections=[correction(ids["food"], edited=later, counts=True)],
+         water_corrections=[correction(ids["water"], edited=later)])
+    assert (day_of(client)["totals"]["calories_kcal"], day_of(client)["water_ml"]) == (500, 330)
+
+
+def test_deleting_the_import_drops_its_correction(upload, client) -> None:
+    upload(FOOD, apple_sample("A", nutrients={"calories_kcal": 500}))
+    log_id = only_log(client)["id"]
+    sync(client, food_corrections=[correction(log_id, name="Private")])
+
+    upload(FOOD, deleted=("A",))
+    [receipt] = sync(client, food_corrections=[correction(log_id, calories_kcal=1)])["acknowledgements"]
+
+    assert receipt["deleted"] and receipt["correction"] is None
+    assert day_of(client)["is_known"] is False
+
+
+def test_only_imported_logs_take_corrections(client) -> None:
+    mine = food(calories_kcal=100)
+    sync(client, food=[mine])
+    for log_id in (mine["id"], str(uuid4())):
+        detail = sync(client, status=422, food_corrections=[correction(log_id, calories_kcal=1)])["detail"]
+        assert detail["code"] == "not_imported"
+
+
+@pytest.mark.parametrize("value", [
+    {"calories_kcal": -1}, {"meal": "brunch"}, {"entry_date": "2026-12-01"}, {"logged_at": "2026-12-01T19:00:00Z"},
+    {"source_name": "Mine"}, {"counts": "no"},
+])
+def test_impossible_corrections_are_refused(upload, client, value) -> None:
+    upload(FOOD, apple_sample("A", nutrients={"calories_kcal": 500}))
+    bad = correction(only_log(client)["id"], **value)
+    assert sync(client, status=422, food_corrections=[bad]) == {"detail": "Invalid nutrition request"}
+    assert only_log(client)["correction"] is None
+
+
+def test_corrections_stamped_ahead_of_the_clock_are_held_back(upload, client) -> None:
+    upload(FOOD, apple_sample("A", nutrients={"calories_kcal": 500}))
+    ahead = (utcnow() + timedelta(hours=1)).isoformat()
+    bad = correction(only_log(client)["id"], edited=ahead, calories_kcal=1)
+    assert sync(client, status=422, food_corrections=[bad])["detail"]["code"] == "clock_ahead"
+    assert only_log(client)["correction"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_correction_follows_the_food_through_every_switch(switcher, client) -> None:
+    await switcher.from_google(google_food())
+    google_id = only_log(client)["id"]
+    sync(client, food_corrections=[correction(google_id, calories_kcal=400)])
+
+    switcher.from_apple(apple_food())
+    assert only_log(client)["id"] != google_id
+    assert day_of(client)["totals"]["calories_kcal"] == 400
+    assert day_of(client)["totals"]["fiber_g"] == 11
+
+    # A phone that has not heard of the switch still corrects the log it knows.
+    receipts = sync(client, food_corrections=[
+        correction(google_id, edited="2026-12-20T21:00:00Z", calories_kcal=450)
+    ])["acknowledgements"]
+    assert {item["correction"]["value"]["calories_kcal"] for item in receipts} == {450}
+    assert day_of(client)["totals"]["calories_kcal"] == 450
+
+    sync(client, food_corrections=[correction(only_log(client)["id"], edited="2026-12-20T22:00:00Z")])
+    await switcher.from_google(google_food(kcal=330))
+    assert only_log(client)["id"] == google_id
+    assert day_of(client)["totals"]["calories_kcal"] == 330
+
+
 @pytest.mark.asyncio
 async def test_migration_corrects_days_that_were_already_doubled(switcher, client, monkeypatch) -> None:
     monkeypatch.setattr("app.services.nutrition_storage._count_instead_of_copies", lambda *args: None)
@@ -708,15 +832,18 @@ def test_migration_forgets_syncs_that_ran_without_permission(session, user) -> N
         session.add(HistoricalBackfill(connection_id=connection.id, data_type=data_type,
                                        range_start=DAY, range_end=DAY))
     session.commit()
-    logs, copies = (
-        import_module(f"migrations.versions.{name}") for name in ("0036_nutrition_logs", "0037_nutrition_log_copies")
+    logs, copies, corrections = (
+        import_module(f"migrations.versions.{name}")
+        for name in ("0036_nutrition_logs", "0037_nutrition_log_copies", "0040_nutrition_corrections")
     )
 
     with engine.begin() as bind, Operations.context(MigrationContext.configure(bind)):
+        corrections.downgrade()
         copies.downgrade()
         logs.downgrade()
         logs.upgrade()
         copies.upgrade()
+        corrections.upgrade()
 
     assert session.scalars(select(SyncCursor.data_type)).all() == ["steps"]
     assert session.scalars(select(HistoricalBackfill.data_type)).all() == ["steps"]

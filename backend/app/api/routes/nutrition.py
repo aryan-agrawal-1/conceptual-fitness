@@ -12,6 +12,7 @@ from app.services.health_dates import get_or_create_profile, local_date_for_prof
 from app.services.journal_storage import CLOCK_AHEAD, JournalAccountUnavailable
 from app.services.nutrition_storage import (
     ImportedLogError,
+    NotImportedError,
     NutritionSync,
     apply_sync,
     burned_days,
@@ -50,6 +51,9 @@ def synchronize(payload: NutritionSync, session: DbSession, user: CurrentUser) -
     except ImportedLogError as exc:
         logger.warning("Nutrition sync rejected reason=imported_log")
         raise HTTPException(422, {"code": "imported_log", "message": "Imported logs are read only."}) from exc
+    except NotImportedError as exc:
+        logger.warning("Nutrition sync rejected reason=not_imported")
+        raise HTTPException(422, {"code": "not_imported", "message": "Only imported logs take corrections."}) from exc
     if result.pop("held_back"):
         logger.warning("Nutrition changes held back reason=clock_ahead")
         raise HTTPException(422, {

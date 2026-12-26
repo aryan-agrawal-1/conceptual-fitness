@@ -7,6 +7,11 @@ The same food or drink can be imported through two connections, because Google H
 Apple Health. Both logs are kept, and all but the last one imported are marked as copies and left out
 of totals. The mark is permanent, so deleting the counted log never brings a copy back.
 
+An imported log is never edited. What a person changes is a correction kept beside it, so later imports still
+update everything they did not change. A correction can also leave the log out of totals, or confirm that it
+counts although it looks like a duplicate. It is its own last-write-wins register, and follows the entry when
+another connection's log becomes the counted one.
+
 A goal lasts from its start date until the next one starts, so past days keep the goal they had.
 """
 from __future__ import annotations
@@ -17,8 +22,8 @@ from statistics import linear_regression, median
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, field_validator, model_validator
-from sqlalchemy import ColumnElement, and_, func, or_, select
+from pydantic import AwareDatetime, Field, StrictBool, field_validator, model_validator
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -56,15 +61,14 @@ class LoggedValue(JournalModel):
 
     @field_validator("logged_at")
     @classmethod
-    def in_utc(cls, value: datetime) -> datetime:
+    def in_utc(cls, value: datetime | None) -> datetime | None:
         try:
-            return value.astimezone(timezone.utc)
+            return value and value.astimezone(timezone.utc)
         except OverflowError as exc:
             raise ValueError("Timestamp is out of range") from exc
 
 
-class FoodValue(LoggedValue):
-    origin: Literal["manual", "barcode", "label", "text", "photo", "lookup", "estimate"]
+class FoodDetails(JournalModel):
     name: str | None = Field(default=None, max_length=200)
     meal: Literal["breakfast", "lunch", "dinner", "snack"] | None = None
     calories_kcal: Amount = amount_field()
@@ -79,6 +83,29 @@ class FoodValue(LoggedValue):
     @classmethod
     def printable_name(cls, value: str | None) -> str | None:
         return clean_text(value)
+
+
+class FoodValue(LoggedValue, FoodDetails):
+    origin: Literal["manual", "barcode", "label", "text", "photo", "lookup", "estimate"]
+
+
+class Correction(JournalModel):
+    """`counts` is None until the person decides, False to leave the log out and True to keep a likely duplicate."""
+
+    counts: StrictBool | None = None
+
+
+class FoodCorrection(Correction, LoggedValue, FoodDetails):
+    """The fields that differ from the import. An empty field keeps what was imported."""
+
+    entry_date: date | None = None
+    logged_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def time_and_day_together(self) -> FoodCorrection:
+        if (self.entry_date is None) != (self.logged_at is None):
+            raise ValueError("A corrected time needs its day")
+        return self
 
 
 class WaterValue(LoggedValue):
@@ -108,6 +135,20 @@ class FoodMutation(LogMutation):
 
 class WaterMutation(LogMutation):
     value: WaterValue | None = None
+
+
+class CorrectionMutation(JournalMutation):
+    """An empty value goes back to what was imported."""
+
+    id: str = Field(min_length=1, max_length=36)
+
+
+class FoodCorrectionMutation(CorrectionMutation):
+    value: FoodCorrection | None = None
+
+
+class WaterCorrectionMutation(CorrectionMutation):
+    value: Correction | None = None
 
 
 def goal_field() -> Amount:
@@ -142,9 +183,15 @@ class NutritionSync(JournalModel):
     food: list[FoodMutation] = Field(default_factory=list, max_length=100)
     water: list[WaterMutation] = Field(default_factory=list, max_length=100)
     goals: list[GoalMutation] = Field(default_factory=list, max_length=100)
+    food_corrections: list[FoodCorrectionMutation] = Field(default_factory=list, max_length=100)
+    water_corrections: list[WaterCorrectionMutation] = Field(default_factory=list, max_length=100)
 
 
 class ImportedLogError(ValueError):
+    pass
+
+
+class NotImportedError(ValueError):
     pass
 
 
@@ -172,12 +219,24 @@ def lock_state(session: Session, user_id: str) -> NutritionState:
 
 
 def log_payload(row: NutritionRow, completed: dict | None = None) -> dict:
-    value = None
+    value = correction = None
     if not row.deleted:
         value = {field: getattr(row, field) for field in VALUE_FIELDS[type(row)]} | (completed or {})
         value |= {"origin": row.origin, "source_name": row.source_name, "logged_at": aware(row.logged_at)}
+    if row.corrected_at is not None:
+        correction = dict(value=row.correction, edited_at=aware(row.corrected_at), mutation_id=row.correction_id)
     return dict(kind=KINDS[type(row)], id=row.id, deleted=row.deleted, copy_of=row.copy_of, value=value,
-                edited_at=aware(row.edited_at), mutation_id=row.mutation_id, revision=row.revision)
+                correction=correction, edited_at=aware(row.edited_at), mutation_id=row.mutation_id,
+                revision=row.revision)
+
+
+def completed_logs(model: type[NutritionRow], *conditions: ColumnElement[bool]) -> Select:
+    return select(model, *completed_fields(model).values()).where(*conditions)
+
+
+def log_payloads(session: Session, model: type[NutritionRow], query: Select) -> list[dict]:
+    fields = completed_fields(model)
+    return [log_payload(row, dict(zip(fields, values, strict=True))) for row, *values in session.execute(query)]
 
 
 def goal_payload(row: NutritionGoal) -> dict:
@@ -194,6 +253,8 @@ def write_log(
     row.deleted = values is None
     for field in VALUE_FIELDS[type(row)]:
         setattr(row, field, (values or {}).get(field))
+    if row.deleted:
+        row.correction = row.corrected_at = row.correction_id = None
 
 
 def apply_sync(session: Session, user_id: str, payload: NutritionSync) -> dict:
@@ -223,6 +284,12 @@ def apply_sync(session: Session, user_id: str, payload: NutritionSync) -> dict:
                 )
                 session.flush()
             acknowledgements.append(log_payload(row))
+    for model, corrections in ((FoodLog, payload.food_corrections), (WaterLog, payload.water_corrections)):
+        for correction in oldest_first(corrections):
+            if correction.is_ahead_of(latest):
+                held_back += 1
+                continue
+            acknowledgements += _correct(session, state, model, correction)
     for goal in oldest_first(payload.goals):
         if goal.is_ahead_of(latest):
             held_back += 1
@@ -243,19 +310,40 @@ def apply_sync(session: Session, user_id: str, payload: NutritionSync) -> dict:
     return dict(acknowledgements=acknowledgements, held_back=held_back)
 
 
+def _correct(
+    session: Session, state: NutritionState, model: type[NutritionRow], correction: CorrectionMutation
+) -> list[dict]:
+    """A log that became a copy passes the correction on to the log that counts."""
+    row = session.get(model, (state.user_id, correction.id))
+    if row is None or row.origin != IMPORTED:
+        raise NotImportedError("Only imported logs take corrections")
+    rows = [row] if row.copy_of is None else [row, session.get(model, (state.user_id, row.copy_of))]
+    value = correction.value.model_dump(mode="json", exclude_none=True) if correction.value else None
+    for target in rows:
+        if not target.deleted and (correction.edited_at, correction.mutation_id) > _correction_order(target):
+            target.correction = value or None
+            target.corrected_at, target.correction_id = correction.edited_at, correction.mutation_id
+            state.revision += 1
+            target.revision = state.revision
+    session.flush()
+    return log_payloads(session, model, completed_logs(
+        model, model.user_id == state.user_id, model.id.in_([target.id for target in rows])
+    ))
+
+
+def _correction_order(row: NutritionRow) -> tuple[datetime, str]:
+    if row.corrected_at is None:
+        return datetime.min.replace(tzinfo=timezone.utc), ""
+    return aware(row.corrected_at), row.correction_id
+
+
 def changes(session: Session, user_id: str, after: int, limit: int) -> dict:
     lock_account(session, user_id)
     lock_state(session, user_id)
     rows = []
     for model in VALUE_FIELDS:
-        completed = completed_fields(model)
-        rows += [
-            log_payload(row, dict(zip(completed, values, strict=True)))
-            for row, *values in session.execute(
-                select(model, *completed.values()).where(model.user_id == user_id, model.revision > after)
-                .order_by(model.revision).limit(limit + 1)
-            )
-        ]
+        query = completed_logs(model, model.user_id == user_id, model.revision > after)
+        rows += log_payloads(session, model, query.order_by(model.revision).limit(limit + 1))
     rows += [
         goal_payload(row)
         for row in session.scalars(
@@ -303,6 +391,10 @@ def _count_instead_of_copies(session: Session, state: NutritionState, row: Nutri
     counted = session.get(type(row), (row.user_id, counted_id))
     others = [counted, *(copy for copy in _copies(session, row, counted_id) if copy.id != row.id)]
     row.copy_of = None
+    corrected = max([row, *others], key=_correction_order)
+    if not row.deleted and corrected is not row:
+        row.correction = corrected.correction
+        row.corrected_at, row.correction_id = corrected.corrected_at, corrected.correction_id
     for other in others:
         other.copy_of = row.id
         state.revision += 1
@@ -439,12 +531,20 @@ def _daily_totals(
     session: Session, model: type[NutritionRow], fields: Sequence[str], user_id: str, start: date, end: date
 ) -> dict[date, dict[str, float | None]]:
     completed = completed_fields(model)
-    rows = session.execute(
-        select(model.entry_date, *[func.sum(completed.get(field, getattr(model, field))) for field in fields])
-        .where(
-            model.user_id == user_id, model.deleted.is_(False), model.copy_of.is_(None),
-            model.entry_date.between(start, end),
-        )
-        .group_by(model.entry_date)
-    )
-    return {day: dict(zip(fields, totals, strict=True)) for day, *totals in rows}
+    # A corrected time can move a log into or out of the range.
+    rows = session.execute(completed_logs(
+        model, model.user_id == user_id, model.deleted.is_(False), model.copy_of.is_(None),
+        or_(model.entry_date.between(start, end), model.correction.is_not(None)),
+    ))
+    days: dict[date, dict[str, float | None]] = {}
+    for row, *values in rows:
+        correction = row.correction or {}
+        day = date.fromisoformat(correction["entry_date"]) if "entry_date" in correction else row.entry_date
+        if correction.get("counts") is False or not start <= day <= end:
+            continue
+        logged = {field: getattr(row, field) for field in fields} | dict(zip(completed, values, strict=True)) | correction
+        totals = days.setdefault(day, dict.fromkeys(fields))
+        for field in fields:
+            if logged[field] is not None:
+                totals[field] = (totals[field] or 0) + logged[field]
+    return days
