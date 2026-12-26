@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
-from app.api.routes import account, auth, body, dashboard, device_uploads, export, fitness, health, insights, journal, metrics, nutrition, profile, scores, sync, tags
+from app.api.routes import account, auth, body, dashboard, device_uploads, export, fitness, foods, health, insights, journal, metrics, nutrition, profile, scores, sync, tags
 from app.core.config import get_settings, validate_production_settings
 
 
@@ -33,3 +33,4 @@ app.include_router(account.router)
 app.include_router(journal.router)
 app.include_router(insights.router)
 app.include_router(nutrition.router)
+app.include_router(foods.router)

@@ -5,6 +5,8 @@ FastAPI backend for Conceptual Fitness. It handles Google Health API OAuth, encr
 ## Local setup
 
 1. Put local secrets in `backend/.env`.
+   Food search needs a free `FOODDATA_CENTRAL_API_KEY` from
+   <https://fdc.nal.usda.gov/api-key-signup>. Everything else runs without it.
 2. Install dependencies:
 
    ```bash
@@ -45,6 +47,8 @@ FastAPI backend for Conceptual Fitness. It handles Google Health API OAuth, encr
 - `POST /sync/manual`
 - `GET /sync/status`
 - `GET /dashboard/bundle?date=YYYY-MM-DD`
+- `POST /nutrition/foods/search`
+- `GET /nutrition/foods/{id}`
 
 ## Sync and calibration
 
