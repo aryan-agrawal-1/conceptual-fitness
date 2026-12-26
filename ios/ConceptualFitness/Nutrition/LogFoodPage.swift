@@ -3,6 +3,7 @@ import SwiftUI
 private enum LogFoodStep: Hashable {
     case search
     case newFood(name: String)
+    case edit(FoodValue)
 }
 
 struct LogFoodPage: View {
@@ -13,8 +14,10 @@ struct LogFoodPage: View {
     @State private var moment: LogMoment
     @State private var path: [LogFoodStep] = []
     @State private var history = FoodHistory()
+    /// The version of each food last added here.
     @State private var extras: [FoodValue] = []
     @State private var added: [String: [String]] = [:]
+    @State private var showsDayBefore = false
     @State private var picksTime = false
     @State private var saveFailed = false
 
@@ -49,7 +52,9 @@ struct LogFoodPage: View {
                         if path.last == .search { path.removeLast() }
                     }, create: { path.append(.newFood(name: $0)) })
                 case .newFood(let name):
-                    NewFoodForm(name: name, meal: moment.meal, save: saveNew)
+                    FoodForm(name: name, meal: moment.meal, save: saveNew)
+                case .edit(let food):
+                    FoodForm(food: food, meal: moment.meal, count: count(food)) { save($0, for: food) }
                 }
             }
         }
@@ -155,36 +160,60 @@ struct LogFoodPage: View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
         if !foods.isEmpty {
-            layout {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(moment.isToday ? "Same as yesterday’s \(meal.phrase)" : "Same as the day before")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(HealthTheme.ink)
-                    Text(names(of: foods)).secondaryInk(.subheadline)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if missing.isEmpty {
-                    Label("Added", systemImage: "checkmark")
-                        .font(.system(.subheadline, design: .rounded, weight: .bold))
-                        .foregroundStyle(NutritionPalette.accent)
-                        .frame(minHeight: 44)
-                } else {
-                    Button { missing.forEach { add($0) } } label: {
-                        Text(missing.count < foods.count ? "Add rest" : foods.count == 1 ? "Add" : "Add all")
-                            .font(.system(.subheadline, design: .rounded, weight: .bold))
-                            .foregroundStyle(HealthTheme.inverseInk)
-                            .padding(.horizontal, 16)
-                            .frame(minHeight: 44)
-                            .background(HealthTheme.ink, in: Capsule())
+            VStack(spacing: 0) {
+                layout {
+                    Button { withAnimation(.smooth(duration: 0.3)) { showsDayBefore.toggle() } } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(moment.isToday ? "Same as yesterday’s \(meal.phrase)" : "Same as the day before")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(HealthTheme.ink)
+                                Image(systemName: "chevron.down")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(HealthTheme.secondaryInk)
+                                    .rotationEffect(.degrees(showsDayBefore ? 180 : 0))
+                                    .accessibilityHidden(true)
+                            }
+                            if !showsDayBefore {
+                                Text(names(of: foods)).secondaryInk(.subheadline)
+                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                            }
+                        }
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.pressScale)
-                    .accessibilityLabel("Add the same \(meal.phrase) as the day before")
+                    .buttonStyle(.plain)
+                    .accessibilityValue(showsDayBefore ? "Expanded" : "Collapsed")
+                    .accessibilityIdentifier("logFood.dayBefore")
+                    if missing.isEmpty {
+                        Label("Added", systemImage: "checkmark")
+                            .font(.system(.subheadline, design: .rounded, weight: .bold))
+                            .foregroundStyle(NutritionPalette.accent)
+                            .frame(minHeight: 44)
+                    } else {
+                        Button { missing.forEach { add($0) } } label: {
+                            Text(missing.count < foods.count ? "Add rest" : foods.count == 1 ? "Add" : "Add all")
+                                .font(.system(.subheadline, design: .rounded, weight: .bold))
+                                .foregroundStyle(HealthTheme.inverseInk)
+                                .padding(.horizontal, 16)
+                                .frame(minHeight: 44)
+                                .background(HealthTheme.ink, in: Capsule())
+                        }
+                        .buttonStyle(.pressScale)
+                        .accessibilityLabel("Add the same \(meal.phrase) as the day before")
+                    }
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 10)
+                .padding(.vertical, 12)
+                if showsDayBefore {
+                    ForEach(Array(foods.enumerated()), id: \.offset) { _, food in
+                        FitnessDivider(leading: 56)
+                        row(food)
+                    }
                 }
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 10)
-            .padding(.vertical, 12)
             .panelSurface()
         }
     }
@@ -212,9 +241,12 @@ struct LogFoodPage: View {
         }
     }
 
-    private func row(_ food: FoodValue) -> LogFoodRow {
-        LogFoodRow(
-            food: food, count: count(food), hidesNumbers: hidesNumbers, add: { add(food) }, remove: { remove(food) }
+    private func row(_ listed: FoodValue) -> LogFoodRow {
+        let count = self.count(listed)
+        let food = count > 0 ? extras.first { key($0) == key(listed) } ?? listed : listed
+        return LogFoodRow(
+            food: food, count: count, hidesNumbers: hidesNumbers,
+            edit: { path.append(.edit(food)) }, add: { add(food) }, remove: { remove(food) }
         )
     }
 
@@ -267,8 +299,16 @@ struct LogFoodPage: View {
         saveFailed = !store.saveFood(value, id: id)
         guard !saveFailed else { return false }
         added[key(food), default: []].append(id)
-        if !extras.contains(where: { key($0) == key(food) }) { extras.append(food) }
+        remember(food)
         return true
+    }
+
+    private func remember(_ food: FoodValue) {
+        if let index = extras.firstIndex(where: { key($0) == key(food) }) {
+            extras[index] = food
+        } else {
+            extras.append(food)
+        }
     }
 
     private func remove(_ food: FoodValue) {
@@ -280,6 +320,30 @@ struct LogFoodPage: View {
 
     private func saveNew(_ draft: FoodDraft) -> String? {
         guard add(draft.value(timezone: moment.timezone)) else { return store.message }
+        history = FoodHistory(store.days)
+        path = []
+        return nil
+    }
+
+    /// Adds a food with the amounts typed, or changes it wherever it was already added here.
+    private func save(_ draft: FoodDraft, for food: FoodValue) -> String? {
+        let ids = added[key(food)] ?? []
+        guard !ids.isEmpty else { return saveNew(draft) }
+        for log in store.day(moment.date).food where ids.contains(log.id) {
+            guard let old = log.value else { continue }
+            var changed = draft
+            changed.meal = old.meal
+            changed.loggedAt = JournalCoding.instant(old.loggedAt)
+            guard store.saveFood(changed.value(timezone: moment.timezone, origin: old.origin), id: log.id) else {
+                return store.message
+            }
+        }
+        let value = draft.value(timezone: moment.timezone)
+        if key(value) != key(food) {
+            added[key(food)] = nil
+            added[key(value), default: []] += ids
+        }
+        remember(value)
         history = FoodHistory(store.days)
         path = []
         return nil
@@ -391,20 +455,28 @@ private struct LogFoodRow: View {
     let food: FoodValue
     let count: Int
     let hidesNumbers: Bool
+    let edit: () -> Void
     let add: () -> Void
     let remove: () -> Void
 
     var body: some View {
         HStack(spacing: 14) {
-            FoodGlass(food: food, hidesNumbers: hidesNumbers)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(food.displayName).font(.body.weight(.semibold)).foregroundStyle(HealthTheme.ink)
-                if !hidesNumbers {
-                    Text(Nutrient.calories.text(food.caloriesKcal) ?? "Calories unknown").secondaryInk(.subheadline)
+            Button(action: edit) {
+                HStack(spacing: 14) {
+                    FoodGlass(food: food, hidesNumbers: hidesNumbers)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(food.displayName).font(.body.weight(.semibold)).foregroundStyle(HealthTheme.ink)
+                        if !hidesNumbers {
+                            Text(Nutrient.calories.text(food.caloriesKcal) ?? "Calories unknown").secondaryInk(.subheadline)
+                        }
+                    }
+                    .multilineTextAlignment(.leading)
                 }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
+            .buttonStyle(.pressScale)
+            .accessibilityHint("Opens it to edit")
             HStack(spacing: 0) {
                 if count > 0 {
                     button("minus", label: "Remove one \(food.displayName)", action: remove)
@@ -519,25 +591,45 @@ private struct FoodSearch: View {
     }
 }
 
-private struct NewFoodForm: View {
+private struct FoodForm: View {
     private enum Field: Hashable {
         case name
         case amount(Nutrient)
     }
 
     let meal: Meal
+    /// How many times an existing food was already added, or nil for a new food.
+    let count: Int?
     /// Returns what went wrong, or nil when the food was saved.
     let save: (FoodDraft) -> String?
     @State private var draft: FoodDraft
     @State private var failure: String?
-    @State private var showsOthers = false
+    @State private var showsOthers: Bool
     @FocusState private var focus: Field?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(name: String, meal: Meal, save: @escaping (FoodDraft) -> String?) {
         self.meal = meal
+        count = nil
         self.save = save
         _draft = State(initialValue: FoodDraft(name: name.prefix(1).uppercased() + name.dropFirst(), meal: meal, loggedAt: Date()))
+        _showsOthers = State(initialValue: false)
+    }
+
+    init(food: FoodValue, meal: Meal, count: Int, save: @escaping (FoodDraft) -> String?) {
+        self.meal = meal
+        self.count = count
+        self.save = save
+        _draft = State(initialValue: FoodDraft(food))
+        _showsOthers = State(initialValue: Nutrient.others.contains { food[keyPath: $0.amount] != nil })
+    }
+
+    private var action: String {
+        switch count ?? 0 {
+        case 0: "Add to \(meal.phrase)"
+        case 1: "Save"
+        case let count: "Save all \(count)"
+        }
     }
 
     var body: some View {
@@ -562,7 +654,7 @@ private struct NewFoodForm: View {
         .scrollDismissesKeyboard(.interactively)
         .background { AppBackground() }
         .safeAreaInset(edge: .bottom) {
-            Button { failure = save(draft) } label: { PrimaryActionLabel(title: "Add to \(meal.phrase)") }
+            Button { failure = save(draft) } label: { PrimaryActionLabel(title: action) }
                 .buttonStyle(.pressScale)
                 .disabled(draft.problem != nil)
                 .opacity(draft.problem == nil ? 1 : 0.4)
@@ -571,9 +663,9 @@ private struct NewFoodForm: View {
                 .background(HealthTheme.page)
                 .accessibilityIdentifier("newFood.save")
         }
-        .navigationTitle("New food")
+        .navigationTitle(count == nil ? "New food" : "Edit food")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { focus = .amount(.calories) }
+        .onAppear { if count == nil { focus = .amount(.calories) } }
     }
 
     private var isEmpty: Bool {
