@@ -129,10 +129,11 @@ struct NutritionHero: View {
                         .font(.system(.title, design: .rounded, weight: .bold))
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text("\(calorieAmount)  \(calorieUnit)")
+                    calories
                         .contentTransition(.numericText())
                         .lineLimit(1)
                         .minimumScaleFactor(0.5)
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(spoken(.calories))
                 }
             }
@@ -140,6 +141,17 @@ struct NutritionHero: View {
                 .font(.subheadline.weight(.medium))
                 .opacity(0.92)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var calories: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 0) {
+                calorieAmount
+                calorieUnit
+            }
+        } else {
+            Text("\(calorieAmount)  \(calorieUnit)")
         }
     }
 

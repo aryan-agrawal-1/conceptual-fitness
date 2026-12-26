@@ -59,7 +59,7 @@ struct CalorieRange: Equatable {
         return "In your range"
     }
 
-    private static func rounded(_ calories: Double) -> Double { (calories / 10).rounded() * 10 }
+    static func rounded(_ calories: Double) -> Double { (calories / 10).rounded() * 10 }
 }
 
 struct BurnedDay: Decodable {
@@ -97,19 +97,19 @@ struct GoalDraft {
         return steps.union([balance?.lowerBound, balance?.upperBound].compactMap(\.self)).sorted()
     }
 
-    /// Moving one end past the other moves both.
+    /// Moving one end past the other moves both, and they stay a step apart.
     var balanceFrom: Int {
         get { (balance ?? Self.usualBalance).lowerBound }
-        set { balance = newValue...max(newValue, balanceTo) }
+        set { balance = newValue...max(newValue + Self.balanceStep, balanceTo) }
     }
 
     var balanceTo: Int {
         get { (balance ?? Self.usualBalance).upperBound }
-        set { balance = min(newValue, balanceFrom)...newValue }
+        set { balance = min(newValue - Self.balanceStep, balanceFrom)...newValue }
     }
 
     static func balanceText(_ balance: Int) -> String {
-        balance == 0 ? "Same as burned" : "\(abs(balance).formatted()) \(balance < 0 ? "under" : "over")"
+        balance == 0 ? "Break even" : "\(abs(balance).formatted()) \(balance < 0 ? "under" : "over")"
     }
 
     private func text(_ nutrient: Nutrient) -> String {
@@ -211,7 +211,7 @@ struct GoalsEditor: View {
         VStack(alignment: .leading, spacing: 6) {
             let burned = store.burned(on: store.today)
             if let range = CalorieRange(draft.balance, burned: burned), let burned {
-                Text("You’re likely to burn about \(Nutrient.calories.number(burned)) kcal today, so your range is \(range.text). It moves with how active you are.")
+                Text("You’re likely to burn about \(Nutrient.calories.number(CalorieRange.rounded(burned))) kcal today, so your range is \(range.text). It moves with how active you are.")
             } else {
                 Text("Eat under or over what you burn each day.")
             }
@@ -232,7 +232,13 @@ struct GoalsEditor: View {
             .pickerStyle(.wheel)
             .frame(height: 130)
             .clipped()
+            .accessibilityElement()
             .accessibilityLabel("\(title), compared with calories burned")
+            .accessibilityValue(GoalDraft.balanceText(selection.wrappedValue))
+            .accessibilityAdjustableAction { direction in
+                let step = direction == .increment ? GoalDraft.balanceStep : -GoalDraft.balanceStep
+                selection.wrappedValue = min(max(selection.wrappedValue + step, -1500), 1500)
+            }
         }
         .frame(maxWidth: .infinity)
     }
