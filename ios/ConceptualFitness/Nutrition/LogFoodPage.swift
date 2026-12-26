@@ -122,7 +122,7 @@ struct LogFoodPage: View {
     private var scene: some View {
         let pour = NutritionPour(
             day: store.day(moment.date), goals: store.goals(on: moment.date),
-            usualCalories: store.usualCalories(before: moment.date), hidesNumbers: hidesNumbers
+            fullCalories: store.fullCalories(on: moment.date), hidesNumbers: hidesNumbers
         )
         return NutritionPourScene(heights: pour.heights(label: 6, spare: 20), reaches: pour.reaches, floor: 8, hasGarnish: false)
             .animation(.smooth(duration: 0.6), value: pour)
@@ -518,7 +518,7 @@ private struct FoodGlass: View {
 
     var body: some View {
         let log = NutritionLog(id: "", editedAt: "", mutationId: "", value: food)
-        let pour = NutritionPour(day: NutritionDay(food: [log]), usualCalories: nil, hidesNumbers: hidesNumbers)
+        let pour = NutritionPour(day: NutritionDay(food: [log]), fullCalories: nil, hidesNumbers: hidesNumbers)
         let heights = pour.isUnlisted ? [0, 0, 0] : pour.heights(label: 0, spare: 28)
         VStack(spacing: 0) {
             ForEach(Self.colors.indices, id: \.self) { index in
