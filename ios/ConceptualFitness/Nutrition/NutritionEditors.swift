@@ -8,18 +8,15 @@ struct FoodDraft {
 
     static let maximum = 100_000.0
 
-    init(new loggedAt: Date, timezone: String) {
+    init(name: String = "", meal: Meal?, loggedAt: Date) {
+        self.name = name
+        self.meal = meal
         self.loggedAt = loggedAt
-        meal = .usual(atHour: NutritionTime.calendar(timezone).component(.hour, from: loggedAt))
     }
 
     init(_ value: FoodValue) {
         loggedAt = JournalCoding.instant(value.loggedAt)
         meal = value.meal
-        copyFood(from: value)
-    }
-
-    mutating func copyFood(from value: FoodValue) {
         name = value.name ?? ""
         amounts = Nutrient.allCases.reduce(into: [:]) { result, nutrient in
             result[nutrient] = value[keyPath: nutrient.amount].map(ProfileInput.number)
@@ -59,33 +56,26 @@ struct FoodDraft {
 
 struct FoodEditor: View {
     @ObservedObject var store: NutritionStore
-    let log: NutritionLog<FoodValue>?
+    let log: NutritionLog<FoodValue>
     @State private var draft: FoodDraft
     @State private var confirmsDelete = false
     @State private var saveFailed = false
-    @State private var hasCopiedFood = false
-    @AccessibilityFocusState private var focusesName: Bool
-    @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
     @Environment(\.dismiss) private var dismiss
 
-    init(store: NutritionStore, log: NutritionLog<FoodValue>?, date: String) {
+    init(store: NutritionStore, log: NutritionLog<FoodValue>) {
         self.store = store
         self.log = log
-        let now = Date()
-        let time = date == store.today ? now : NutritionTime.sameTime(as: now, on: date, timezone: store.timezone)
-        _draft = State(initialValue: log?.value.map(FoodDraft.init) ?? FoodDraft(new: time, timezone: store.timezone))
+        _draft = State(initialValue: log.value.map(FoodDraft.init) ?? FoodDraft(meal: nil, loggedAt: Date()))
     }
 
     var body: some View {
-        NutritionForm(title: log == nil ? "Log food" : "Edit food") {
-            if log == nil, !hasCopiedFood { recentFoods }
+        NutritionForm(title: "Edit food") {
             Section {
                 TextField("Name", text: $draft.name)
                     .accessibilityIdentifier("nutrition.name")
-                    .accessibilityFocused($focusesName)
                 Picker("Meal", selection: $draft.meal) {
                     ForEach(Meal.allCases) { Text($0.title).tag(Optional($0)) }
-                    if log != nil { Text("Not set").tag(Meal?.none) }
+                    Text("Not set").tag(Meal?.none)
                 }
                 DatePicker("Time", selection: $draft.loggedAt, in: ...max(Date(), draft.loggedAt))
                     .environment(\.timeZone, NutritionTime.calendar(store.timezone).timeZone)
@@ -100,18 +90,16 @@ struct FoodEditor: View {
             if saveFailed, let message = store.message {
                 Section { Text(message) }
             }
-            if log != nil {
-                Section {
-                    Button("Delete food", role: .destructive) { confirmsDelete = true }
-                        .foregroundStyle(HealthTheme.color(for: .risk))
-                        .confirmationDialog("Delete this food?", isPresented: $confirmsDelete, titleVisibility: .visible) {
-                            Button("Delete", role: .destructive) { if let log { finish(store.deleteFood(log.id)) } }
-                            Button("Cancel", role: .cancel) {}
-                        }
-                }
+            Section {
+                Button("Delete food", role: .destructive) { confirmsDelete = true }
+                    .foregroundStyle(HealthTheme.color(for: .risk))
+                    .confirmationDialog("Delete this food?", isPresented: $confirmsDelete, titleVisibility: .visible) {
+                        Button("Delete", role: .destructive) { finish(store.deleteFood(log.id)) }
+                        Button("Cancel", role: .cancel) {}
+                    }
             }
         } save: {
-            finish(store.saveFood(draft.value(timezone: store.timezone, origin: log?.value?.origin ?? "manual"), id: log?.id))
+            finish(store.saveFood(draft.value(timezone: store.timezone, origin: log.value?.origin ?? "manual"), id: log.id))
         }
         .problem(draft.problem)
     }
@@ -136,30 +124,6 @@ struct FoodEditor: View {
             }
         } label: {
             Text(nutrient.title).accessibilityHidden(true)
-        }
-    }
-
-    @ViewBuilder private var recentFoods: some View {
-        let recent = store.recentFoods()
-        if !recent.isEmpty {
-            Section {
-                ForEach(recent, id: \.name) { food in
-                    let calories = hidesNumbers ? nil : Nutrient.calories.text(food.caloriesKcal)
-                    Button {
-                        draft.copyFood(from: food)
-                        hasCopiedFood = true
-                        focusesName = true
-                    } label: {
-                        LabeledContent(food.displayName, value: calories ?? "")
-                            .contentShape(Rectangle())
-                    }
-                    .foregroundStyle(HealthTheme.ink)
-                    .accessibilityLabel([food.displayName, calories].compactMap { $0 }.joined(separator: ", "))
-                    .accessibilityHint("Fills in this food’s name and amounts")
-                }
-            } header: {
-                Text("Recent foods")
-            }
         }
     }
 }

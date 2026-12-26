@@ -65,9 +65,9 @@ struct NutritionView: View {
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
-            case .newFood: FoodEditor(store: store, log: nil, date: date)
+            case .newFood: LogFoodPage(store: store, date: date)
             case .food(let log) where log.isImported: FoodDetails(log: log, timezone: store.timezone, hidesNumbers: hidesNumbers)
-            case .food(let log): FoodEditor(store: store, log: log, date: date)
+            case .food(let log): FoodEditor(store: store, log: log)
             case .water: WaterEditor(store: store, date: date)
             case .calendar: NutritionCalendar(date: date, today: store.today, choose: select)
             }

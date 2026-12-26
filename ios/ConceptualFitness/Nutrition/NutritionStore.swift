@@ -42,20 +42,6 @@ final class NutritionStore: ObservableObject {
         return known.isEmpty ? nil : known.reduce(0, +) / Double(known.count)
     }
 
-    /// The latest version of each food logged by name, newest first.
-    func recentFoods(limit: Int = 6) -> [FoodValue] {
-        var names: Set<String> = []
-        var recent: [FoodValue] = []
-        for date in days.keys.sorted(by: >) {
-            for value in day(date).food.reversed().compactMap(\.value) {
-                guard let name = value.name, names.insert(name.lowercased()).inserted else { continue }
-                recent.append(value)
-                if recent.count == limit { return recent }
-            }
-        }
-        return recent
-    }
-
     @discardableResult
     func saveFood(_ value: FoodValue, id: String? = nil) -> Bool {
         edit { $0.edit(\.food, id: id ?? Self.newID(), value: value) }
@@ -208,7 +194,7 @@ final class NutritionStore: ObservableObject {
         }
     }
 
-    private static func newID() -> String { UUID().uuidString.lowercased() }
+    static func newID() -> String { UUID().uuidString.lowercased() }
 }
 
 enum NutritionTime {
