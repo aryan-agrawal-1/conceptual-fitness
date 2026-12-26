@@ -77,6 +77,7 @@ struct NutritionView: View {
             }
         }
         .task { await store.synchronize() }
+        .task(id: date) { await store.loadBurned(on: date) }
     }
 
     private func select(_ day: String) {
@@ -109,7 +110,8 @@ struct NutritionView: View {
 
     private var hero: some View {
         NutritionHero(
-            day: day, goals: store.goals(on: date), date: date, today: store.today, usualCalories: store.usualCalories(before: date),
+            day: day, goals: store.goals(on: date), calorieRange: store.calorieRange(on: date), date: date,
+            today: store.today, fullCalories: store.fullCalories(on: date),
             isLoading: store.isWaitingForFirstSync, hidesNumbers: hidesNumbers,
             hasLogs: { !store.day($0).isEmpty }, choose: select
         )

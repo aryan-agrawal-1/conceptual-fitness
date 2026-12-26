@@ -187,6 +187,8 @@ struct NutritionSnapshot: Codable {
     var water: [String: NutritionLog<WaterValue>] = [:]
     /// By the day each one starts.
     var goals: [String: NutritionGoal] = [:]
+    /// Calories burned by day. Today is an estimate for the whole day.
+    var burned: [String: Double] = [:]
     /// The ids of logs and the start dates of goals.
     var unsent: Set<String> = []
     var cursor = 0
@@ -198,8 +200,9 @@ struct NutritionSnapshot: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         food = try container.decode([String: NutritionLog<FoodValue>].self, forKey: .food)
         water = try container.decode([String: NutritionLog<WaterValue>].self, forKey: .water)
-        // Files saved before goals existed don't have any.
+        // Files saved before goals existed have neither of these.
         goals = try container.decodeIfPresent([String: NutritionGoal].self, forKey: .goals) ?? [:]
+        burned = try container.decodeIfPresent([String: Double].self, forKey: .burned) ?? [:]
         unsent = try container.decode(Set<String>.self, forKey: .unsent)
         cursor = try container.decode(Int.self, forKey: .cursor)
         hasSynced = try container.decode(Bool.self, forKey: .hasSynced)

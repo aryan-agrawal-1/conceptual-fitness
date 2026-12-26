@@ -1,19 +1,26 @@
 import SwiftUI
 
 struct GoalValue: Codable, Equatable {
-    var caloriesKcal: Double?
+    /// The calorie goal, as a range compared with what is burned that day. A deficit is negative.
+    var balanceFromKcal: Int?
+    var balanceToKcal: Int?
     var proteinG: Double?
     var carbsG: Double?
     var fatG: Double?
 
-    static let nutrients = [Nutrient.calories] + Nutrient.macros
-
     var isEmpty: Bool { self == GoalValue() }
+
+    var balance: ClosedRange<Int>? {
+        get {
+            guard let balanceFromKcal, let balanceToKcal, balanceFromKcal <= balanceToKcal else { return nil }
+            return balanceFromKcal...balanceToKcal
+        }
+        set { (balanceFromKcal, balanceToKcal) = (newValue?.lowerBound, newValue?.upperBound) }
+    }
 
     subscript(nutrient: Nutrient) -> Double? {
         get {
             switch nutrient {
-            case .calories: caloriesKcal
             case .protein: proteinG
             case .carbs: carbsG
             case .fat: fatG
@@ -22,7 +29,6 @@ struct GoalValue: Codable, Equatable {
         }
         set {
             switch nutrient {
-            case .calories: caloriesKcal = newValue
             case .protein: proteinG = newValue
             case .carbs: carbsG = newValue
             case .fat: fatG = newValue
@@ -30,6 +36,39 @@ struct GoalValue: Codable, Equatable {
             }
         }
     }
+}
+
+/// How much to eat on a day to stay in the calorie goal.
+struct CalorieRange: Equatable {
+    let low: Double
+    let high: Double
+
+    init?(_ balance: ClosedRange<Int>?, burned: Double?) {
+        guard let balance, let burned else { return nil }
+        low = max(Self.rounded(burned + Double(balance.lowerBound)), 0)
+        high = max(Self.rounded(burned + Double(balance.upperBound)), 0)
+    }
+
+    var text: String { "\(Nutrient.calories.number(low))–\(Nutrient.calories.number(high)) kcal" }
+    var spoken: String { "\(Nutrient.calories.number(low)) to \(Nutrient.calories.number(high)) kilocalories" }
+
+    func status(eaten: Double) -> String {
+        let eaten = eaten.rounded()
+        if eaten < low { return "\(Nutrient.calories.number(low - eaten)) below your range" }
+        if eaten > high { return "\(Nutrient.calories.number(eaten - high)) above your range" }
+        return "In your range"
+    }
+
+    private static func rounded(_ calories: Double) -> Double { (calories / 10).rounded() * 10 }
+}
+
+struct BurnedDay: Decodable {
+    let date: String
+    let burnedKcal: Double?
+}
+
+struct BurnedDays: Decodable {
+    let days: [BurnedDay]
 }
 
 /// The goals from a day until the next ones start.
@@ -41,10 +80,36 @@ struct NutritionGoal: Codable, JournalEdit {
 }
 
 struct GoalDraft {
+    static let usualBalance = -200 ... -100
+    static let balanceStep = 50
+
+    var balance: ClosedRange<Int>?
     var amounts: [Nutrient: String]
 
     init(_ value: GoalValue) {
-        amounts = GoalValue.nutrients.reduce(into: [:]) { $0[$1] = value[$1].map(ProfileInput.number) }
+        balance = value.balance
+        amounts = Nutrient.macros.reduce(into: [:]) { $0[$1] = value[$1].map(ProfileInput.number) }
+    }
+
+    /// Every step, and the current ends in case they were set to something between steps.
+    var balanceChoices: [Int] {
+        let steps = Set(stride(from: -1500, through: 1500, by: Self.balanceStep))
+        return steps.union([balance?.lowerBound, balance?.upperBound].compactMap(\.self)).sorted()
+    }
+
+    /// Moving one end past the other moves both.
+    var balanceFrom: Int {
+        get { (balance ?? Self.usualBalance).lowerBound }
+        set { balance = newValue...max(newValue, balanceTo) }
+    }
+
+    var balanceTo: Int {
+        get { (balance ?? Self.usualBalance).upperBound }
+        set { balance = min(newValue, balanceFrom)...newValue }
+    }
+
+    static func balanceText(_ balance: Int) -> String {
+        balance == 0 ? "Same as burned" : "\(abs(balance).formatted()) \(balance < 0 ? "under" : "over")"
     }
 
     private func text(_ nutrient: Nutrient) -> String {
@@ -52,7 +117,7 @@ struct GoalDraft {
     }
 
     var problem: String? {
-        for nutrient in GoalValue.nutrients where !text(nutrient).isEmpty {
+        for nutrient in Nutrient.macros where !text(nutrient).isEmpty {
             guard let amount = ProfileInput.decimal(text(nutrient)), (1...FoodDraft.maximum).contains(amount) else {
                 return "\(nutrient.title) needs a number from 1 to \(FoodDraft.maximum.formatted())."
             }
@@ -61,16 +126,18 @@ struct GoalDraft {
     }
 
     var value: GoalValue {
-        GoalValue.nutrients.reduce(into: GoalValue()) { $0[$1] = ProfileInput.decimal(text($1)) }
+        var value = Nutrient.macros.reduce(into: GoalValue()) { $0[$1] = ProfileInput.decimal(text($1)) }
+        value.balance = balance
+        return value
     }
 
     /// The least that Harvard Health advises without a health professional's supervision.
     static func calorieFloor(sex: String?) -> Double { sex == "male" ? 1500 : 1200 }
 
-    func warning(sex: String?) -> String? {
+    func warning(sex: String?, burned: Double?) -> String? {
         let floor = Self.calorieFloor(sex: sex)
-        guard problem == nil, let calories = value.caloriesKcal, calories < floor else { return nil }
-        return "This is very low. \(sex == "male" ? "Men" : "Adults") are advised to eat at least \(floor.formatted()) kcal a day unless a health professional is supervising them."
+        guard let range = CalorieRange(balance, burned: burned), range.low < floor else { return nil }
+        return "This can mean eating very little. \(sex == "male" ? "Men" : "Adults") are advised to eat at least \(floor.formatted()) kcal a day unless a health professional is supervising them."
     }
 
     /// What the protein, carbs and fat goals add up to in calories, when all three are set.
@@ -97,16 +164,26 @@ struct GoalsEditor: View {
     var body: some View {
         NutritionForm(title: "Daily goals") {
             Section {
-                amountField(.calories)
-            } footer: {
-                if let warning = draft.warning(sex: sex) {
-                    Label(warning, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(HealthTheme.ink)
-                        .accessibilityIdentifier("nutrition.goalWarning")
+                Toggle("Calorie goal", isOn: Binding(
+                    get: { draft.balance != nil }, set: { draft.balance = $0 ? GoalDraft.usualBalance : nil }
+                ))
+                .tint(HealthTheme.color(for: .readiness))
+                .accessibilityIdentifier("nutrition.goal.calories")
+                if draft.balance != nil {
+                    HStack(spacing: 0) {
+                        balancePicker("From", $draft.balanceFrom)
+                        balancePicker("To", $draft.balanceTo)
+                    }
                 }
+            } header: {
+                Text("Calories")
+            } footer: {
+                calorieFooter
             }
             Section {
                 ForEach(Nutrient.macros) { amountField($0) }
+            } header: {
+                Text("Protein, carbs and fat")
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     if let calories = draft.macroCalories {
@@ -128,6 +205,36 @@ struct GoalsEditor: View {
             finish(store.saveGoals(draft.value))
         }
         .problem(draft.problem)
+    }
+
+    private var calorieFooter: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let burned = store.burned(on: store.today)
+            if let range = CalorieRange(draft.balance, burned: burned), let burned {
+                Text("You’re likely to burn about \(Nutrient.calories.number(burned)) kcal today, so your range is \(range.text). It moves with how active you are.")
+            } else {
+                Text("Eat under or over what you burn each day.")
+            }
+            if let warning = draft.warning(sex: sex, burned: burned) {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(HealthTheme.ink)
+                    .accessibilityIdentifier("nutrition.goalWarning")
+            }
+        }
+    }
+
+    private func balancePicker(_ title: String, _ selection: Binding<Int>) -> some View {
+        VStack(spacing: 0) {
+            Text(title).secondaryInk(.subheadline).accessibilityHidden(true)
+            Picker(title, selection: selection) {
+                ForEach(draft.balanceChoices, id: \.self) { Text(GoalDraft.balanceText($0)).tag($0) }
+            }
+            .pickerStyle(.wheel)
+            .frame(height: 130)
+            .clipped()
+            .accessibilityLabel("\(title), compared with calories burned")
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private func finish(_ hasSaved: Bool) {

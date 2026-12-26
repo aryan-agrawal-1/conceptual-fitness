@@ -29,7 +29,7 @@ struct NutritionPour: Equatable {
     /// With goals, how far across each layer reaches. Nil for a layer with no amount and no goal.
     let reaches: [Double?]?
 
-    init(day: NutritionDay, goals: GoalValue = GoalValue(), usualCalories: Double?, hidesNumbers: Bool) {
+    init(day: NutritionDay, goals: GoalValue = GoalValue(), fullCalories: Double?, hidesNumbers: Bool) {
         let amounts = Nutrient.macros.map(day.total)
         let known = amounts.compactMap(\.self)
         let total = known.reduce(0, +)
@@ -37,8 +37,8 @@ struct NutritionPour: Equatable {
             amount.map { hidesNumbers || total <= 0 ? 1 / Double(known.count) : $0 / total }
         }
         hasFood = !day.food.isEmpty
-        if !hidesNumbers, let calories = day.total(.calories), let full = goals.caloriesKcal ?? usualCalories, full > 0 {
-            fill = min(calories / full, 1)
+        if !hidesNumbers, let calories = day.total(.calories), let fullCalories, fullCalories > 0 {
+            fill = min(calories / fullCalories, 1)
         } else {
             fill = 1
         }
@@ -70,9 +70,10 @@ struct NutritionPour: Equatable {
 struct NutritionHero: View {
     let day: NutritionDay
     let goals: GoalValue
+    let calorieRange: CalorieRange?
     let date: String
     let today: String
-    let usualCalories: Double?
+    let fullCalories: Double?
     let isLoading: Bool
     let hidesNumbers: Bool
     let hasLogs: (String) -> Bool
@@ -92,7 +93,7 @@ struct NutritionHero: View {
     private static let headroom: CGFloat = 34
 
     private var pour: NutritionPour {
-        NutritionPour(day: day, goals: goals, usualCalories: usualCalories, hidesNumbers: hidesNumbers)
+        NutritionPour(day: day, goals: goals, fullCalories: fullCalories, hidesNumbers: hidesNumbers)
     }
 
     var body: some View {
@@ -148,21 +149,21 @@ struct NutritionHero: View {
     }
 
     private var calorieUnit: Text {
-        Text(calorieGoal.map { "of \(Nutrient.calories.number($0)) \(Nutrient.calories.unit)" } ?? Nutrient.calories.unit)
+        Text(shownRange.map { "of \($0.text)" } ?? Nutrient.calories.unit)
             .font(.body.weight(.semibold))
             .foregroundStyle(.white.opacity(0.86))
     }
 
-    private var calorieGoal: Double? { hidesNumbers ? nil : goals.caloriesKcal }
+    private var shownRange: CalorieRange? { hidesNumbers ? nil : calorieRange }
 
-    /// How much of the calorie goal is left, or the goal itself before anything is logged.
+    /// Where the day stands against the calorie goal, or the goal itself before anything is logged.
     private var progress: String? {
-        guard let calorieGoal else { return nil }
+        guard !hidesNumbers, goals.balance != nil else { return nil }
+        guard let shownRange else { return "Calories burned not known yet" }
         guard let calories = day.total(.calories) else {
-            return day.food.isEmpty ? "\(Nutrient.calories.number(calorieGoal)) kcal goal" : nil
+            return day.food.isEmpty ? "Range \(shownRange.text)" : nil
         }
-        let left = calorieGoal.rounded() - calories.rounded()
-        return left < 0 ? "\(Nutrient.calories.number(-left)) over" : "\(Nutrient.calories.number(left)) left"
+        return shownRange.status(eaten: calories)
     }
 
     private func spoken(_ nutrient: Nutrient) -> String {
@@ -170,6 +171,7 @@ struct NutritionHero: View {
             return "\(nutrient.title), nothing logged, goal \(goal)"
         }
         let amount = nutrient.text(day.total(nutrient)) ?? "unknown"
+        if nutrient == .calories, let shownRange { return "Calories, \(amount), range \(shownRange.spoken)" }
         return "\(nutrient.title), \(amount)" + (goals[nutrient].map { " of \(nutrient.text($0) ?? "")" } ?? "")
     }
 

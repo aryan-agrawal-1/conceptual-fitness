@@ -37,6 +37,38 @@ final class NutritionStore: ObservableObject {
     func day(_ date: String) -> NutritionDay { days[date] ?? NutritionDay() }
 
     func goals(on date: String) -> GoalValue { snapshot.goals(on: date) }
+    func burned(on date: String) -> Double? { snapshot.burned[date] }
+
+    func calorieRange(on date: String) -> CalorieRange? {
+        CalorieRange(goals(on: date).balance, burned: burned(on: date))
+    }
+
+    /// The calories that fill the drink: the top of the goal, or else the usual amount.
+    func fullCalories(on date: String) -> Double? {
+        calorieRange(on: date)?.high ?? usualCalories(before: date)
+    }
+
+    /// Gets what was burned on a day that is too old to be refreshed with every sync.
+    func loadBurned(on date: String) async {
+        guard burned(on: date) == nil, date < JournalDay.shift(today, by: -Self.burnedDays) else { return }
+        await refreshBurned(from: JournalDay.shift(date, by: -6), to: date)
+    }
+
+    private static let burnedDays = 30
+
+    /// The range waits for this, but food and water don't depend on it, so a failure is only logged.
+    private func refreshBurned(from start: String, to end: String) async {
+        do {
+            let url = URL(string: "/nutrition/burned?start=\(start)&end=\(end)", relativeTo: baseURL)!
+            let response: BurnedDays = try await fetch(URLRequest(url: url.absoluteURL))
+            var next = snapshot
+            for day in response.days { next.burned[day.date] = day.burnedKcal }
+            if next.burned != snapshot.burned { _ = persist(next) }
+        } catch let error where InsightsConnection.isCancellation(error) {
+        } catch {
+            logger.error("Calories burned refresh failed; status=\(InsightsConnection.status(error)); reason=request_failure")
+        }
+    }
 
     /// Starts today, so earlier days keep the goals they had.
     @discardableResult
@@ -120,6 +152,7 @@ final class NutritionStore: ObservableObject {
             } while syncAgain || !snapshot.nextPush().isEmpty
             lastSyncFailed = false
             message = nil
+            await refreshBurned(from: JournalDay.shift(today, by: -Self.burnedDays), to: today)
         } catch let error where InsightsConnection.isCancellation(error) {
         } catch {
             lastSyncFailed = true

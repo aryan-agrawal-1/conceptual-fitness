@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta, timezone
+from statistics import median
 from typing import Literal
 from uuid import UUID
 
@@ -23,7 +24,7 @@ from sqlalchemy.orm import Session, aliased
 
 from app.core.security import aware, utcnow
 from app.journal import JournalModel
-from app.models import FoodLog, NutritionGoal, NutritionState, WaterLog, new_uuid
+from app.models import DailySummary, FoodLog, NutritionGoal, NutritionState, WaterLog, new_uuid
 from app.services.journal_storage import CLOCK_TOLERANCE, JournalMutation, lock_account, oldest_first, wins
 
 IMPORTED = "imported"
@@ -32,7 +33,9 @@ COPY_WINDOW = timedelta(minutes=1)
 COPY_AMOUNT_TOLERANCE = 1
 NUTRIENTS = ("calories_kcal", "protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g", "sodium_mg")
 FOOD_FIELDS = ("entry_date", "logged_at", "name", "meal", *NUTRIENTS)
-GOAL_FIELDS = NUTRIENTS[:4]
+GOAL_FIELDS = ("balance_from_kcal", "balance_to_kcal", "protein_g", "carbs_g", "fat_g")
+MAX_BALANCE = 5_000
+RESTING_DAYS = 14
 WATER_FIELDS = ("entry_date", "logged_at", "amount_ml")
 VALUE_FIELDS = {FoodLog: FOOD_FIELDS, WaterLog: WATER_FIELDS}
 KINDS = {FoodLog: "food", WaterLog: "water"}
@@ -109,11 +112,23 @@ def goal_field() -> Amount:
     return Field(default=None, ge=1, le=MAX_AMOUNT, allow_inf_nan=False)
 
 
+def balance_field() -> int | None:
+    return Field(default=None, ge=-MAX_BALANCE, le=MAX_BALANCE)
+
+
 class GoalValue(JournalModel):
-    calories_kcal: Amount = goal_field()
+    balance_from_kcal: int | None = balance_field()
+    balance_to_kcal: int | None = balance_field()
     protein_g: Amount = goal_field()
     carbs_g: Amount = goal_field()
     fat_g: Amount = goal_field()
+
+    @model_validator(mode="after")
+    def balance_is_a_range(self) -> GoalValue:
+        ends = (self.balance_from_kcal, self.balance_to_kcal)
+        if (None in ends and ends != (None, None)) or (None not in ends and ends[0] > ends[1]):
+            raise ValueError("A calorie goal needs two ends in order")
+        return self
 
 
 class GoalMutation(JournalMutation):
@@ -375,6 +390,35 @@ def nutrition_days(session: Session, user_id: str, start: date, end: date) -> li
         }
         for day in days
     ]
+
+
+def burned_days(session: Session, user_id: str, start: date, end: date, today: date) -> list[dict]:
+    """Calories burned each day.
+
+    Today is an estimate for the whole day: what is usually burned at rest, plus today's activity so far.
+    """
+    summaries = {
+        day: (total, active)
+        for day, total, active in session.execute(
+            select(DailySummary.summary_date, DailySummary.total_calories, DailySummary.active_calories).where(
+                DailySummary.user_id == user_id,
+                DailySummary.summary_date.between(min(start, today - timedelta(days=RESTING_DAYS)), today),
+            )
+        )
+    }
+    resting = [
+        total - active
+        for day, (total, active) in summaries.items()
+        if today - timedelta(days=RESTING_DAYS) <= day < today and total is not None and active is not None
+    ]
+    days = []
+    for offset in range((end - start).days + 1):
+        day = start + timedelta(days=offset)
+        burned, active = summaries.get(day, (None, None))
+        if day == today:
+            burned = max(median(resting) + (active or 0), burned or 0) if resting else None
+        days.append({"date": day, "burned_kcal": burned, "is_estimate": day == today})
+    return days
 
 
 def _daily_totals(
