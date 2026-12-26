@@ -1,4 +1,4 @@
-"""Food and water logs, synced between devices the same way as the journal.
+"""Food and water logs and daily goals, synced between devices the same way as the journal.
 
 Each log is a last-write-wins register in an account-scoped change feed. A day is known once it has
 any food; a day without food is unknown, never zero, and water alone does not make a day known.
@@ -6,6 +6,8 @@ any food; a day without food is unknown, never zero, and water alone does not ma
 The same food or drink can be imported through two connections, because Google Health also saves to
 Apple Health. Both logs are kept, and all but the last one imported are marked as copies and left out
 of totals. The mark is permanent, so deleting the counted log never brings a copy back.
+
+A goal lasts from its start date until the next one starts, so past days keep the goal they had.
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ from sqlalchemy.orm import Session, aliased
 
 from app.core.security import aware, utcnow
 from app.journal import JournalModel
-from app.models import FoodLog, NutritionState, WaterLog, new_uuid
+from app.models import FoodLog, NutritionGoal, NutritionState, WaterLog, new_uuid
 from app.services.journal_storage import CLOCK_TOLERANCE, JournalMutation, lock_account, oldest_first, wins
 
 IMPORTED = "imported"
@@ -30,6 +32,7 @@ COPY_WINDOW = timedelta(minutes=1)
 COPY_AMOUNT_TOLERANCE = 1
 NUTRIENTS = ("calories_kcal", "protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g", "sodium_mg")
 FOOD_FIELDS = ("entry_date", "logged_at", "name", "meal", *NUTRIENTS)
+GOAL_FIELDS = NUTRIENTS[:4]
 WATER_FIELDS = ("entry_date", "logged_at", "amount_ml")
 VALUE_FIELDS = {FoodLog: FOOD_FIELDS, WaterLog: WATER_FIELDS}
 KINDS = {FoodLog: "food", WaterLog: "water"}
@@ -102,9 +105,26 @@ class WaterMutation(LogMutation):
     value: WaterValue | None = None
 
 
+def goal_field() -> Amount:
+    return Field(default=None, ge=1, le=MAX_AMOUNT, allow_inf_nan=False)
+
+
+class GoalValue(JournalModel):
+    calories_kcal: Amount = goal_field()
+    protein_g: Amount = goal_field()
+    carbs_g: Amount = goal_field()
+    fat_g: Amount = goal_field()
+
+
+class GoalMutation(JournalMutation):
+    start_date: date
+    value: GoalValue
+
+
 class NutritionSync(JournalModel):
     food: list[FoodMutation] = Field(default_factory=list, max_length=100)
     water: list[WaterMutation] = Field(default_factory=list, max_length=100)
+    goals: list[GoalMutation] = Field(default_factory=list, max_length=100)
 
 
 class ImportedLogError(ValueError):
@@ -140,6 +160,11 @@ def log_payload(row: NutritionRow, completed: dict | None = None) -> dict:
         value = {field: getattr(row, field) for field in VALUE_FIELDS[type(row)]} | (completed or {})
         value |= {"origin": row.origin, "source_name": row.source_name, "logged_at": aware(row.logged_at)}
     return dict(kind=KINDS[type(row)], id=row.id, deleted=row.deleted, copy_of=row.copy_of, value=value,
+                edited_at=aware(row.edited_at), mutation_id=row.mutation_id, revision=row.revision)
+
+
+def goal_payload(row: NutritionGoal) -> dict:
+    return dict(kind="goal", start_date=row.start_date, value={field: getattr(row, field) for field in GOAL_FIELDS},
                 edited_at=aware(row.edited_at), mutation_id=row.mutation_id, revision=row.revision)
 
 
@@ -181,6 +206,22 @@ def apply_sync(session: Session, user_id: str, payload: NutritionSync) -> dict:
                 )
                 session.flush()
             acknowledgements.append(log_payload(row))
+    for goal in oldest_first(payload.goals):
+        if goal.is_ahead_of(latest):
+            held_back += 1
+            continue
+        row = session.get(NutritionGoal, (user_id, goal.start_date))
+        if row is None or wins(goal, row):
+            if row is None:
+                row = NutritionGoal(user_id=user_id, start_date=goal.start_date)
+                session.add(row)
+            state.revision += 1
+            row.revision = state.revision
+            row.edited_at, row.mutation_id = goal.edited_at, goal.mutation_id
+            for field, amount in goal.value.model_dump().items():
+                setattr(row, field, amount)
+            session.flush()
+        acknowledgements.append(goal_payload(row))
     session.commit()
     return dict(acknowledgements=acknowledgements, held_back=held_back)
 
@@ -198,6 +239,13 @@ def changes(session: Session, user_id: str, after: int, limit: int) -> dict:
                 .order_by(model.revision).limit(limit + 1)
             )
         ]
+    rows += [
+        goal_payload(row)
+        for row in session.scalars(
+            select(NutritionGoal).where(NutritionGoal.user_id == user_id, NutritionGoal.revision > after)
+            .order_by(NutritionGoal.revision).limit(limit + 1)
+        )
+    ]
     session.commit()
     rows.sort(key=lambda row: row["revision"])
     page = rows[:limit]

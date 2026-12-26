@@ -6,6 +6,8 @@ enum NutritionPalette {
     static let berry = Color(light: 0xC93A7C, dark: 0x8E2A5E)
     static let coral = Color(light: 0xEF6F5E, dark: 0xB8483F)
     static let honey = Color(light: 0xF5B23E, dark: 0x94610F)
+    static let empty = [Color(light: 0x5A1E50, dark: 0x2B1230), Color(light: 0x64254F, dark: 0x301530),
+                        Color(light: 0x6D2C4C, dark: 0x34182E)]
     static let layerInk = Color(light: 0x3A0F16, dark: 0xFFFFFF)
     static let selectedDay = Color(hex: 0x6B2360)
     static let honeyBar = Color(light: 0xD98E12, dark: 0xE0A23A)
@@ -24,8 +26,10 @@ struct NutritionPour: Equatable {
     let shares: [Double?]
     let fill: Double
     let hasFood: Bool
+    /// With goals, how far across each layer reaches. Nil for a layer with no amount and no goal.
+    let reaches: [Double?]?
 
-    init(day: NutritionDay, usualCalories: Double?, hidesNumbers: Bool) {
+    init(day: NutritionDay, goals: GoalValue = GoalValue(), usualCalories: Double?, hidesNumbers: Bool) {
         let amounts = Nutrient.macros.map(day.total)
         let known = amounts.compactMap(\.self)
         let total = known.reduce(0, +)
@@ -33,18 +37,31 @@ struct NutritionPour: Equatable {
             amount.map { hidesNumbers || total <= 0 ? 1 / Double(known.count) : $0 / total }
         }
         hasFood = !day.food.isEmpty
-        if !hidesNumbers, let calories = day.total(.calories), let usualCalories, usualCalories > 0 {
-            fill = min(calories / usualCalories, 1)
+        if !hidesNumbers, let calories = day.total(.calories), let full = goals.caloriesKcal ?? usualCalories, full > 0 {
+            fill = min(calories / full, 1)
         } else {
             fill = 1
+        }
+        if !hidesNumbers, Nutrient.macros.contains(where: { goals[$0] != nil }) {
+            reaches = Nutrient.macros.map { nutrient in
+                let amount = day.total(nutrient)
+                guard let goal = goals[nutrient] else { return amount.map { _ in 1 } }
+                return min((amount ?? 0) / goal, 1)
+            }
+        } else {
+            reaches = nil
         }
     }
 
     /// True when there is food but none of it lists protein, carbs or fat.
-    var isUnlisted: Bool { hasFood && shares.allSatisfy { $0 == nil } }
+    var isUnlisted: Bool { reaches == nil && hasFood && shares.allSatisfy { $0 == nil } }
 
     /// Known layers always have room for their label, and share out the rest.
     func heights(label: CGFloat, spare: CGFloat) -> [CGFloat] {
+        if let reaches {
+            let shown = reaches.count(where: { $0 != nil })
+            return reaches.map { $0 == nil ? 0 : label + spare / CGFloat(shown) }
+        }
         guard shares.contains(where: { $0 != nil }) else { return [hasFood ? label + spare * fill : label / 2, 0, 0] }
         return shares.map { share in share.map { label + spare * fill * $0 } ?? 0 }
     }
@@ -52,6 +69,7 @@ struct NutritionPour: Equatable {
 
 struct NutritionHero: View {
     let day: NutritionDay
+    let goals: GoalValue
     let date: String
     let today: String
     let usualCalories: Double?
@@ -62,6 +80,7 @@ struct NutritionHero: View {
     @Environment(\.profileUnits) private var units
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var width: CGFloat = 0
     @ScaledMetric(relativeTo: .title2) private var labelHeight: CGFloat = 28
     @ScaledMetric(relativeTo: .largeTitle) private var valueSize: CGFloat = 40
 
@@ -73,23 +92,25 @@ struct NutritionHero: View {
     private static let headroom: CGFloat = 34
 
     private var pour: NutritionPour {
-        NutritionPour(day: day, usualCalories: usualCalories, hidesNumbers: hidesNumbers)
+        NutritionPour(day: day, goals: goals, usualCalories: usualCalories, hidesNumbers: hidesNumbers)
     }
 
     var body: some View {
+        let pour = pour
         let heights = pour.heights(label: labelHeight, spare: Self.spare)
         VStack(alignment: .leading, spacing: 0) {
             summary
                 .padding(.top, typeSize.isAccessibilitySize ? 8 : -36)
             week.padding(.top, 10)
-            layers(heights)
+            layers(pour, heights)
                 .frame(height: labelHeight * 3 + Self.spare + Self.headroom, alignment: .bottom)
                 .padding(.bottom, Self.floor)
         }
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background { scene(heights).padding(.horizontal, -Self.sideInset) }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.7), value: heights)
+        .background { scene(pour, heights).padding(.horizontal, -Self.sideInset) }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.7), value: pour)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 + Self.sideInset * 2 }
     }
 
     private var summary: some View {
@@ -113,20 +134,37 @@ struct NutritionHero: View {
                         .font(.system(size: valueSize, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .contentTransition(.numericText())
-                    Text(Nutrient.calories.unit)
+                    Text(calorieGoal.map { "of \(Nutrient.calories.number($0)) \(Nutrient.calories.unit)" } ?? Nutrient.calories.unit)
                         .font(.body.weight(.semibold))
                         .opacity(0.86)
                 }
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Calories, \(Nutrient.calories.text(day.total(.calories)) ?? "unknown")")
+                .accessibilityLabel(spoken(.calories))
             }
             Text(details)
                 .font(.subheadline.weight(.medium))
                 .opacity(0.92)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var calorieGoal: Double? { hidesNumbers ? nil : goals.caloriesKcal }
+
+    /// How much of the calorie goal is left, or the goal itself before anything is logged.
+    private var progress: String? {
+        guard let calorieGoal else { return nil }
+        guard let calories = day.total(.calories) else {
+            return day.food.isEmpty ? "\(Nutrient.calories.number(calorieGoal)) kcal goal" : nil
+        }
+        let left = calorieGoal.rounded() - calories.rounded()
+        return left < 0 ? "\(Nutrient.calories.number(-left)) over" : "\(Nutrient.calories.number(left)) left"
+    }
+
+    private func spoken(_ nutrient: Nutrient) -> String {
+        let amount = nutrient.text(day.total(nutrient)) ?? "unknown"
+        return "\(nutrient.title), \(amount)" + (goals[nutrient].map { " of \(nutrient.text($0) ?? "")" } ?? "")
     }
 
     private var headline: String? {
@@ -137,7 +175,7 @@ struct NutritionHero: View {
 
     private var details: String {
         if isLoading { return "Getting your food and water" }
-        var parts = day.food.isEmpty ? [] : [FitnessNumber.counted(day.food.count, "food")]
+        var parts = [progress ?? (day.food.isEmpty ? nil : FitnessNumber.counted(day.food.count, "food"))].compactMap(\.self)
         if let water = day.waterMl { parts.append(hidesNumbers ? "Water logged" : "\(units.volumeText(water)) water") }
         if parts.isEmpty { return date == today ? "Log something to start filling your day." : "Nothing was logged on this day." }
         return parts.joined(separator: " · ")
@@ -174,7 +212,7 @@ struct NutritionHero: View {
         JournalDay.week(endingOn: today).contains { $0.id == date } ? today : date
     }
 
-    private func layers(_ heights: [CGFloat]) -> some View {
+    private func layers(_ pour: NutritionPour, _ heights: [CGFloat]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if pour.isUnlisted {
                 Text("Protein, carbs and fat not listed")
@@ -185,32 +223,55 @@ struct NutritionHero: View {
                     .frame(height: heights[0])
             }
             ForEach(Array(Nutrient.macros.enumerated()), id: \.element) { index, nutrient in
-                if let amount = nutrient.text(day.total(nutrient)) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        if !hidesNumbers {
-                            Text(amount)
-                                .font(.system(.headline, design: .rounded, weight: .bold))
-                                .monospacedDigit()
-                                .contentTransition(.numericText())
-                        }
-                        Text(nutrient.title).font(.subheadline.weight(.semibold))
-                    }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .foregroundStyle(index == 0 ? .white : NutritionPalette.layerInk)
-                    .padding(.top, 4)
-                    .frame(height: heights[index])
-                    .accessibilityElement(children: .combine)
+                if heights[index] > 0, !pour.isUnlisted, pour.reaches != nil || day.total(nutrient) != nil {
+                    layerLabel(nutrient, ink: index == 0 ? .white : NutritionPalette.layerInk, reach: pour.reaches?[index] ?? 1)
+                        .padding(.top, 4)
+                        .frame(height: heights[index])
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(hidesNumbers ? nutrient.title : spoken(nutrient))
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func scene(_ heights: [CGFloat]) -> some View {
+    /// Uses the layer's own ink where the layer is filled, and white past the end of it.
+    private func layerLabel(_ nutrient: Nutrient, ink: Color, reach: Double) -> some View {
+        let end = reach < 1 ? max(width * reach - Self.sideInset, 0) : width
+        return layerText(nutrient)
+            .foregroundStyle(ink)
+            .mask(alignment: .leading) { Rectangle().frame(width: end) }
+            .overlay(alignment: .leading) {
+                layerText(nutrient)
+                    .foregroundStyle(.white)
+                    .mask { Rectangle().padding(.leading, end) }
+            }
+    }
+
+    private func layerText(_ nutrient: Nutrient) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if !hidesNumbers {
+                let amount = day.total(nutrient)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(goals[nutrient] == nil ? nutrient.text(amount) ?? "--" : amount.map(nutrient.number) ?? "--")
+                        .font(.system(.headline, design: .rounded, weight: .bold))
+                        .contentTransition(.numericText())
+                    if let goal = goals[nutrient].flatMap(nutrient.text) {
+                        Text("of \(goal)").font(.system(.subheadline, design: .rounded, weight: .semibold))
+                    }
+                }
+                .monospacedDigit()
+            }
+            Text(nutrient.title).font(.subheadline.weight(.semibold))
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
+    }
+
+    private func scene(_ pour: NutritionPour, _ heights: [CGFloat]) -> some View {
         GeometryReader { proxy in
             let total = proxy.size.height + Self.overscroll
-            NutritionPourScene(heights: heights, floor: Self.floor)
+            NutritionPourScene(heights: heights, reaches: pour.reaches, width: proxy.size.width, floor: Self.floor)
                 .frame(height: total, alignment: .bottom)
                 .background {
                     LinearGradient(stops: [
@@ -228,6 +289,8 @@ struct NutritionHero: View {
 
 private struct NutritionPourScene: View {
     let heights: [CGFloat]
+    let reaches: [Double?]?
+    let width: CGFloat
     let floor: CGFloat
 
     private static let restingTime = 12.0
@@ -236,24 +299,35 @@ private struct NutritionPourScene: View {
         (1.4, 2.4, 0.55), (1.2, 0.6, -0.42), (1.5, 3.6, 0.34)
     ]
 
+    private func reach(_ index: Int) -> Double { reaches.map { $0[index] ?? 0 } ?? 1 }
+
+    /// With goals, the slice floats where the top layer ends.
+    private var garnishInset: CGFloat {
+        guard let reaches, let top = reaches.compactMap(\.self).first else { return 40 }
+        return min(max(40, width * (1 - top) + 8), max(40, width - NutritionGarnish.width - 16))
+    }
+
     private var surface: CGFloat { floor + heights.reduce(0, +) }
 
     var body: some View {
         SceneTimeline(restingTime: Self.restingTime) { time in
             ZStack(alignment: .bottom) {
-                NutritionWave(level: surface + 5, time: time, cycles: 1.3, phase: 1, speed: 0.4)
-                    .fill(NutritionPalette.berry.opacity(0.45))
+                if reaches == nil {
+                    NutritionWave(level: surface + 5, time: time, cycles: 1.3, phase: 1, speed: 0.4)
+                        .fill(NutritionPalette.berry.opacity(0.45))
+                }
                 NutritionGarnish()
                     .rotationEffect(.degrees(sin(time * 0.7) * 3))
                     .offset(y: sin(time * 0.9) * 2)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.trailing, 40)
+                    .padding(.trailing, garnishInset)
                     .offset(y: NutritionGarnish.size / 2 - surface - 4)
                 ForEach(Self.colors.indices, id: \.self) { index in
                     let wave = Self.waves[index]
                     let level = heights[index] > 0 ? floor + heights[index...].reduce(0, +) : 0
-                    NutritionWave(level: level, time: time, cycles: wave.cycles, phase: wave.phase, speed: wave.speed)
-                        .fill(Self.colors[index])
+                    let layer = NutritionWave(level: level, time: time, cycles: wave.cycles, phase: wave.phase, speed: wave.speed)
+                    if reaches != nil { layer.fill(NutritionPalette.empty[index]) }
+                    layer.reaching(reach(index)).fill(Self.colors[index])
                 }
                 bubbles(time: time).frame(height: max(surface - 14, 0))
             }
@@ -276,26 +350,40 @@ private struct NutritionPourScene: View {
 
 private struct NutritionWave: Shape {
     var level: CGFloat
+    var reach = 1.0
     let time: Double
     let cycles: Double
     let phase: Double
     let speed: Double
 
-    var animatableData: CGFloat {
-        get { level }
-        set { level = newValue }
+    var animatableData: AnimatablePair<CGFloat, Double> {
+        get { AnimatablePair(level, reach) }
+        set { (level, reach) = (newValue.first, newValue.second) }
+    }
+
+    func reaching(_ reach: Double) -> Self {
+        var wave = self
+        wave.reach = reach
+        return wave
     }
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        guard level > 0, rect.width > 0 else { return path }
+        guard level > 0, reach > 0, rect.width > 0 else { return path }
+        let end = reach < 1 ? rect.width * reach : rect.width + 6
         path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-        for x in stride(from: 0, through: rect.width + 6, by: 6) {
+        for x in stride(from: 0, through: end, by: 6) {
             let turn = x / rect.width * 2 * .pi * cycles
             let swell = 3.5 * sin(turn + phase + time * speed) + 1.4 * sin(turn * 2.1 + phase * 1.7 - time * speed * 0.8)
             path.addLine(to: CGPoint(x: rect.minX + x, y: rect.maxY - level + swell))
         }
-        path.addLine(to: CGPoint(x: rect.maxX + 6, y: rect.maxY))
+        if reach < 1 {
+            for depth in stride(from: 0, through: level, by: 4) {
+                let ripple = 3 * sin(depth / 9 + phase + time * 0.8)
+                path.addLine(to: CGPoint(x: rect.minX + max(end + ripple, 0), y: rect.maxY - level + depth))
+            }
+        }
+        path.addLine(to: CGPoint(x: rect.minX + end, y: rect.maxY))
         path.closeSubpath()
         return path
     }
@@ -304,6 +392,7 @@ private struct NutritionWave: Shape {
 /// A slice of orange with a leaf, floating on the surface.
 private struct NutritionGarnish: View {
     static let size: CGFloat = 48
+    static let width = size + leafWidth
     private static let leafWidth: CGFloat = 24
 
     var body: some View {
@@ -311,7 +400,7 @@ private struct NutritionGarnish: View {
             drawLeaf(in: context, base: CGPoint(x: 6, y: size.height / 2 + 4))
             drawSlice(in: context, center: CGPoint(x: size.width - Self.size / 2, y: size.height / 2), radius: Self.size / 2 - 2)
         }
-        .frame(width: Self.size + Self.leafWidth, height: Self.size)
+        .frame(width: Self.width, height: Self.size)
     }
 
     private func drawLeaf(in context: GraphicsContext, base: CGPoint) {

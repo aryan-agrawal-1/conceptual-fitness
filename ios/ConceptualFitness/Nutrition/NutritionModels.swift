@@ -149,20 +149,26 @@ struct NutritionWrite<Value: NutritionValue>: Encodable {
 struct NutritionPush: Encodable {
     let food: [NutritionWrite<FoodValue>]
     let water: [NutritionWrite<WaterValue>]
+    let goals: [NutritionGoal]
 
-    var isEmpty: Bool { food.isEmpty && water.isEmpty }
-    var ids: Set<String> { Set(food.map(\.id) + water.map(\.id)) }
+    var isEmpty: Bool { food.isEmpty && water.isEmpty && goals.isEmpty }
+    var ids: Set<String> { Set(food.map(\.id) + water.map(\.id) + goals.map(\.startDate)) }
 }
 
 enum NutritionChange: Decodable {
     case food(NutritionLog<FoodValue>)
     case water(NutritionLog<WaterValue>)
+    case goal(NutritionGoal)
 
     private enum CodingKeys: String, CodingKey { case kind }
 
     init(from decoder: Decoder) throws {
         let kind = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .kind)
-        self = kind == "water" ? .water(try NutritionLog(from: decoder)) : .food(try NutritionLog(from: decoder))
+        self = switch kind {
+        case "water": .water(try NutritionLog(from: decoder))
+        case "goal": .goal(try NutritionGoal(from: decoder))
+        default: .food(try NutritionLog(from: decoder))
+        }
     }
 }
 
@@ -179,9 +185,38 @@ struct NutritionReceipt: Decodable {
 struct NutritionSnapshot: Codable {
     var food: [String: NutritionLog<FoodValue>] = [:]
     var water: [String: NutritionLog<WaterValue>] = [:]
+    /// By the day each one starts.
+    var goals: [String: NutritionGoal] = [:]
+    /// The ids of logs and the start dates of goals.
     var unsent: Set<String> = []
     var cursor = 0
     var hasSynced = false
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        food = try container.decode([String: NutritionLog<FoodValue>].self, forKey: .food)
+        water = try container.decode([String: NutritionLog<WaterValue>].self, forKey: .water)
+        // Files saved before goals existed don't have any.
+        goals = try container.decodeIfPresent([String: NutritionGoal].self, forKey: .goals) ?? [:]
+        unsent = try container.decode(Set<String>.self, forKey: .unsent)
+        cursor = try container.decode(Int.self, forKey: .cursor)
+        hasSynced = try container.decode(Bool.self, forKey: .hasSynced)
+    }
+
+    /// The goals that were set on or before a date.
+    func goals(on date: String) -> GoalValue {
+        goals.keys.filter { $0 <= date }.max().flatMap { goals[$0]?.value } ?? GoalValue()
+    }
+
+    mutating func setGoals(_ value: GoalValue, from date: String) {
+        goals[date] = NutritionGoal(
+            startDate: date, editedAt: JournalCoding.stamp(after: goals[date]?.editedAt),
+            mutationId: UUID().uuidString.lowercased(), value: value
+        )
+        unsent.insert(date)
+    }
 
     mutating func edit<Value>(
         _ logs: WritableKeyPath<NutritionSnapshot, [String: NutritionLog<Value>]>, id: String, value: Value?
@@ -198,8 +233,17 @@ struct NutritionSnapshot: Codable {
             switch change {
             case .food(let log): merge(log, into: \.food)
             case .water(let log): merge(log, into: \.water)
+            case .goal(let goal): merge(goal)
             }
         }
+    }
+
+    private mutating func merge(_ remote: NutritionGoal) {
+        if unsent.contains(remote.startDate), let local = goals[remote.startDate] {
+            guard remote.supersedes(local) else { return }
+            unsent.remove(remote.startDate)
+        }
+        goals[remote.startDate] = remote
     }
 
     private mutating func merge<Value>(
@@ -215,7 +259,8 @@ struct NutritionSnapshot: Codable {
     func nextPush(limit: Int = 100) -> NutritionPush {
         NutritionPush(
             food: unsent.compactMap { food[$0] }.prefix(limit).map(NutritionWrite.init),
-            water: unsent.compactMap { water[$0] }.prefix(limit).map(NutritionWrite.init)
+            water: unsent.compactMap { water[$0] }.prefix(limit).map(NutritionWrite.init),
+            goals: Array(unsent.compactMap { goals[$0] }.prefix(limit))
         )
     }
 
@@ -230,6 +275,10 @@ struct NutritionSnapshot: Codable {
             }
             if let log = water[id], JournalCoding.instant(log.editedAt) > now {
                 water[id]?.editedAt = stamp
+                hasChanged = true
+            }
+            if let goal = goals[id], JournalCoding.instant(goal.editedAt) > now {
+                goals[id]?.editedAt = stamp
                 hasChanged = true
             }
         }

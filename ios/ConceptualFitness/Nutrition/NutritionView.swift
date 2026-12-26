@@ -7,6 +7,7 @@ enum NutritionSettings {
 
 struct NutritionView: View {
     @ObservedObject var store: NutritionStore
+    let sex: String?
     let refresh: () async -> Void
     @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
     @AppStorage(NutritionSettings.showsDashboardCard) private var showsDashboardCard = true
@@ -55,6 +56,8 @@ struct NutritionView: View {
                 Button { sheet = .calendar } label: { barIcon("calendar") }
                     .accessibilityLabel("Choose a day")
                 Menu {
+                    Button("Daily goals", systemImage: "target") { sheet = .goals }
+                        .disabled(store.storageBlocked)
                     Toggle("Hide numbers", isOn: $hidesNumbers)
                     Toggle("Show on Dashboard", isOn: $showsDashboardCard)
                 } label: {
@@ -69,6 +72,7 @@ struct NutritionView: View {
             case .food(let log) where log.isImported: FoodDetails(log: log, timezone: store.timezone, hidesNumbers: hidesNumbers)
             case .food(let log): FoodEditor(store: store, log: log, date: date)
             case .water: WaterEditor(store: store, date: date)
+            case .goals: GoalsEditor(store: store, sex: sex)
             case .calendar: NutritionCalendar(date: date, today: store.today, choose: select)
             }
         }
@@ -105,7 +109,7 @@ struct NutritionView: View {
 
     private var hero: some View {
         NutritionHero(
-            day: day, date: date, today: store.today, usualCalories: store.usualCalories(before: date),
+            day: day, goals: store.goals(on: date), date: date, today: store.today, usualCalories: store.usualCalories(before: date),
             isLoading: store.isWaitingForFirstSync, hidesNumbers: hidesNumbers,
             hasLogs: { !store.day($0).isEmpty }, choose: select
         )
@@ -214,6 +218,7 @@ private enum NutritionSheet: Identifiable {
     case food(NutritionLog<FoodValue>)
     case water
     case calendar
+    case goals
 
     var id: String {
         switch self {
@@ -221,6 +226,7 @@ private enum NutritionSheet: Identifiable {
         case .food(let log): log.id
         case .water: "water"
         case .calendar: "calendar"
+        case .goals: "goals"
         }
     }
 }

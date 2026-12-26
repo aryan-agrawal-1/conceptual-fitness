@@ -36,6 +36,14 @@ final class NutritionStore: ObservableObject {
 
     func day(_ date: String) -> NutritionDay { days[date] ?? NutritionDay() }
 
+    func goals(on date: String) -> GoalValue { snapshot.goals(on: date) }
+
+    /// Starts today, so earlier days keep the goals they had.
+    @discardableResult
+    func saveGoals(_ value: GoalValue) -> Bool {
+        value == goals(on: today) || edit { $0.setGoals(value, from: today) }
+    }
+
     /// The average of the logged days in the week before a date.
     func usualCalories(before date: String) -> Double? {
         let known = JournalDay.week(endingOn: JournalDay.previous(date)).compactMap { day($0.id).total(.calories) }

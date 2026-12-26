@@ -161,6 +161,41 @@ def test_a_change_from_a_fast_clock_is_held_back_and_the_rest_is_saved(client) -
     assert [item["value"]["calories_kcal"] for item in feed(client)["changes"]] == [80]
 
 
+def goal(start: str = str(DAY), *, edited: str = "2026-12-20T13:00:00Z", **value) -> dict:
+    return {"start_date": start, "edited_at": edited, "mutation_id": str(uuid4()), "value": value}
+
+
+def test_goals_keep_their_history_and_reach_other_devices(client) -> None:
+    sync(client, food=[food()], goals=[goal("2026-12-01", calories_kcal=2200), goal(protein_g=140)])
+    sync(client, goals=[goal(edited="2026-12-20T14:00:00Z", protein_g=150, fat_g=70)])
+    sync(client, goals=[goal(edited="2026-12-20T12:00:00Z", protein_g=90)])
+
+    goals = {item["start_date"]: item["value"] for item in feed(client)["changes"] if item["kind"] == "goal"}
+
+    assert goals == {
+        "2026-12-01": {"calories_kcal": 2200, "protein_g": None, "carbs_g": None, "fat_g": None},
+        "2026-12-20": {"calories_kcal": None, "protein_g": 150, "carbs_g": None, "fat_g": 70},
+    }
+
+
+def test_goals_can_be_removed_from_a_day_on(client) -> None:
+    sync(client, goals=[goal(calories_kcal=2200)])
+    [removed] = sync(client, goals=[goal(edited="2026-12-20T14:00:00Z")])["acknowledgements"]
+    assert set(removed["value"].values()) == {None}
+
+
+@pytest.mark.parametrize("value", [{"calories_kcal": 0}, {"protein_g": -5}, {"fat_g": 1e9}, {"water_ml": 2000}])
+def test_impossible_goals_are_refused(client, value) -> None:
+    assert sync(client, status=422, goals=[goal(**value)]) == {"detail": "Invalid nutrition request"}
+    assert feed(client)["changes"] == []
+
+
+def test_goals_stamped_ahead_of_the_clock_are_held_back(client) -> None:
+    ahead = (utcnow() + timedelta(hours=1)).isoformat()
+    assert sync(client, status=422, goals=[goal(edited=ahead)])["detail"]["code"] == "clock_ahead"
+    assert feed(client)["changes"] == []
+
+
 def test_logs_belong_to_one_account(client, make_user, signed_in) -> None:
     mine = food(calories_kcal=100)
     sync(client, food=[mine])
@@ -184,14 +219,15 @@ def test_day_ranges_are_bounded(client) -> None:
 
 
 def test_export_holds_logs_and_deleting_the_account_erases_them(client, session, user) -> None:
-    sync(client, food=[food(name="Porridge")])
+    sync(client, food=[food(name="Porridge")], goals=[goal(calories_kcal=2200)])
 
     archive = build_account_export(session, user_id=user.id, categories={"health_and_workouts"}, local_insights=[])
     tables = json.loads(ZipFile(BytesIO(archive.read())).read("health_and_workouts.json"))["tables"]
 
     assert [row["name"] for row in tables["food_logs"]] == ["Porridge"]
     assert tables["water_logs"] == []
-    for table in ("food_logs", "water_logs", "nutrition_states"):
+    assert [row["calories_kcal"] for row in tables["nutrition_goals"]] == [2200]
+    for table in ("food_logs", "water_logs", "nutrition_goals", "nutrition_states"):
         [key] = FoodLog.metadata.tables[table].foreign_keys
         assert key.target_fullname == "users.id" and key.ondelete == "CASCADE"
 

@@ -57,6 +57,7 @@ FROZEN_TABLES = (
     "journal_preferences",
     "journal_completions",
     "food_logs",
+    "nutrition_goals",
     "water_logs",
 )
 
