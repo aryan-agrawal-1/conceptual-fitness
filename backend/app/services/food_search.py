@@ -29,7 +29,7 @@ NUTRIENT_IDS = {
     "calories_kcal": (1008, 2048, 2047),
     "protein_g": (1003,),
     "carbs_g": (1005, 1050),
-    "fat_g": (1004,),
+    "fat_g": (1004, 1085),
     "fiber_g": (1079, 2033),
     "sugar_g": (2000, 1063),
     "sodium_mg": (1093,),
