@@ -4,8 +4,9 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
+from app.core.security import utcnow
 from app.main import app
 from app.models import (
     DailyBaseline,
@@ -24,7 +25,11 @@ from app.models import (
     WorkoutExercise,
     WorkoutSet,
 )
-from app.services.metric_rollups import HighVolumeRecord, replace_high_volume_rollups
+from app.services.metric_rollups import (
+    HEART_RATE_MINUTE_RETENTION_DAYS,
+    HighVolumeRecord,
+    replace_high_volume_rollups,
+)
 from app.services.normalization import upsert_raw_and_normalized
 from app.services.readiness_scores import (
     _anomaly_component,
@@ -1162,6 +1167,46 @@ def test_rest_day_confidence_uses_hr_coverage_and_keeps_zero_load(session, user)
     assert strain.status == ScoreStatus.scored
     assert strain.value == 0
     assert strain.data_quality == "strong"
+
+
+def test_rebuilding_an_old_day_keeps_the_load_from_deleted_heart_rate(session, user) -> None:
+    day = utcnow().date() - timedelta(days=HEART_RATE_MINUTE_RETENTION_DAYS + 1)
+    _add_hr_workout(session, user, day)
+    _add_workout(session, user, moment(day, 12), 20, "swimming", session_rpe=5)
+    session.add(DailySummary(user_id=user.id, summary_date=day, resting_heart_rate=60))
+    scored = _rebuilt_strain(session, user, day)
+    value, quality, components, inputs = (
+        scored.value, scored.data_quality, scored.components, scored.inputs
+    )
+    assert value > 0
+    session.execute(delete(MetricSample).where(MetricSample.metric == "heart_rate"))
+
+    for _ in range(2):
+        rebuilt = _rebuilt_strain(session, user, day)
+        assert (rebuilt.value, rebuilt.data_quality) == (value, quality)
+        assert rebuilt.components == components
+        assert rebuilt.inputs == inputs
+
+    run, ride = session.scalars(select(Workout).order_by(Workout.start_time))
+    run_points, ride_points = (
+        item["load_points"] for item in components["workout_contributions"]
+    )
+    assert run_points > 0 and ride_points > 0
+    run.deleted_at = utcnow()
+    for _ in range(2):
+        assert _rebuilt_strain(session, user, day).value == pytest.approx(ride_points, abs=0.1)
+    ride.deleted_at = utcnow()
+    assert _rebuilt_strain(session, user, day).value == 0
+
+
+def test_recent_day_loses_its_load_when_its_heart_rate_is_removed(session, user) -> None:
+    day = utcnow().date() - timedelta(days=HEART_RATE_MINUTE_RETENTION_DAYS)
+    _add_hr_workout(session, user, day)
+    session.add(DailySummary(user_id=user.id, summary_date=day, resting_heart_rate=60))
+    assert _rebuilt_strain(session, user, day).value > 0
+    session.execute(delete(MetricSample).where(MetricSample.metric == "heart_rate"))
+
+    assert _rebuilt_strain(session, user, day).value == 0
 
 
 def test_historical_edit_rebuilds_later_baseline_and_preserves_earlier_scores(session, user):
