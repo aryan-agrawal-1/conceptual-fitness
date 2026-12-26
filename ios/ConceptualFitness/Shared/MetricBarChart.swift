@@ -163,15 +163,16 @@ private struct MetricBars: View {
                     point: point,
                     color: style.color(value, point.id == markedID),
                     size: CGSize(width: barWidth, height: height),
-                    position: CGPoint(
-                        x: SharedChartGeometry.bucketCenter(
-                            index: index,
-                            count: points.count,
-                            in: plot
-                        ),
-                        y: plot.maxY - height / 2
-                    ),
+                    column: CGSize(width: step, height: plot.height),
                     text: style.text
+                )
+                .position(
+                    x: SharedChartGeometry.bucketCenter(
+                        index: index,
+                        count: points.count,
+                        in: plot
+                    ),
+                    y: plot.midY
                 )
             }
 
@@ -180,18 +181,21 @@ private struct MetricBars: View {
     }
 }
 
+/// Every bar fills the height of the plot, because VoiceOver orders elements by their frames
+/// and would otherwise read an empty bar before the others.
 private struct MetricBar: View {
     let point: MetricBarPoint
     let color: Color
     let size: CGSize
-    let position: CGPoint
+    let column: CGSize
     let text: (Double?) -> String
 
     var body: some View {
         RoundedRectangle(cornerRadius: 4, style: .continuous)
             .fill(color.gradient)
             .frame(width: size.width, height: size.height)
-            .position(position)
+            .frame(width: column.width, height: column.height, alignment: .bottom)
+            .accessibilityElement()
             .accessibilityLabel("\(point.readoutLabel), \(text(point.value))")
     }
 }
