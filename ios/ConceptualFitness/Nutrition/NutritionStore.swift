@@ -33,7 +33,7 @@ final class NutritionStore: ObservableObject {
     }
 
     var today: String { JournalCoding.day(Date(), timezone: timezone) }
-    var needsRetry: Bool { lastSyncFailed || !snapshot.unsent.isEmpty }
+    var needsRetry: Bool { lastSyncFailed || !snapshot.unsent.isEmpty || !snapshot.unsentCorrections.isEmpty }
     var isWaitingForFirstSync: Bool { !snapshot.hasSynced && days.isEmpty && !storageBlocked && message == nil }
 
     func day(_ date: String) -> NutritionDay { days[date] ?? NutritionDay() }
@@ -108,6 +108,29 @@ final class NutritionStore: ObservableObject {
     @discardableResult
     func deleteWater(_ id: String) -> Bool {
         edit { $0.edit(\.water, id: id, value: nil) }
+    }
+
+    /// Changes what an imported food shows here. The app it came from keeps its own version.
+    @discardableResult
+    func correctFood(_ id: String, _ change: (inout FoodCorrection) -> Void) -> Bool {
+        edit { $0.correct(\.food, id: id, change) }
+    }
+
+    @discardableResult
+    func countWater(_ id: String, _ counts: Bool) -> Bool {
+        edit { $0.correct(\.water, id: id) { $0.counts = counts } }
+    }
+
+    func duplicate(of log: NutritionLog<FoodValue>) -> NutritionLog<FoodValue>? {
+        guard let date = log.corrected.value?.entryDate, let id = day(date).duplicates[log.id] else { return nil }
+        return day(date).food.first { $0.id == id }
+    }
+
+    @discardableResult
+    func keepBoth(_ first: NutritionLog<FoodValue>, _ second: NutritionLog<FoodValue>) -> Bool {
+        edit { snapshot in
+            for log in [first, second] { snapshot.correct(\.food, id: log.id) { $0.counts = true } }
+        }
     }
 
     func stop() {
