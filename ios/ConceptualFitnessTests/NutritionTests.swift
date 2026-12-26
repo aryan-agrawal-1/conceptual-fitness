@@ -420,6 +420,7 @@ final class LogFoodTests: XCTestCase {
         var moment = LogMoment(date: day, today: day, timezone: "UTC", now: now)
         XCTAssertEqual(moment.meal, .lunch)
         XCTAssertEqual(clock(moment, now: now), "2026-12-20T12:40")
+        XCTAssertEqual(clock(moment, now: now.addingTimeInterval(86_400)), "2026-12-20T23:59")
 
         moment.choose(.breakfast, usualMinute: known.usualMinute(for: .breakfast, before: day, timezone: "UTC"), now: now)
         XCTAssertEqual(clock(moment, now: now), "2026-12-20T08:10")

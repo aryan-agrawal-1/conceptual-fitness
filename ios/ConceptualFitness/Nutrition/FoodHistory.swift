@@ -102,9 +102,9 @@ struct LogMoment {
         meal = Self.usualMeal(at: now, timezone: timezone)
     }
 
-    /// The time to log at: now, unless another was picked.
+    /// The time to log at: now, unless another was picked. It stays on `date` when the page is open past midnight.
     func instant(now: Date = Date()) -> Date {
-        time ?? (isToday ? now : NutritionTime.sameTime(as: now, on: date, timezone: timezone))
+        time ?? (isToday ? range(now: now).upperBound : NutritionTime.sameTime(as: now, on: date, timezone: timezone))
     }
 
     /// The times that can be picked, which never include the future.
