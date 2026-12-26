@@ -819,7 +819,7 @@ final class DailyBriefPromptTests: XCTestCase {
                 .map { String($0.dropFirst("- main_limiter: ".count)) }
         }
         XCTAssertEqual(try limiter(sleep: 50, load: 60), "short sleep")
-        XCTAssertEqual(try limiter(sleep: 90, load: 69), "recovery from recent training")
+        XCTAssertEqual(try limiter(sleep: 90, load: 69), "fatigue from recent training")
         XCTAssertEqual(try limiter(sleep: 90, load: 70), "none")
     }
 

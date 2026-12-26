@@ -436,8 +436,8 @@ struct DailyInsightContext {
         let drivers = [
             (label: "short sleep", value: scores.sleep?.components?["duration"]),
             (label: "sleep debt", value: scores.readiness?.components?["sleep_adequacy_debt"]),
-            (label: "overnight recovery signals", value: scores.readiness?.components?["autonomic_recovery"]),
-            (label: "recovery from recent training", value: scores.readiness?.components?["recent_load_fit"]),
+            (label: "poor overnight recovery signals", value: scores.readiness?.components?["autonomic_recovery"]),
+            (label: "fatigue from recent training", value: scores.readiness?.components?["recent_load_fit"]),
         ]
         let lowest = drivers
             .compactMap { driver in driver.value?.objectValue?["score"]?.doubleValue.map { (label: driver.label, score: $0) } }
