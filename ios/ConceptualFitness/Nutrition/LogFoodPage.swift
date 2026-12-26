@@ -119,6 +119,7 @@ struct LogFoodPage: View {
                         .monospacedDigit()
                         .contentTransition(.numericText())
                         .opacity(0.86)
+                        .lineLimit(2)
                 }
             }
         }
