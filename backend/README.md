@@ -14,12 +14,20 @@ FastAPI backend for Conceptual Fitness. It handles Google Health API OAuth, encr
    pip install -e ".[dev]"
    ```
 
-3. Start local infrastructure:
+3. Install and start PostgreSQL 16 and Redis:
 
    ```bash
-   cd ..
-   docker compose --env-file backend/.env up -d postgres redis
-   cd backend
+   brew install postgresql@16 redis
+   brew services start postgresql@16
+   brew services start redis
+   ```
+
+   The first time, create the database. Use the password from `DATABASE_URL`:
+
+   ```bash
+   "$(brew --prefix postgresql@16)/bin/psql" postgres \
+     -c "CREATE ROLE health LOGIN PASSWORD 'change-me'" \
+     -c "CREATE DATABASE health OWNER health"
    ```
 
 4. Run migrations:
@@ -36,6 +44,13 @@ FastAPI backend for Conceptual Fitness. It handles Google Health API OAuth, encr
 
 6. Sign in from the iOS app, which opens the Google sign-in page itself.
 
+## Docker image
+
+`backend/Dockerfile` is for deploying to a server and is not needed for local work. It starts
+the API on port 8000. The same image runs migrations, the worker and the scheduler when given
+`alembic upgrade head`, `celery -A app.tasks.celery_app worker` or
+`celery -A app.tasks.celery_app beat` as its command. Settings come from environment variables.
+
 ## Useful endpoints
 
 - `GET /healthz`
@@ -49,8 +64,7 @@ FastAPI backend for Conceptual Fitness. It handles Google Health API OAuth, encr
 ## Sync and calibration
 
 Run `celery -A app.tasks.celery_app worker --loglevel=info` alongside the API for
-background imports. In Docker the worker runs one job at a time to save memory; set
-`CELERY_WORKER_CONCURRENCY` in the env file to run more. The initial import covers 14 calendar days; the historical
+background imports. Add `--concurrency=1` to save memory on a small server. The initial import covers 14 calendar days; the historical
 job then covers a fixed 90-day range with separate cursors for each source.
 Completed sources are preserved when a failed or interrupted job is retried.
 The hourly task also queues unfinished calibration work. Interrupted work becomes
