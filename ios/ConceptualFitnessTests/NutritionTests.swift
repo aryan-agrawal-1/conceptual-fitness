@@ -127,7 +127,7 @@ final class NutritionDayTests: XCTestCase {
     }
 
     func testFoodBelongsToTheDayInTheAccountsTimeZone() {
-        var draft = FoodDraft(new: JournalCoding.instant("2026-12-20T23:30:00Z"), timezone: "Europe/Berlin")
+        var draft = FoodDraft(meal: .snack, loggedAt: JournalCoding.instant("2026-12-20T23:30:00Z"))
         draft.name = "Toast"
         XCTAssertEqual(draft.value(timezone: "Europe/Berlin").entryDate, "2026-12-21")
         let moved = NutritionTime.sameTime(as: JournalCoding.instant("2026-12-20T07:15:00Z"), on: "2026-07-01", timezone: "Europe/London")
@@ -135,7 +135,7 @@ final class NutritionDayTests: XCTestCase {
     }
 
     func testDraftNeedsAUsableEntry() {
-        var draft = FoodDraft(new: Date(), timezone: "UTC")
+        var draft = FoodDraft(meal: .lunch, loggedAt: Date())
         XCTAssertNotNil(draft.problem)
         draft.amounts[.calories] = "250"
         XCTAssertNil(draft.problem)
@@ -373,15 +373,80 @@ final class NutritionStoreTests: XCTestCase {
         await store.synchronize()
         XCTAssertEqual(try Data(contentsOf: fileURL), Data("broken".utf8))
     }
+}
 
-    func testRecentFoodsListEachNameOnceNewestFirst() {
-        let store = makeStore()
-        store.saveFood(food("Soup", kcal: 100))
-        store.saveFood(food("soup", on: "2026-12-21", kcal: 200))
-        store.saveFood(food("Cake", on: "2026-12-19"))
-        store.saveFood(food(nil, kcal: 50))
+final class LogFoodTests: XCTestCase {
+    private func history(_ foods: FoodValue...) -> FoodHistory {
+        var snapshot = NutritionSnapshot()
+        snapshot.merge(foods.enumerated().map { .food(log("\($0.offset)", $0.element)) })
+        return FoodHistory(NutritionDay.byDate(snapshot))
+    }
 
-        XCTAssertEqual(store.recentFoods().map(\.name), ["soup", "Cake"])
-        XCTAssertEqual(store.recentFoods().first?.caloriesKcal, 200)
+    private func at(_ time: String, on date: String = day) -> Date { JournalCoding.instant("\(date)T\(time):00Z") }
+
+    private func clock(_ moment: LogMoment, now: Date) -> String {
+        String(JournalCoding.timestamp(moment.instant(now: now)).prefix(16))
+    }
+
+    func testUsualFoodsPutTheMealsMostLoggedFirst() {
+        let result = history(
+            food("Wrap", on: "2026-12-17", kcal: 600), food("wrap", on: "2026-12-18", kcal: 640), food("Soup", on: "2026-12-19"),
+            food("Oats", at: "08:00", meal: .breakfast), food(nil, kcal: 50)
+        )
+        XCTAssertEqual(result.usual(for: .lunch, before: day).map(\.name), ["wrap", "Soup", "Oats"])
+        XCTAssertEqual(result.usual(for: .breakfast, before: day).first?.name, "Oats")
+        XCTAssertEqual(result.usual(for: .lunch, before: day).first?.caloriesKcal, 640)
+    }
+
+    func testTheDayBeforeListsOnlyThatMeal() {
+        let result = history(
+            food("Pie", on: "2026-12-19", at: "13:00"), food("Soup", on: "2026-12-19", at: "12:00"),
+            food("Oats", on: "2026-12-19", meal: .breakfast), food("Cake", on: "2026-12-18")
+        )
+        XCTAssertEqual(result.dayBefore(day, meal: .lunch).map(\.name), ["Soup", "Pie"])
+        XCTAssertTrue(result.dayBefore("2026-12-25", meal: .lunch).isEmpty)
+    }
+
+    func testSearchNeedsEveryWordAndIgnoresAccents() {
+        let result = history(food("Crème brûlée"), food("Ice cream"))
+        XCTAssertEqual(result.matching("brulee creme").map(\.name), ["Crème brûlée"])
+        XCTAssertEqual(result.matching(" ").count, 2)
+        XCTAssertTrue(result.matching("ice tea").isEmpty)
+    }
+
+    func testChoosingAnEarlierMealMovesTheTimeButNeverIntoTheFuture() {
+        let now = at("12:40")
+        let known = history(food("Oats", on: "2026-12-19", at: "08:10", meal: .breakfast))
+        var moment = LogMoment(date: day, today: day, timezone: "UTC", now: now)
+        XCTAssertEqual(moment.meal, .lunch)
+        XCTAssertEqual(clock(moment, now: now), "2026-12-20T12:40")
+        XCTAssertEqual(clock(moment, now: now.addingTimeInterval(86_400)), "2026-12-20T23:59")
+
+        moment.choose(.breakfast, usualMinute: known.usualMinute(for: .breakfast, before: day, timezone: "UTC"), now: now)
+        XCTAssertEqual(clock(moment, now: now), "2026-12-20T08:10")
+        moment.choose(.dinner, usualMinute: known.usualMinute(for: .dinner, before: day, timezone: "UTC"), now: now)
+        XCTAssertEqual(moment.meal, .dinner)
+        XCTAssertEqual(clock(moment, now: now), "2026-12-20T12:40")
+        moment.choose(at("15:00"), now: now)
+        XCTAssertEqual(clock(moment, now: now), "2026-12-20T12:40")
+    }
+
+    func testTheMealFollowsTheTimeUntilOneIsChosen() {
+        let now = at("12:40")
+        var moment = LogMoment(date: day, today: day, timezone: "UTC", now: now)
+        moment.choose(at("08:30"), now: now)
+        XCTAssertEqual(moment.meal, .breakfast)
+        moment.choose(.snack, usualMinute: 600, now: now)
+        XCTAssertEqual(clock(moment, now: now), "2026-12-20T08:30")
+        moment.choose(at("12:00"), now: now)
+        XCTAssertEqual(moment.meal, .snack)
+    }
+
+    func testAPastDayKeepsItsDateAndAllowsLaterTimes() {
+        let now = at("12:40")
+        var moment = LogMoment(date: "2026-12-18", today: day, timezone: "UTC", now: now)
+        XCTAssertEqual(clock(moment, now: now), "2026-12-18T12:40")
+        moment.choose(.dinner, usualMinute: 19 * 60, now: now)
+        XCTAssertEqual(clock(moment, now: now), "2026-12-18T19:00")
     }
 }

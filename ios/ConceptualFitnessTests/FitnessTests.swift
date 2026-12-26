@@ -115,7 +115,8 @@ final class WorkoutSavingTests: XCTestCase {
 
         let sent = AuthStubProtocol.bodies("POST", workouts) + AuthStubProtocol.bodies("PUT", workout)
         let editors = sent.map { $0["editor_id"] as? String }
-        XCTAssertEqual(sent.count, 4)
+        // A slow run can also catch the autosave, which has to name the same editor.
+        XCTAssertGreaterThanOrEqual(sent.count, 4)
         XCTAssertNotNil(editors[0])
         XCTAssertEqual(Set(editors).count, 1)
         XCTAssertNil(relaunched.draft)

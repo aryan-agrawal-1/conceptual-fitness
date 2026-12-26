@@ -298,11 +298,12 @@ struct NutritionHero: View {
     }
 }
 
-private struct NutritionPourScene: View {
+struct NutritionPourScene: View {
     let heights: [CGFloat]
-    let reaches: [Double?]?
-    let width: CGFloat
+    var reaches: [Double?]?
+    var width: CGFloat = 0
     let floor: CGFloat
+    var hasGarnish = true
 
     private static let restingTime = 12.0
     private static let colors = [NutritionPalette.berry, NutritionPalette.coral, NutritionPalette.honey]
@@ -327,12 +328,14 @@ private struct NutritionPourScene: View {
                     NutritionWave(level: surface + 5, time: time, cycles: 1.3, phase: 1, speed: 0.4)
                         .fill(NutritionPalette.berry.opacity(0.45))
                 }
-                NutritionGarnish()
-                    .rotationEffect(.degrees(sin(time * 0.7) * 3))
-                    .offset(y: sin(time * 0.9) * 2)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.trailing, garnishInset)
-                    .offset(y: NutritionGarnish.size / 2 - surface - 4)
+                if hasGarnish {
+                    NutritionGarnish()
+                        .rotationEffect(.degrees(sin(time * 0.7) * 3))
+                        .offset(y: sin(time * 0.9) * 2)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.trailing, garnishInset)
+                        .offset(y: NutritionGarnish.size / 2 - surface - 4)
+                }
                 ForEach(Self.colors.indices, id: \.self) { index in
                     let wave = Self.waves[index]
                     let level = heights[index] > 0 ? floor + heights[index...].reduce(0, +) : 0

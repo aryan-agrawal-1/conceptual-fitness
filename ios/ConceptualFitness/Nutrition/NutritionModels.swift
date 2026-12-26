@@ -83,7 +83,7 @@ enum Nutrient: CaseIterable, Identifiable {
     }
 }
 
-struct FoodValue: Codable, Equatable {
+struct FoodValue: Codable, Hashable {
     var entryDate: String
     var loggedAt: String
     var origin = "manual"
