@@ -432,10 +432,10 @@ private struct HeartRateDriverHeader: View {
     let detail: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        AdaptiveStack(alignment: .firstTextBaseline, largeSpacing: 2) {
             Label(title, systemImage: systemImage)
                 .font(.subheadline.weight(.bold))
-            Spacer()
+            Spacer(minLength: 0)
             Text(detail)
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.secondary)

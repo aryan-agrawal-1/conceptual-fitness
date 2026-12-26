@@ -18,6 +18,7 @@ private struct FitnessHomeView: View {
     @State private var sceneBehindStatusBar = true
     @Environment(\.profileUnits) private var units
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var colorScheme
 
     private static let sectionSpacing: CGFloat = 28
 
@@ -56,11 +57,13 @@ private struct FitnessHomeView: View {
                 await store.refresh()
                 await week
             }
+            .hidesTopScrollEdge(sceneBehindStatusBar)
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(sceneBehindStatusBar ? .dark : nil, for: .navigationBar)
+        // Going back to nil leaves the status bar white, so the scheme is always named.
+        .toolbarColorScheme(sceneBehindStatusBar ? .dark : colorScheme, for: .navigationBar)
         .task {
             await store.load()
             #if DEBUG
@@ -131,7 +134,7 @@ private struct FitnessHomeView: View {
             .buttonStyle(.pressScale)
             .accessibilityHint("Opens an empty live strength workout")
 
-            HStack(spacing: 10) {
+            AdaptiveStack(spacing: 10, largeSpacing: 10) {
                 secondaryAction("Log past", symbol: "calendar.badge.plus") {
                     showPastWorkout = true
                 }
@@ -268,7 +271,7 @@ private struct FitnessHomeView: View {
                     }
                     Text(routineSummary(routine))
                         .secondaryInk(.subheadline)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "play.fill")
