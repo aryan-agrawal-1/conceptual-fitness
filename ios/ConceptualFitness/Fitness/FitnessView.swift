@@ -17,6 +17,7 @@ private struct FitnessHomeView: View {
     @State private var showPastWorkout = false
     @State private var sceneBehindStatusBar = true
     @Environment(\.profileUnits) private var units
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private static let sectionSpacing: CGFloat = 28
 
@@ -238,6 +239,7 @@ private struct FitnessHomeView: View {
         Image(systemName: symbol)
             .font(.body.weight(.semibold))
             .foregroundStyle(tint)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .frame(width: 40, height: 40)
             .background(tint.opacity(0.14), in: Circle())
     }
@@ -258,7 +260,7 @@ private struct FitnessHomeView: View {
                         if isDue {
                             Text("Today")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(tint)
+                                .foregroundStyle(tint.forText)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -371,26 +373,27 @@ private struct FitnessHomeView: View {
             strainLoadPoints: nil
         )
         let extra = weekStore.week.workouts[workout.id]
-        return HStack(spacing: 12) {
+        let isLarge = typeSize.isAccessibilitySize
+        return AdaptiveStack(spacing: 12, stacksFrom: .accessibility3) {
             rowIcon(presentation.family.symbolName, tint: presentation.family.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text(rowTitle(workout))
                     .font(.body.weight(.semibold))
                     .foregroundStyle(HealthTheme.ink)
-                    .lineLimit(1)
+                    .lineLimit(isLarge ? 2 : 1)
                 Text(recentSummary(workout, distanceMeters: extra?.distanceMeters))
                     .secondaryInk(.subheadline)
-                    .lineLimit(1)
+                    .lineLimit(isLarge ? 3 : 1)
                 if workout.awaitingWearable {
                     Text("Waiting for wearable data")
                         .secondaryInk(.caption.weight(.medium))
                 }
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: typeSize >= .accessibility3 ? 0 : 8)
             if let strain = extra?.strain {
-                VStack(alignment: .trailing, spacing: 0) {
+                VStack(alignment: typeSize >= .accessibility3 ? .leading : .trailing, spacing: 0) {
                     Text(strain.clean)
-                        .font(.system(size: 19, weight: .bold, design: .rounded))
+                        .scaledNumberFont(19, relativeTo: .title3)
                         .monospacedDigit()
                         .foregroundStyle(HealthTheme.ink)
                     Text("strain")
@@ -401,6 +404,7 @@ private struct FitnessHomeView: View {
         .padding(.leading, 14)
         .padding(.trailing, 16)
         .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 

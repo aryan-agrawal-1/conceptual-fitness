@@ -230,6 +230,8 @@ struct MetricTimeframePicker: View {
                 } label: {
                     Text(item.title)
                         .font(.subheadline.weight(isSelected ? .bold : .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
                         .foregroundStyle(HealthTheme.ink)
                         .frame(maxWidth: .infinity, minHeight: 38)
                         .background {

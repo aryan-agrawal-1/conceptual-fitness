@@ -102,10 +102,10 @@ private struct ReadinessChartPanel: View {
                     .frame(minHeight: 214)
             } else if detail.chart.kind == "monthly_average_scores" {
                 ScoreBarChart(bars: detail.chart.points.map(monthlyBar), style: monthlyStyle)
-                    .frame(height: 210)
+                    .chartPanelHeight(210)
             } else {
                 ReadinessLineChart(points: detail.chart.points, timeframe: timeframe)
-                    .frame(height: timeframe == .month ? 250 : 220)
+                    .chartPanelHeight(timeframe == .month ? 250 : 220)
             }
         }
     }
@@ -242,6 +242,7 @@ private struct ReadinessLineChart: View {
                         }
                 )
             }
+            .chartTextSize()
         }
     }
 
@@ -316,6 +317,8 @@ private struct ReadinessLineChart: View {
             Text(title)
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .frame(width: 34, alignment: .trailing)
                 .position(x: width - 17, y: y)
         }

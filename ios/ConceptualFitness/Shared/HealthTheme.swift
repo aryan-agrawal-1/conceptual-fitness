@@ -35,6 +35,57 @@ extension Color {
             UIColor(Color(hex: traits.userInterfaceStyle == .dark ? dark : light))
         })
     }
+
+    // Chart colours are too pale for small text in light mode, so text darkens the same hue until it reads clearly on its own tinted pill.
+    var forText: Color {
+        Color(uiColor: UIColor { traits in
+            let color = UIColor(self).resolvedColor(with: traits)
+            return traits.userInterfaceStyle == .dark ? color : color.darkenedForText()
+        })
+    }
+}
+
+extension UIColor {
+    static let minimumTextContrast = 4.5
+
+    func darkenedForText() -> UIColor {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        let pill = tintedPill()
+        var shade: CGFloat = 1
+        var text = self
+        while text.contrast(with: pill) < Self.minimumTextContrast, shade > 0 {
+            shade -= 0.02
+            text = UIColor(red: red * shade, green: green * shade, blue: blue * shade, alpha: alpha)
+        }
+        return text
+    }
+
+    func tintedPill() -> UIColor {
+        let page = UIColor(HealthTheme.page).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        var tint = (red: CGFloat(0), green: CGFloat(0), blue: CGFloat(0), alpha: CGFloat(0))
+        var base = tint
+        getRed(&tint.red, green: &tint.green, blue: &tint.blue, alpha: &tint.alpha)
+        page.getRed(&base.red, green: &base.green, blue: &base.blue, alpha: &base.alpha)
+        func mix(_ over: CGFloat, _ under: CGFloat) -> CGFloat { 0.18 * over + 0.82 * under }
+        return UIColor(
+            red: mix(tint.red, base.red), green: mix(tint.green, base.green), blue: mix(tint.blue, base.blue), alpha: 1
+        )
+    }
+
+    func contrast(with other: UIColor) -> Double {
+        let lighter = max(luminance, other.luminance), darker = min(luminance, other.luminance)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    private var luminance: Double {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        func linear(_ channel: CGFloat) -> Double {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+    }
 }
 
 enum HealthTheme {
@@ -45,6 +96,7 @@ enum HealthTheme {
     static let ink = Color(light: 0x15171C, dark: 0xF2F3F5)
     static let secondaryInk = Color(light: 0x5B606B, dark: 0xA4A9B4)
     static let inverseInk = Color(light: 0xFFFFFF, dark: 0x0D0E11)
+    static let whiteTextFill = Color(light: 0x1B72C0, dark: 0x2A78C4)
     static let hairline = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.08) : UIColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 0.08)
     })

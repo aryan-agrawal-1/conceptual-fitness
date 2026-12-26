@@ -197,7 +197,7 @@ private struct WorkoutStrengthDetailSection: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(HealthTheme.color(for: .activity))
+                .tint(HealthTheme.whiteTextFill)
             }
             .disabled(isPreparingAction)
             .overlay {
@@ -303,12 +303,13 @@ private struct WorkoutPanelHeader: View {
     let detail: String
     var titleFont: Font = .headline
     var shrinksDetail = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        AdaptiveStack(alignment: .firstTextBaseline, largeSpacing: 2) {
             Text(title)
                 .font(titleFont)
-            Spacer()
+            Spacer(minLength: typeSize.isAccessibilitySize ? 0 : nil)
             Text(detail)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -320,9 +321,11 @@ private struct WorkoutPanelHeader: View {
 
 private struct WorkoutDetailHeader: View {
     let detail: WorkoutDetail
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
+        let isLarge = typeSize.isAccessibilitySize
+        AdaptiveStack(spacing: 14, largeSpacing: 14) {
             Image(systemName: detail.presentation.family.symbolName)
                 .font(.system(size: 28, weight: .semibold))
                 .foregroundStyle(.white)
@@ -332,7 +335,7 @@ private struct WorkoutDetailHeader: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(detail.summaryDisplayName)
                     .font(.title2.weight(.bold))
-                    .lineLimit(1)
+                    .lineLimit(isLarge ? 3 : 1)
                     .minimumScaleFactor(0.72)
                 Group {
                     Text(detail.workoutDateLine)
@@ -341,11 +344,11 @@ private struct WorkoutDetailHeader: View {
                         .font(.caption.weight(.semibold))
                 }
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(isLarge ? 2 : 1)
                 .minimumScaleFactor(0.75)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: isLarge ? 0 : 8)
 
             if let intensity = detail.presentation.intensityLabel {
                 StatusPill(title: intensity, color: detail.presentation.strainAccent)
@@ -359,7 +362,11 @@ private struct WorkoutSummaryMetricsPanel: View {
     @Environment(\.profileUnits) private var units
     let detail: WorkoutDetail
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 2)
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : 2)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -387,7 +394,7 @@ private struct WorkoutMetricTile: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(tile.value)
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .scaledNumberFont(24, relativeTo: .title2)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
@@ -411,7 +418,7 @@ private struct WorkoutHeartRatePanel: View {
         VStack(alignment: .leading, spacing: 16) {
             WorkoutPanelHeader(title: "Heart Rate", detail: detail.heartRateSampleText)
 
-            HStack(spacing: 16) {
+            AdaptiveStack(spacing: 16) {
                 WorkoutHeartRateStat(label: "Avg", value: detail.heartRate?.averageBPM)
                 WorkoutHeartRateStat(label: "Min", value: detail.heartRate?.minBPM)
                 WorkoutHeartRateStat(label: "Max", value: detail.heartRate?.maxBPM)
@@ -433,7 +440,7 @@ private struct WorkoutHeartRatePanel: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .frame(height: 210)
+                .chartPanelHeight(210)
             }
         }
         .paddedPanel()
@@ -453,6 +460,8 @@ private struct WorkoutHeartRateStat: View {
                 Text(value?.clean ?? "--")
                     .font(.title3.weight(.bold))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 if value != nil {
                     Text("bpm")
                         .font(.caption2.weight(.bold))

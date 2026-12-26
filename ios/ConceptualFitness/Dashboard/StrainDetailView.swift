@@ -188,10 +188,10 @@ private struct StrainChartPanel: View {
                     points: detail.chart.points,
                     targetLoadPoints: detail.chart.targetLoadPoints
                 )
-                .frame(height: 270)
+                .chartPanelHeight(270)
             } else {
                 ScoreBarChart(bars: loadBars, style: loadBarStyle)
-                    .frame(height: 190)
+                    .chartPanelHeight(190)
             }
         }
     }
@@ -361,6 +361,7 @@ private struct WeeklyStrainLineChart: View {
                         }
                 )
             }
+            .chartTextSize()
         }
     }
 
@@ -540,7 +541,7 @@ private struct ComponentStackBar: View {
             }
             .frame(height: 32)
 
-            HStack(spacing: 10) {
+            AdaptiveStack(spacing: 10) {
                 ForEach(items) { item in
                     Button {
                         selectedKey = item.key
@@ -565,6 +566,7 @@ private struct ComponentStackBar: View {
 
 private struct StrainComponentPanel: View {
     let items: [StrainComponentItem]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ScoreSection(title: "Where It Came From", systemImage: "chart.pie.fill") {
@@ -576,14 +578,17 @@ private struct StrainComponentPanel: View {
                 VStack(spacing: 10) {
                     ForEach(items) { item in
                         let style = strainComponentStyle(for: item.key)
-                        HStack {
+                        AdaptiveStack(largeSpacing: 2) {
                             Label(item.label, systemImage: style.systemImage)
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(style.color)
-                            Spacer()
+                                .foregroundStyle(style.color.forText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                            Spacer(minLength: typeSize.isAccessibilitySize ? 0 : nil)
                             Text("\(item.loadPoints.clean) load")
                                 .font(.subheadline.weight(.bold))
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
@@ -688,6 +693,7 @@ private struct WorkoutContributorGroupRow: View {
         HStack(spacing: 12) {
             Image(systemName: group.iconName)
                 .font(.headline)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .foregroundStyle(group.tint)
                 .frame(width: 30, height: 30)
                 .background(group.tint.opacity(0.13), in: Circle())

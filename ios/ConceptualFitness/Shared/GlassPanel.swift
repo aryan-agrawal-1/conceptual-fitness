@@ -60,6 +60,67 @@ extension View {
     }
 }
 
+private struct ScaledNumberFont: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+
+    init(size: CGFloat, relativeTo style: Font.TextStyle) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: style)
+    }
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size, weight: .bold, design: .rounded))
+    }
+}
+
+/// A row that becomes a column when its content no longer fits side by side at the larger text sizes.
+struct AdaptiveStack<Content: View>: View {
+    var alignment: VerticalAlignment = .center
+    var spacing: CGFloat?
+    var largeSpacing: CGFloat = 8
+    var stacksFrom: DynamicTypeSize = .accessibility1
+    @ViewBuilder let content: Content
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize < stacksFrom {
+            row
+        } else {
+            ViewThatFits(in: .horizontal) {
+                row
+                VStack(alignment: .leading, spacing: largeSpacing) { content }
+            }
+        }
+    }
+
+    private var row: some View {
+        HStack(alignment: alignment, spacing: typeSize < stacksFrom ? spacing : spacing ?? 8) { content }
+    }
+}
+
+private struct ChartPanelHeight: ViewModifier {
+    let height: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    func body(content: Content) -> some View {
+        content.frame(height: typeSize.isAccessibilitySize ? height + 110 : height)
+    }
+}
+
+extension View {
+    /// Leaves room above the chart for the readout, which wraps onto more lines at the accessibility text sizes.
+    func chartPanelHeight(_ height: CGFloat) -> some View {
+        modifier(ChartPanelHeight(height: height))
+    }
+
+    func chartTextSize() -> some View {
+        dynamicTypeSize(...DynamicTypeSize.xLarge)
+    }
+
+    func scaledNumberFont(_ size: CGFloat, relativeTo style: Font.TextStyle) -> some View {
+        modifier(ScaledNumberFont(size: size, relativeTo: style))
+    }
+}
+
 struct PressScaleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

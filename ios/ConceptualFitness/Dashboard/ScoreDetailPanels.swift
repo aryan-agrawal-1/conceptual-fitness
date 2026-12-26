@@ -48,6 +48,7 @@ struct ScoreDriverPanel: View {
 struct ScoreComponentRows: View {
     let items: [ScoreComponentItem]
     let style: (_ key: String) -> ScoreComponentStyle
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(spacing: 12) {
@@ -59,11 +60,11 @@ struct ScoreComponentRows: View {
 
     private func row(for item: ScoreComponentItem, style: ScoreComponentStyle) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
+            AdaptiveStack(largeSpacing: 2) {
                 Label(item.label, systemImage: style.systemImage)
                     .font(.subheadline.weight(.bold))
-                    .foregroundStyle(style.color)
-                Spacer()
+                    .foregroundStyle(style.color.forText)
+                Spacer(minLength: typeSize.isAccessibilitySize ? 0 : nil)
                 Text(item.score.clean)
                     .font(.subheadline.weight(.bold))
             }
@@ -83,7 +84,7 @@ struct ScoreComponentRows: View {
                 Text(message)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

@@ -112,17 +112,17 @@ private struct SleepChartPanel: View {
                         .frame(minHeight: 128)
                 } else {
                     StageLaneTimelineChart(points: detail.chart.points)
-                        .frame(height: 360)
+                        .chartPanelHeight(360)
                 }
             case "weekly_sleep_pattern":
                 WeeklySleepPatternChart(points: detail.chart.points)
-                    .frame(height: 232)
+                    .chartPanelHeight(232)
             case "monthly_sleep_bars":
                 ScoreBarChart(bars: monthlyBars, style: monthlyStyle)
-                    .frame(height: 224)
+                    .chartPanelHeight(224)
             default:
                 ScoreBarChart(bars: dailyBars, style: dailyStyle)
-                    .frame(height: timeframe == .month ? 246 : 220)
+                    .chartPanelHeight(timeframe == .month ? 246 : 220)
             }
         }
     }
@@ -350,6 +350,7 @@ private struct StageLaneTimelineChart: View {
                         }
                 )
             }
+            .chartTextSize()
         }
     }
 
@@ -362,7 +363,7 @@ private struct StageLaneTimelineChart: View {
                     detail: "\(clockRange) · \(minutesText(point.durationMinutes))"
                 )
             },
-            valueTint: stageColor(selectedPoint?.stage),
+            valueTint: stageColor(selectedPoint?.stage).forText,
             detailScale: 0.72,
             emptyText: "Drag across the chart to inspect sleep stages."
         )
@@ -441,6 +442,7 @@ private struct StageLaneBackdrop: View {
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                     .frame(width: labelWidth - 8, alignment: .leading)
                     .position(x: (labelWidth - 8) / 2, y: layout.yCenter(for: lane))
             }
@@ -530,7 +532,7 @@ private struct SleepStageTotalsPanel: View {
                         Spacer()
                         Text(minutesText(item.minutes))
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(stageColor(item.type))
+                            .foregroundStyle(stageColor(item.type).forText)
                             .lineLimit(1)
                     }
 
@@ -598,7 +600,7 @@ private struct StageLegend: View {
     let stages: [String]
 
     var body: some View {
-        HStack(spacing: 10) {
+        AdaptiveStack(spacing: 10) {
             ForEach(stages, id: \.self) { stage in
                 HStack(spacing: 5) {
                     Circle()
@@ -686,6 +688,7 @@ private struct WeeklySleepPatternChart: View {
                     .padding(.leading, 44)
                 }
             }
+            .chartTextSize()
         }
     }
 

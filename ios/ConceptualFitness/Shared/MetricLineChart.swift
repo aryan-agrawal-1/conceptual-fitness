@@ -202,7 +202,7 @@ struct MetricLinePanel<Chart: View, EmptyState: View>: View {
                     ChartReadout(
                         title: selectedPoint.readoutLabel(for: timeframe),
                         subtitle: status.title,
-                        subtitleTint: status.color,
+                        subtitleTint: status.color.forText,
                         value: selectedPoint.value.map(text) ?? "--",
                         unit: unit
                     )
