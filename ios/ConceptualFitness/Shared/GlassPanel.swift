@@ -140,6 +140,7 @@ struct PrimaryActionLabel: View {
         Text(title)
             .font(.system(.body, design: .rounded, weight: .bold))
             .foregroundStyle(HealthTheme.inverseInk)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, minHeight: 54)
             .background(HealthTheme.ink, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }

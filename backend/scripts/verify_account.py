@@ -11,6 +11,7 @@ from app.db.session import SessionLocal
 from app.models import (
     ConnectionStatus,
     DailySummary,
+    FoodLog,
     HealthConnection,
     MetricDailyRollup,
     MetricSample,
@@ -19,10 +20,12 @@ from app.models import (
     SyncStatus,
     User,
     UserProfile,
+    WaterLog,
     Workout,
 )
 from app.services.app_auth import create_session_for_device
 from app.services.metric_rollups import HighVolumeRecord, replace_high_volume_rollups
+from app.services.nutrition_storage import save_imported_log
 from app.services.scores import rebuild_derived_scores
 from app.services.summaries import rebuild_daily_summaries
 
@@ -31,6 +34,13 @@ HISTORY_DAYS = 45
 SOURCE_PLATFORM = "FITBIT"
 DEVICE_ID = "verify-device-000000000000000000"
 SLEEP_CYCLE = (("LIGHT", 45), ("DEEP", 20), ("LIGHT", 20), ("REM", 20), ("AWAKE", 4))
+MEALS = (
+    ("breakfast", 8, "Porridge with berries", 380, 14, 62, 8),
+    ("lunch", 13, "Chicken and rice", 640, 45, 70, 18),
+    ("dinner", 19, "Salmon and potatoes", 720, 42, 55, 34),
+    ("snack", 16, "Apple", 80, None, None, None),
+)
+NUTRITION_DAYS = 10
 FROZEN_TABLES = (
     "raw_health_records",
     "metric_samples",
@@ -203,6 +213,24 @@ def add_run(session, user, day, generator):
     ]
 
 
+def add_nutrition(session, user, account, day, now):
+    def save(model, name, hour, values):
+        logged_at = moment(day, hour)
+        if logged_at <= now:
+            save_imported_log(
+                session, model, user_id=user.id, log_id=f"{day}-{name}", source_name="Fitbit",
+                connection_id=account.id, values={"entry_date": day, "logged_at": logged_at, **values},
+            )
+
+    for meal, hour, name, calories, protein, carbs, fat in MEALS:
+        save(FoodLog, meal, hour, {
+            "name": name, "meal": meal, "calories_kcal": calories + day.day * 5,
+            "protein_g": protein, "carbs_g": carbs, "fat_g": fat,
+        })
+    for hour in (9, 12, 17):
+        save(WaterLog, f"water-{hour}", hour, {"amount_ml": 350})
+
+
 def create_test_account(session):
     generator = random.Random(7)
     user, account = add_account(session)
@@ -224,6 +252,8 @@ def create_test_account(session):
             range_start=moment(day, 0),
             range_end=min(now, moment(day, 0) + timedelta(days=1)),
         )
+        if offset >= HISTORY_DAYS - NUTRITION_DAYS and offset != HISTORY_DAYS - 4:
+            add_nutrition(session, user, account, day, now)
     session.flush()
     rebuild_daily_summaries(session, user_id=user.id, start=first_day, end=today)
     rebuild_derived_scores(session, user_id=user.id, start=first_day, end=today)

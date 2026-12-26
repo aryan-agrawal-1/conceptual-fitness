@@ -11,6 +11,8 @@ struct DashboardView: View {
     let weatherEnabled: Bool
     let profileStore: ProfileStore?
     let journalReminders: JournalReminders?
+    let nutritionStore: NutritionStore?
+    let openNutrition: () -> Void
     private let loadsLiveData: Bool
 
     @StateObject private var loadStore: DashboardLoadStore
@@ -37,6 +39,8 @@ struct DashboardView: View {
         weatherEnabled: Bool,
         profileStore: ProfileStore? = nil,
         journalReminders: JournalReminders? = nil,
+        nutritionStore: NutritionStore? = nil,
+        openNutrition: @escaping () -> Void = {},
         previewLoadState: AsyncLoadState<DashboardData>? = nil
     ) {
         self.client = client
@@ -48,6 +52,8 @@ struct DashboardView: View {
         self.weatherEnabled = weatherEnabled
         self.profileStore = profileStore
         self.journalReminders = journalReminders
+        self.nutritionStore = nutritionStore
+        self.openNutrition = openNutrition
         self.loadsLiveData = previewLoadState == nil
         _loadStore = StateObject(wrappedValue: DashboardLoadStore(
             state: previewLoadState ?? Self.cachedLoadState(client: client, insightProvider: insightProvider)
@@ -75,6 +81,10 @@ struct DashboardView: View {
                         inlineNotice(dashboardFailureMessage, actionTitle: "Reload", hint: "Loads the latest dashboard data again") {
                             await reload()
                         }
+                    }
+                    if let nutritionStore {
+                        NutritionDashboardCard(store: nutritionStore, open: openNutrition)
+                            .padding(.horizontal, 20)
                     }
                     content
                 }

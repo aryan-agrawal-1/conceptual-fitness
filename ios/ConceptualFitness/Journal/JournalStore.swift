@@ -112,7 +112,7 @@ final class JournalStore: ObservableObject {
         var next = snapshot
         let previous = snapshot.entries.first { $0.behaviourId == behaviour && $0.journalDate == day }
         next.replaceEntry(with: JournalEntryData(
-            journalDate: day, behaviourId: behaviour, editedAt: Self.stamp(after: previous?.editedAt),
+            journalDate: day, behaviourId: behaviour, editedAt: JournalCoding.stamp(after: previous?.editedAt),
             mutationId: UUID().uuidString.lowercased(), deleted: response == nil, response: response, pending: true))
         withdrawCompletionIfNeeded(day, in: &next)
         return commit(next)
@@ -129,7 +129,7 @@ final class JournalStore: ObservableObject {
         guard JournalDailyList.reachedTarget(JournalDailyList.loggedCount(snapshot, day: day)) else { return false }
         var next = snapshot
         let existing = completion(day: day)
-        let stamp = Self.stamp(after: existing?.editedAt)
+        let stamp = JournalCoding.stamp(after: existing?.editedAt)
         next.completions.removeAll { $0.journalDate == day }
         next.completions.append(JournalCompletionData(
             journalDate: day, completed: true, firstCompletedAt: existing?.firstCompletedAt ?? stamp,
@@ -146,7 +146,7 @@ final class JournalStore: ObservableObject {
         guard let index = next.completions.firstIndex(where: { $0.journalDate == day && $0.completed }),
               !JournalDailyList.reachedTarget(JournalDailyList.loggedCount(next, day: day)) else { return }
         next.completions[index].completed = false
-        next.completions[index].editedAt = Self.stamp(after: next.completions[index].editedAt)
+        next.completions[index].editedAt = JournalCoding.stamp(after: next.completions[index].editedAt)
         next.completions[index].mutationId = UUID().uuidString.lowercased()
         next.completions[index].pending = true
     }
@@ -156,7 +156,7 @@ final class JournalStore: ObservableObject {
         let previous = snapshot.preferences.first { $0.key == key }
         next.preferences.removeAll { $0.key == key }
         next.preferences.append(JournalSettingData(key: key, value: value,
-                                                   editedAt: Self.stamp(after: previous?.editedAt),
+                                                   editedAt: JournalCoding.stamp(after: previous?.editedAt),
                                                    mutationId: UUID().uuidString.lowercased(), pending: true))
         _ = commit(next)
     }
@@ -288,12 +288,6 @@ final class JournalStore: ObservableObject {
     private static func defaultFileURL(userID: String) -> URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Journal", isDirectory: true).appendingPathComponent("\(userID).json")
-    }
-
-    /// An edit must be dated after the one it replaces, or the older one would win.
-    private static func stamp(after previous: String?) -> String {
-        let earliest = previous.map { JournalCoding.instant($0).addingTimeInterval(0.001) } ?? .distantPast
-        return JournalCoding.timestamp(max(Date(), earliest))
     }
 
     /// Changes made while this device's clock was ahead can sync once they carry the corrected time.
