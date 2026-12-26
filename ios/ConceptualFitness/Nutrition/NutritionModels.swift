@@ -79,7 +79,7 @@ enum Nutrient: CaseIterable, Identifiable {
 
     func number(_ value: Double) -> String {
         let isSmall = value < 10 && self != .calories && self != .sodium
-        return value.formatted(.number.precision(.fractionLength(0...(isSmall ? 1 : 0))))
+        return value.formatted(.number.precision(.fractionLength(0...(isSmall ? 1 : 0))).grouping(.never))
     }
 }
 
@@ -368,7 +368,11 @@ extension ProfileUnits {
     func volume(_ milliliters: Double) -> Double { self == .metric ? milliliters : milliliters / 29.5735295625 }
     func milliliters(_ value: Double) -> Double { self == .metric ? value : value * 29.5735295625 }
 
+    func volumeNumber(_ milliliters: Double) -> String {
+        volume(milliliters).formatted(.number.precision(.fractionLength(0)).grouping(.never))
+    }
+
     func volumeText(_ milliliters: Double) -> String {
-        "\(volume(milliliters).formatted(.number.precision(.fractionLength(0)))) \(volumeSymbol)"
+        "\(volumeNumber(milliliters)) \(volumeSymbol)"
     }
 }

@@ -109,7 +109,7 @@ struct GoalDraft {
     }
 
     static func balanceText(_ balance: Int) -> String {
-        balance == 0 ? "Break even" : "\(abs(balance).formatted()) \(balance < 0 ? "under" : "over")"
+        balance == 0 ? "Break even" : "\(Nutrient.calories.number(Double(abs(balance)))) \(balance < 0 ? "under" : "over")"
     }
 
     private func text(_ nutrient: Nutrient) -> String {
@@ -119,7 +119,7 @@ struct GoalDraft {
     var problem: String? {
         for nutrient in Nutrient.macros where !text(nutrient).isEmpty {
             guard let amount = ProfileInput.decimal(text(nutrient)), (1...FoodDraft.maximum).contains(amount) else {
-                return "\(nutrient.title) needs a number from 1 to \(FoodDraft.maximum.formatted())."
+                return "\(nutrient.title) needs a number from 1 to \(Nutrient.calories.number(FoodDraft.maximum))."
             }
         }
         return nil
@@ -137,7 +137,7 @@ struct GoalDraft {
     func warning(sex: String?, burned: Double?) -> String? {
         let floor = Self.calorieFloor(sex: sex)
         guard let range = CalorieRange(balance, burned: burned), range.low < floor else { return nil }
-        return "This can mean eating very little. \(sex == "male" ? "Men" : "Adults") are advised to eat at least \(floor.formatted()) kcal a day unless a health professional is supervising them."
+        return "This can mean eating very little. \(sex == "male" ? "Men" : "Adults") are advised to eat at least \(Nutrient.calories.number(floor)) kcal a day unless a health professional is supervising them."
     }
 
     /// What the protein, carbs and fat goals add up to in calories, when all three are set.

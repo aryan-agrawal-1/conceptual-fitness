@@ -129,11 +129,10 @@ struct NutritionHero: View {
                         .font(.system(.title, design: .rounded, weight: .bold))
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    calories
+                    Text("\(calorieAmount)  \(calorieUnit)")
                         .contentTransition(.numericText())
                         .lineLimit(1)
                         .minimumScaleFactor(0.5)
-                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(spoken(.calories))
                 }
             }
@@ -144,24 +143,13 @@ struct NutritionHero: View {
         }
     }
 
-    @ViewBuilder private var calories: some View {
-        if typeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 0) {
-                calorieAmount
-                calorieUnit
-            }
-        } else {
-            Text("\(calorieAmount)  \(calorieUnit)")
-        }
-    }
-
     private var calorieAmount: Text {
         Text(day.total(.calories).map(Nutrient.calories.number) ?? "--")
             .font(.system(size: valueSize, weight: .bold, design: .rounded).monospacedDigit())
     }
 
     private var calorieUnit: Text {
-        Text(shownRange.map { "of \($0.text)" } ?? Nutrient.calories.unit)
+        Text(Nutrient.calories.unit)
             .font(.body.weight(.semibold))
             .foregroundStyle(.white.opacity(0.86))
     }

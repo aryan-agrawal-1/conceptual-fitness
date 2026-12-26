@@ -84,6 +84,7 @@ final class NutritionDayTests: XCTestCase {
     func testCalorieGoalIsARangeAgainstWhatWasBurned() throws {
         let range = try XCTUnwrap(CalorieRange(-200 ... -100, burned: 2150))
         XCTAssertEqual([range.low, range.high], [1950, 2050])
+        XCTAssertEqual(range.text, "1950–2050 kcal")
         XCTAssertEqual(range.status(eaten: 2000), "In your range")
         XCTAssertEqual(range.status(eaten: 2050), "In your range")
         XCTAssertEqual(range.status(eaten: 1510), "440 below your range")
