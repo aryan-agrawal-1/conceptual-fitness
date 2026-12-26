@@ -15,7 +15,6 @@ struct LogFoodPage: View {
     @State private var history = FoodHistory()
     @State private var extras: [FoodValue] = []
     @State private var added: [String: [String]] = [:]
-    @State private var repeatedMeals: Set<Meal> = []
     @State private var picksTime = false
     @State private var saveFailed = false
 
@@ -27,8 +26,9 @@ struct LogFoodPage: View {
     var body: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
-                header
+                if !typeSize.isAccessibilitySize { header }
                 ScrollView {
+                    if typeSize.isAccessibilitySize { header }
                     VStack(alignment: .leading, spacing: 20) {
                         if saveFailed, let message = store.message { Text(message).secondaryInk(.footnote) }
                         dayBefore
@@ -44,7 +44,9 @@ struct LogFoodPage: View {
             .navigationDestination(for: LogFoodStep.self) { step in
                 switch step {
                 case .search:
-                    FoodSearch(history: history, row: row) { path.append(.newFood(name: $0)) }
+                    FoodSearch(history: history, row: row, close: {
+                        if path.last == .search { path.removeLast() }
+                    }, create: { path.append(.newFood(name: $0)) })
                 case .newFood(let name):
                     NewFoodForm(name: name, meal: moment.meal, save: saveNew)
                 }
@@ -75,6 +77,8 @@ struct LogFoodPage: View {
                     .buttonStyle(.pressScale)
                     .accessibilityIdentifier("logFood.done")
                 }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                .layoutPriority(1)
             }
             MealPicker(selection: moment.meal) { meal in
                 moment.choose(meal, usualMinute: history.usualMinute(for: meal, before: moment.date, timezone: moment.timezone))
@@ -83,7 +87,7 @@ struct LogFoodPage: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
         .padding(.top, 18)
-        .padding(.bottom, 32)
+        .padding(.bottom, 48)
         .background { scene }
     }
 
@@ -114,7 +118,7 @@ struct LogFoodPage: View {
             day: store.day(moment.date), goals: store.goals(on: moment.date),
             usualCalories: store.usualCalories(before: moment.date), hidesNumbers: hidesNumbers
         )
-        return NutritionPourScene(heights: pour.heights(label: 8, spare: 34), reaches: pour.reaches, floor: 8, hasGarnish: false)
+        return NutritionPourScene(heights: pour.heights(label: 6, spare: 20), reaches: pour.reaches, floor: 8, hasGarnish: false)
             .animation(.smooth(duration: 0.6), value: pour)
             .background { LinearGradient(colors: NutritionPalette.sky, startPoint: .top, endPoint: .bottom) }
             .clipped()
@@ -146,26 +150,26 @@ struct LogFoodPage: View {
     @ViewBuilder private var dayBefore: some View {
         let meal = moment.meal
         let foods = history.dayBefore(moment.date, meal: meal)
+        let missing = foods.filter { count($0) == 0 }
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
         if !foods.isEmpty {
-            HStack(spacing: 12) {
+            layout {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(moment.isToday ? "Same as yesterday’s \(meal.phrase)" : "Same as the day before")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(HealthTheme.ink)
-                    Text(foods.map(\.displayName).formatted(.list(type: .and))).secondaryInk(.subheadline).lineLimit(2)
+                    Text(names(of: foods)).secondaryInk(.subheadline).lineLimit(2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if repeatedMeals.contains(meal) {
+                if missing.isEmpty {
                     Label("Added", systemImage: "checkmark")
                         .font(.system(.subheadline, design: .rounded, weight: .bold))
                         .foregroundStyle(NutritionPalette.accent)
                         .frame(minHeight: 44)
                 } else {
-                    Button {
-                        let hasSaved = foods.map(add).allSatisfy(\.self)
-                        if hasSaved { repeatedMeals.insert(meal) }
-                    } label: {
-                        Text(foods.count == 1 ? "Add" : "Add all")
+                    Button { missing.forEach { add($0) } } label: {
+                        Text(missing.count < foods.count ? "Add rest" : foods.count == 1 ? "Add" : "Add all")
                             .font(.system(.subheadline, design: .rounded, weight: .bold))
                             .foregroundStyle(HealthTheme.inverseInk)
                             .padding(.horizontal, 16)
@@ -181,6 +185,12 @@ struct LogFoodPage: View {
             .padding(.vertical, 12)
             .panelSurface()
         }
+    }
+
+    private func names(of foods: [FoodValue]) -> String {
+        let named = foods.compactMap(\.name)
+        let unnamed = foods.count - named.count
+        return (named + (unnamed > 0 ? [FitnessNumber.counted(unnamed, "unnamed food")] : [])).formatted(.list(type: .and))
     }
 
     private var foods: some View {
@@ -227,6 +237,7 @@ struct LogFoodPage: View {
             .accessibilityIdentifier("logFood.calories")
         }
         .buttonStyle(.pressScale)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(HealthTheme.page)
@@ -263,9 +274,6 @@ struct LogFoodPage: View {
         saveFailed = !store.deleteFood(id)
         guard !saveFailed else { return }
         added[key(food)]?.removeLast()
-        if history.dayBefore(moment.date, meal: moment.meal).contains(where: { key($0) == key(food) }) {
-            repeatedMeals.remove(moment.meal)
-        }
     }
 
     private func saveNew(_ draft: FoodDraft) -> String? {
@@ -335,6 +343,7 @@ private struct LogTimePicker: View {
                     shortcut("30 min ago") { moment.choose(Date().addingTimeInterval(-1800)) }
                     shortcut("1 hour ago") { moment.choose(Date().addingTimeInterval(-3600)) }
                 }
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
         }
         .padding(16)
@@ -427,7 +436,7 @@ private struct LogFoodRow: View {
     }
 }
 
-/// A small glass layered with the food's protein, carbs and fat.
+/// A small glass layered with the food's protein, carbs and fat, and empty when none are known.
 private struct FoodGlass: View {
     let food: FoodValue
     let hidesNumbers: Bool
@@ -436,7 +445,7 @@ private struct FoodGlass: View {
     var body: some View {
         let log = NutritionLog(id: "", editedAt: "", mutationId: "", value: food)
         let pour = NutritionPour(day: NutritionDay(food: [log]), usualCalories: nil, hidesNumbers: hidesNumbers)
-        let heights = pour.heights(label: 0, spare: 28)
+        let heights = pour.isUnlisted ? [0, 0, 0] : pour.heights(label: 0, spare: 28)
         VStack(spacing: 0) {
             ForEach(Self.colors.indices, id: \.self) { index in
                 Self.colors[index].frame(height: heights[index])
@@ -454,6 +463,7 @@ private struct FoodGlass: View {
 private struct FoodSearch: View {
     let history: FoodHistory
     let row: (FoodValue) -> LogFoodRow
+    let close: () -> Void
     let create: (String) -> Void
     @State private var query = ""
     @State private var isSearching = true
@@ -500,6 +510,7 @@ private struct FoodSearch: View {
         .searchable(
             text: $query, isPresented: $isSearching, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search foods"
         )
+        .onChange(of: isSearching) { if !isSearching { close() } }
         .autocorrectionDisabled()
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.inline)
