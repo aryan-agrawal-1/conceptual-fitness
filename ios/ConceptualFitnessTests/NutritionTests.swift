@@ -615,6 +615,26 @@ final class FoodCatalogueTests: XCTestCase {
         XCTAssertTrue(results.loading.isEmpty)
     }
 
+    func testRetriedFoodsComeRightAfterTheShownRows() async {
+        var fails = true
+        let results = FoodResults { source, _, _ in
+            if source == .usda, fails { throw HTTPResponseError(statusCode: 503, code: nil) }
+            let foods = source == .usda ? [self.everyday(1, "Rice")] : (0..<25).map { self.packaged("\($0)", "Rice cakes \($0)") }
+            return FoundFoods(foods: foods, hasMore: false)
+        }
+        results.search(for: "rice")
+        await results.finishLoading()
+        let shown = results.visible.map(\.id)
+
+        fails = false
+        results.retry()
+        XCTAssertEqual(results.visible.map(\.id), shown)
+        await results.finishLoading()
+        XCTAssertEqual(results.visible.map(\.id).prefix(11), shown + [.usda(1)])
+        XCTAssertEqual(results.visible.count, 20)
+        XCTAssertEqual(results.foods.count, 26)
+    }
+
     func testASlowSourceDoesNotHoldUpTheOther() async throws {
         let results = FoodResults(patience: .milliseconds(10)) { source, _, _ in
             if source == .openFoodFacts { try await Task.sleep(for: .seconds(60)) }

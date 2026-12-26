@@ -68,7 +68,10 @@ final class FoodResults: ObservableObject {
     }
 
     func retry() {
-        if !foods.isEmpty { limit = visible.count + Self.step }
+        if !foods.isEmpty {
+            foods = Array(visible)
+            limit = foods.count + Self.step
+        }
         for source in failures.keys { loadNext(source) }
     }
 
