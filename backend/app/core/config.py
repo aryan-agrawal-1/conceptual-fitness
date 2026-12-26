@@ -51,6 +51,7 @@ class Settings:
     apple_team_id: str = ""
     apple_key_id: str = ""
     apple_private_key: str = ""
+    fooddata_central_api_key: str = ""
 
 
 def _read_env() -> dict[str, str]:
@@ -119,6 +120,7 @@ def get_settings() -> Settings:
         apple_team_id=env.get("APPLE_TEAM_ID", ""),
         apple_key_id=env.get("APPLE_KEY_ID", ""),
         apple_private_key=env.get("APPLE_PRIVATE_KEY", "").replace("\\n", "\n"),
+        fooddata_central_api_key=env.get("FOODDATA_CENTRAL_API_KEY", ""),
     )
 
 

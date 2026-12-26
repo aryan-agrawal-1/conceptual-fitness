@@ -22,6 +22,7 @@ AUTH_REFRESH_LIMIT = RateLimit("auth_refresh", 30, 600)
 AUTH_LOGOUT_LIMIT = RateLimit("auth_logout", 30, 600)
 CONNECTION_MUTATION_LIMIT = RateLimit("connection_mutation", 10, 600)
 DEVICE_UPLOAD_LIMIT = RateLimit("device_upload", 600, 600)
+FOOD_SEARCH_LIMIT = RateLimit("food_search", 100, 600)
 
 
 def client_ip(request: Request) -> str:
