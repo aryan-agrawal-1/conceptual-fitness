@@ -420,7 +420,10 @@ private struct NutritionTrend: View {
                 timeframe: .week,
                 style: MetricLineStyle(
                     color: metric.color, band: HealthTheme.color(for: .readiness),
-                    bounds: { $0.paddedBounds(minimumSpan: 400, padding: 0.15).roundedOutward(to: 100) },
+                    bounds: { points in
+                        let padded = points.paddedBounds(minimumSpan: 400, padding: 0.15)
+                        return (max(padded.lowerBound, 0)...padded.upperBound).roundedOutward(to: 100)
+                    },
                     text: compactNumberText
                 ),
                 markColor: { _ in metric.color },
@@ -454,6 +457,7 @@ private struct NutritionTrend: View {
         if let range = calorieRange(on: point.id) {
             return point.value.map(range.status) ?? "Range \(range.text)"
         }
+        if metric == .calories, goals.balance != nil { return "Calories burned not known" }
         return metric.nutrient.flatMap { nutrient in goals[nutrient].flatMap(nutrient.text) }.map { "Goal \($0)" }
     }
 
