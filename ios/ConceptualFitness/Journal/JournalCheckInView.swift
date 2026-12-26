@@ -212,7 +212,7 @@ struct JournalCheckInView: View {
                         .foregroundStyle(onFire ? JournalFirePalette.deep : .white)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(onFire ? .white : HealthTheme.color(for: .activity))
+                .tint(onFire ? .white : HealthTheme.whiteTextFill)
                 let decline = Button {
                     reminders.declineOffer()
                     dismiss()

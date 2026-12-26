@@ -14,6 +14,7 @@ struct DetailErrorPanel: View {
                 .foregroundStyle(.secondary)
             Button("Retry", action: retry)
                 .buttonStyle(.borderedProminent)
+                .tint(HealthTheme.whiteTextFill)
                 .padding(.top, 4)
         }
         .paddedPanel(cornerRadius: 18)
@@ -45,23 +46,26 @@ struct DetailSection<Content: View>: View {
 struct MetricSummaryRow: View {
     let title: String
     let value: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack {
+        let isLarge = typeSize.isAccessibilitySize
+        AdaptiveStack(largeSpacing: 2) {
             Text(title)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(isLarge ? 2 : 1)
                 .minimumScaleFactor(0.78)
                 .layoutPriority(1)
-            Spacer()
+            Spacer(minLength: isLarge ? 0 : nil)
             Text(value ?? "--")
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(.primary)
-                .multilineTextAlignment(.trailing)
-                .lineLimit(1)
+                .multilineTextAlignment(isLarge ? .leading : .trailing)
+                .lineLimit(isLarge ? 2 : 1)
                 .minimumScaleFactor(0.72)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -69,9 +73,10 @@ typealias MetricSummaryItem = (title: String, value: String?)
 
 struct MetricSummaryRows: View {
     let rows: [MetricSummaryItem]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: typeSize.isAccessibilitySize ? 18 : 10) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 MetricSummaryRow(title: row.title, value: row.value)
             }
@@ -105,7 +110,7 @@ struct StatusPill: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(color.opacity(0.16), in: Capsule())
-            .foregroundStyle(color)
+            .foregroundStyle(color.forText)
     }
 }
 
@@ -116,9 +121,11 @@ struct ChartReadout: View {
     var subtitleWeight: Font.Weight = .bold
     let value: String
     var unit: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        let isLarge = typeSize.isAccessibilitySize
+        AdaptiveStack(alignment: .firstTextBaseline, largeSpacing: 4) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.subheadline.weight(.bold))
@@ -126,7 +133,7 @@ struct ChartReadout: View {
                     .font(.caption.weight(subtitleWeight))
                     .foregroundStyle(subtitleTint)
             }
-            Spacer()
+            Spacer(minLength: isLarge ? 0 : nil)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(value)
                     .font(.title3.weight(.bold))
@@ -137,6 +144,7 @@ struct ChartReadout: View {
                     Text(unit)
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
         }
@@ -186,5 +194,6 @@ struct TintedCircleIcon: View {
             .foregroundStyle(tint)
             .frame(width: 28, height: 28)
             .background(tint.opacity(0.13), in: Circle())
+            .chartTextSize()
     }
 }

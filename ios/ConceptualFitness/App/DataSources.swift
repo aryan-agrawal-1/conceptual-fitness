@@ -93,7 +93,7 @@ struct DeviceChoiceList: View {
                 Text(device.detail).secondaryNote(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
                 if connected == device {
-                    Text("Connected").font(.caption.weight(.semibold)).foregroundStyle(.green)
+                    Text("Connected").font(.caption.weight(.semibold)).foregroundStyle(HealthTheme.color(for: .positive).forText)
                 }
             }
             if !dynamicTypeSize.isAccessibilitySize {
@@ -171,7 +171,7 @@ struct DataSourcesView: View {
                     }
                 }
                 if let errorMessage {
-                    Text(errorMessage).foregroundStyle(.red)
+                    Text(errorMessage).foregroundStyle(Color.red.forText)
                         .accessibilityLabel("Connection error: \(errorMessage)")
                 }
             }
@@ -266,6 +266,7 @@ struct ConnectSourceCard<Destination: View>: View {
                 .fixedSize(horizontal: false, vertical: true)
             NavigationLink(needsAttention ? "Reconnect" : "Choose a device", destination: destination)
                 .buttonStyle(.borderedProminent)
+                .tint(HealthTheme.whiteTextFill)
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)

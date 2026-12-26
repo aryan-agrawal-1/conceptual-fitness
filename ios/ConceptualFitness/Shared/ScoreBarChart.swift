@@ -78,6 +78,7 @@ struct ScoreBarChart: View {
                     )
                 }
             }
+            .chartTextSize()
         }
     }
 
@@ -195,6 +196,7 @@ struct ScoreReadout: View {
             Text(emptyText)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

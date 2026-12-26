@@ -66,7 +66,7 @@ struct AccountDeletionView: View {
             if let errorMessage {
                 Section {
                     Text(errorMessage)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Color.red.forText)
                         .accessibilityLabel("Deletion error: \(errorMessage)")
                     Button("Try again") { showFinalConfirmation = true }
                         .disabled(confirmation != "DELETE" || isScheduling)

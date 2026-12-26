@@ -273,6 +273,8 @@ extension PatternImpact {
         return helps ? Self.helpsTint : Self.hurtsTint
     }
 
+    var textTint: Color { isUnrated && !isNeutral ? tint : tint.forText }
+
     static var helpsTint: Color { HealthTheme.color(for: .positive) }
     static var hurtsTint: Color { HealthTheme.color(for: .risk) }
 }
@@ -295,7 +297,7 @@ struct PatternImpactHeader: View {
         Label(text, systemImage: symbol)
             .font(.footnote.weight(.semibold))
             .labelStyle(PatternTagLabelStyle())
-            .foregroundStyle(tint)
+            .foregroundStyle(tint.forText)
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(tint.opacity(0.12), in: Capsule())
     }
@@ -336,7 +338,7 @@ struct PatternImpactCardView: View {
                         Text(row.impact.percentText)
                             .font(.headline.weight(.semibold))
                             .monospacedDigit()
-                            .foregroundStyle(row.impact.tint)
+                            .foregroundStyle(row.impact.textTint)
                     }
                     PatternImpactBar(impact: row.impact, reach: reach, early: row.finding.state == .earlySignal)
                 }
@@ -520,7 +522,7 @@ struct PatternsLibraryView: View {
         } label: {
             HStack {
                 Text(title).font(.subheadline.weight(.semibold))
-                    .foregroundStyle(HealthTheme.color(for: .activity))
+                    .foregroundStyle(HealthTheme.color(for: .activity).forText)
                 Spacer()
                 Text("\(count)").font(.footnote).foregroundStyle(.secondary)
                 Image(systemName: expanded.wrappedValue ? "chevron.up" : "chevron.down")
@@ -574,7 +576,7 @@ struct PatternStateBadge: View {
     var body: some View {
         Label(label, systemImage: state.symbol)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(tint)
+            .foregroundStyle(tint.forText)
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(tint.opacity(state == .consistent ? 0.18 : 0.1), in: Capsule())
     }
@@ -589,7 +591,7 @@ struct PatternTag: View {
             .font(.caption2.weight(.semibold))
             .foregroundStyle(prominent ? .white : .secondary)
             .padding(.horizontal, 6).padding(.vertical, 3)
-            .background(prominent ? AnyShapeStyle(HealthTheme.color(for: .activity)) : AnyShapeStyle(.thinMaterial),
+            .background(prominent ? AnyShapeStyle(HealthTheme.whiteTextFill) : AnyShapeStyle(.thinMaterial),
                         in: Capsule())
     }
 }
@@ -735,7 +737,7 @@ struct PatternDetailRow: View {
                 Text(title).font(.subheadline.weight(.semibold))
                 Spacer()
                 if let impact = finding.impact {
-                    Text(impact.percentText).font(.headline).monospacedDigit().foregroundStyle(impact.tint)
+                    Text(impact.percentText).font(.headline).monospacedDigit().foregroundStyle(impact.textTint)
                 } else {
                     Text(finding.state.shortLabel)
                         .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)

@@ -21,6 +21,7 @@ struct DashboardView: View {
     @State private var isScrolled = false
     @State private var skyBehindBar = true
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var reloadRevision = 0
     #if DEBUG
     @State private var showsWeatherLab = false
@@ -222,66 +223,63 @@ struct DashboardView: View {
     }
 
     private var hero: some View {
-        ZStack(alignment: .top) {
-            if usesWeatherBackground {
-                WeatherBackgroundView(
-                    weather: weather,
-                    debugOptions: WeatherData.labOverride == nil ? .live : WeatherDebugOptions(useWeatherDateForTime: true)
-                )
-                    .frame(height: heroHeight + Self.skyOverscroll)
-                    .offset(y: -Self.skyOverscroll)
-                    .frame(height: heroHeight, alignment: .top)
-            } else {
-                Color.clear
-                    .frame(height: heroHeight)
-            }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                Text(greeting)
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                    .foregroundStyle(heroTextColor)
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    .minimumScaleFactor(0.76)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
-                    Text(greeting)
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
-                        .foregroundStyle(heroTextColor)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.76)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer()
 
-                    Spacer()
-
-                    if usesWeatherBackground {
-                        WeatherStatusChip(
-                            title: weather.locationName ?? "Weather preview",
-                            systemImage: locationProvider.location == nil ? "location.slash" : "location.fill",
-                            color: colorScheme == .dark ? heroTextColor : .primary.opacity(0.76),
-                            isPresented: $showsLocation
-                        )
-                    }
-                }
-                .padding(.top, 42)
-
-                if let heroBriefText {
-                    Text(heroBriefText)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(heroTextColor.opacity(0.78))
-                        .lineLimit(5)
-                        .truncationMode(.tail)
-                        .layoutPriority(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                Spacer(minLength: 18)
-
-                switch loadState {
-                case .loaded(let data):
-                    DailyBriefCard(data: data, isSyncing: syncCoordinator.isSyncing, isStale: dashboardFailureMessage != nil || syncCoordinator.failureMessage != nil)
-                case .loading:
-                    DailyBriefSkeleton()
-                case .failed:
-                    EmptyView()
+                if usesWeatherBackground {
+                    WeatherStatusChip(
+                        title: weather.locationName ?? "Weather preview",
+                        systemImage: locationProvider.location == nil ? "location.slash" : "location.fill",
+                        color: colorScheme == .dark ? heroTextColor : .primary.opacity(0.76),
+                        isPresented: $showsLocation
+                    )
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.top, 42)
+
+            if let heroBriefText {
+                Text(heroBriefText)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(heroTextColor.opacity(0.78))
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 5)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Spacer(minLength: 18)
+
+            switch loadState {
+            case .loaded(let data):
+                DailyBriefCard(data: data, isSyncing: syncCoordinator.isSyncing, isStale: dashboardFailureMessage != nil || syncCoordinator.failureMessage != nil)
+            case .loading:
+                DailyBriefSkeleton()
+            case .failed:
+                EmptyView()
+            }
         }
-        .frame(height: heroHeight)
+        .padding(.horizontal, 20)
+        .frame(minHeight: heroHeight, alignment: .top)
+        .background {
+            if usesWeatherBackground {
+                GeometryReader { proxy in
+                    WeatherBackgroundView(
+                        weather: weather,
+                        debugOptions: WeatherData.labOverride == nil ? .live : WeatherDebugOptions(useWeatherDateForTime: true)
+                    )
+                    .frame(height: proxy.size.height + Self.skyOverscroll)
+                    .offset(y: -Self.skyOverscroll)
+                }
+            }
+        }
         .onGeometryChange(for: Bool.self) {
             // A long pull to refresh drags the top of the sky below the bar.
             let frame = $0.frame(in: .global)

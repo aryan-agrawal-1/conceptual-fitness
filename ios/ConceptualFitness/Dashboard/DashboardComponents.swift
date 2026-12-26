@@ -43,14 +43,14 @@ struct DailyBriefCard: View {
 
                 Text(status.title)
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(status.color)
+                    .foregroundStyle(status.color.forText)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(status.color.opacity(0.12), in: Capsule())
                     .background(HealthTheme.card.opacity(0.7), in: Capsule())
             }
 
-            HStack(alignment: .top, spacing: 12) {
+            AdaptiveStack(alignment: .top, spacing: 12, largeSpacing: 16) {
                 ScoreRingView(item: .readiness(from: data.snapshot))
                 ScoreRingView(item: .sleep(from: data.snapshot))
                 ScoreRingView(item: .strain(from: data.snapshot))
@@ -159,29 +159,63 @@ struct ScoreRingItem {
 
 struct ScoreRingView: View {
     let item: ScoreRingItem
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationLink(value: AppRoute.metric(item.routeMetric)) {
+            if typeSize.isAccessibilitySize { row } else { ring }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var row: some View {
+        HStack(spacing: 14) {
             CircularProgressMetric(
                 progress: item.progress,
                 tint: item.color,
-                lineWidth: 9,
-                accessibilityLabel: "\(item.title), \(item.valueText)"
-            ) {
-                VStack(spacing: 0) {
-                    Text(item.valueText)
-                        .font(.system(size: 20, weight: .bold, design: .rounded))
-                        .minimumScaleFactor(0.65)
-                    Text(item.title)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 86, height: 86)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
+                lineWidth: 7,
+                accessibilityLabel: ""
+            ) { EmptyView() }
+                .frame(width: 44, height: 44)
+            Text(item.title)
+                .font(.body.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+            Spacer(minLength: 8)
+            Text(item.valueText)
+                .font(.system(.title2, design: .rounded, weight: .bold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .layoutPriority(1)
         }
-        .buttonStyle(.plain)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(item.title), \(item.valueText)")
+    }
+
+    private var ring: some View {
+        CircularProgressMetric(
+            progress: item.progress,
+            tint: item.color,
+            lineWidth: 9,
+            accessibilityLabel: "\(item.title), \(item.valueText)"
+        ) {
+            VStack(spacing: 0) {
+                Text(item.valueText)
+                    .scaledNumberFont(20, relativeTo: .title3)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                Text(item.title)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .padding(.horizontal, 10)
+            }
+        }
+        .frame(width: 86, height: 86)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
     }
 }
 
@@ -222,23 +256,25 @@ struct WorkoutSummaryRow: View {
     @Environment(\.profileUnits) private var units
     let workout: WorkoutSummary
     var isCard = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: isCard ? 14 : 12) {
+        let isLarge = typeSize.isAccessibilitySize
+        AdaptiveStack(spacing: isCard ? 14 : 12, stacksFrom: .accessibility3) {
             icon
 
             VStack(alignment: .leading, spacing: isCard ? 5 : 4) {
                 Text(workout.summaryDisplayName)
                     .font(isCard ? .headline : .subheadline.weight(.bold))
-                    .lineLimit(1)
+                    .lineLimit(isLarge ? 2 : 1)
                 Text(workout.summarySubtitle(units: units))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(isLarge ? 3 : 1)
                     .minimumScaleFactor(0.75)
             }
 
-            Spacer(minLength: 10)
+            Spacer(minLength: typeSize >= .accessibility3 ? 0 : 10)
 
             if let strain = workout.strainLoadPoints?.clean {
                 metric(strain, caption: "strain")
@@ -247,6 +283,7 @@ struct WorkoutSummaryRow: View {
                 metric(workout.summaryDurationText, caption: "duration")
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
@@ -270,13 +307,14 @@ struct WorkoutSummaryRow: View {
         } else {
             symbol
                 .font(.headline)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .frame(width: 30, height: 30)
                 .background(style.family.accent.opacity(0.13), in: Circle())
         }
     }
 
     private func metric(_ value: String, caption: String) -> some View {
-        VStack(alignment: .trailing, spacing: 0) {
+        VStack(alignment: typeSize >= .accessibility3 ? .leading : .trailing, spacing: 0) {
             Text(value)
                 .font(.title3.weight(.bold))
                 .monospacedDigit()
@@ -292,7 +330,11 @@ struct WorkoutSummaryRow: View {
 struct HealthMetricsSection: View {
     let items: [MetricCardItem]
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 2)
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : 2)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -314,8 +356,23 @@ struct HealthMetricsSection: View {
 
 struct MetricCard: View {
     let item: MetricCardItem
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                content
+            } else {
+                content.aspectRatio(1, contentMode: .fit)
+            }
+        }
+        .panelSurface(cornerRadius: 22)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(item.title), \(item.valueText) \(item.unitText), \(item.status)")
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 7) {
                 Image(systemName: item.systemImage)
@@ -330,7 +387,7 @@ struct MetricCard: View {
 
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(item.valueText)
-                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .scaledNumberFont(26, relativeTo: .title)
                     .monospacedDigit()
                     .foregroundStyle(HealthTheme.ink)
                 if !item.unitText.isEmpty {
@@ -343,22 +400,18 @@ struct MetricCard: View {
             .minimumScaleFactor(0.64)
 
             WeekMetricChart(points: item.weekPoints, drawsBars: item.drawsBars, tint: item.tint)
+                .frame(height: typeSize.isAccessibilitySize ? 80 : nil)
                 .padding(.top, 2)
                 .padding(.bottom, 6)
 
             Text(item.status)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(item.statusColor)
+                .foregroundStyle(item.statusColor.forText)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .aspectRatio(1, contentMode: .fit)
-        .panelSurface(cornerRadius: 22)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(item.title), \(item.valueText) \(item.unitText), \(item.status)")
     }
 }
 

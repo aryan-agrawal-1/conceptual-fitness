@@ -154,12 +154,12 @@ struct JournalView: View {
                 Label(store.completion(day: day).map(JournalCheckIn.isLate) == true ? "Completed late" : "Completed",
                       systemImage: "checkmark.circle.fill")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(HealthTheme.color(for: .readiness))
+                    .foregroundStyle(HealthTheme.color(for: .readiness).forText)
             } else if JournalDailyList.reachedTarget(logged) {
                 Button("Complete check-in", action: completeSelectedDay)
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.borderedProminent)
-                    .tint(HealthTheme.color(for: .activity))
+                    .tint(HealthTheme.whiteTextFill)
                     .disabled(store.storageBlocked)
                     .accessibilityIdentifier("journal.header.complete")
             } else {
@@ -215,7 +215,7 @@ struct JournalView: View {
                 HStack {
                     Text(expanded ? "Hide other inputs" : "Show other inputs")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(HealthTheme.color(for: .activity))
+                        .foregroundStyle(HealthTheme.color(for: .activity).forText)
                     Spacer()
                     if !expanded { Text("\(sections.others.count) more").font(.footnote).foregroundStyle(.secondary) }
                 }
