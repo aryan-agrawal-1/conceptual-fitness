@@ -113,6 +113,13 @@ struct LogFoodPage: View {
                     Text(Nutrient.calories.unit).font(.subheadline.weight(.semibold))
                 }
                 .accessibilityElement(children: .combine)
+                if let range = store.calorieRange(on: moment.date), let eaten = store.day(moment.date).total(.calories) {
+                    Text(range.status(eaten: eaten))
+                        .font(.footnote.weight(.semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .opacity(0.86)
+                }
             }
         }
         .lineLimit(1)
