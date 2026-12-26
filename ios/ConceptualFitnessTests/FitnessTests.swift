@@ -19,6 +19,12 @@ private func exercise(
 
 @MainActor
 final class FitnessTests: XCTestCase {
+    func testNumbersOverAThousandHaveNoCommas() {
+        XCTAssertEqual(wholeNumberText(2319.6), "2320")
+        XCTAssertEqual(ProfileUnits.metric.massText(12_320), "12320 kg")
+        XCTAssertEqual(ProfileUnits.metric.distanceText(2_320_000), "2320 km")
+    }
+
     private func withWorkout(_ body: (FitnessStore, [LocalWorkoutExercise]) throws -> Void) async throws {
         let store = FitnessStore(authStore: .signedOut, userID: "test-\(UUID().uuidString)")
         XCTAssertTrue(store.startWorkout())

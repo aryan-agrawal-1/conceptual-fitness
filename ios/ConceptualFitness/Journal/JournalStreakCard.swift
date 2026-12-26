@@ -395,7 +395,7 @@ struct JournalStreakHero<Calendar: View>: View {
                     Image(systemName: "flame.fill")
                         .font(.system(size: countSize * 0.62))
                         .foregroundStyle(JournalFirePalette.gold)
-                    Text("\(summary.count)")
+                    Text(String(summary.count))
                         .font(.system(size: countSize, weight: .heavy, design: .rounded))
                     Text("day streak").font(.title3.weight(.bold))
                     if !typeSize.isAccessibilitySize {
@@ -474,7 +474,7 @@ struct JournalStreakMark: View {
                 .symbolEffect(.bounce, value: displayed)
                 .scaleEffect(shown ? 1 : 0.3)
                 .opacity(shown ? 1 : 0)
-            Text("\(displayed)")
+            Text(String(displayed))
                 .font(.system(size: countSize, weight: .heavy, design: .rounded))
                 .contentTransition(.numericText(value: Double(displayed)))
             Text("day streak").font(.title2.weight(.bold))
@@ -483,7 +483,7 @@ struct JournalStreakMark: View {
         .foregroundStyle(.white)
         .multilineTextAlignment(.center)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(celebration.to) day streak. Check-in complete.")
+        .accessibilityLabel("\(String(celebration.to)) day streak. Check-in complete.")
         .accessibilityAddTraits(.isHeader)
         .task {
             guard !reduceMotion else {
