@@ -42,13 +42,13 @@ struct FoodDraft {
     /// What can't be saved. Unlike `problem`, this allows a draft with nothing in it.
     var invalid: String? {
         if let nutrient = Nutrient.allCases.first(where: { !isValid($0) }) {
-            return "\(nutrient.title) needs a number \(Self.range)."
+            return "\(nutrient.title) needs a number from \(Self.range)."
         }
         if cleanName.count > 200 { return "Use a name of up to 200 characters." }
         return nil
     }
 
-    static let range = "from 0 to \(Nutrient.calories.number(maximum))"
+    static let range = "0 to \(Nutrient.calories.number(maximum))"
 
     func isValid(_ nutrient: Nutrient) -> Bool {
         text(nutrient).isEmpty || ProfileInput.decimal(text(nutrient)).map { (0...Self.maximum).contains($0) } == true
@@ -177,7 +177,9 @@ struct FoodEditor: View {
         } label: {
             Text(nutrient.title).accessibilityHidden(true)
             // The keyboard can cover the footer, so the reason also shows here.
-            if !draft.isValid(nutrient) { Text("Enter a number \(FoodDraft.range)") }
+            if !draft.isValid(nutrient) {
+                Text("Use \(FoodDraft.range)").fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }
