@@ -69,7 +69,7 @@ struct NutritionView: View {
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .newFood: LogFoodPage(store: store, date: date)
-            case .food(let log) where log.isImported: FoodDetails(log: log, timezone: store.timezone, hidesNumbers: hidesNumbers)
+            case .food(let log) where log.isImported: FoodDetails(store: store, id: log.id, hidesNumbers: hidesNumbers)
             case .food(let log): FoodEditor(store: store, log: log)
             case .water: WaterEditor(store: store, date: date)
             case .goals: GoalsEditor(store: store, sex: sex)
@@ -169,7 +169,7 @@ struct NutritionView: View {
     private var entries: some View {
         VStack(alignment: .leading, spacing: 10) {
             NutritionSectionTitle(title: JournalDay.title(date, today: store.today))
-            if day.isEmpty {
+            if day.entries.isEmpty {
                 Text("Food and water you log appear here, along with what you log in Google Health or Apple Health.")
                     .secondaryInk(.subheadline)
                     .paddedPanel(16, cornerRadius: 22)
@@ -178,7 +178,10 @@ struct NutritionView: View {
                     ForEach(Array(day.entries.enumerated()), id: \.element.id) { index, entry in
                         if index > 0 { FitnessDivider(leading: 66) }
                         Button { open(entry) } label: {
-                            NutritionEntryRow(entry: entry, timezone: store.timezone, hidesNumbers: hidesNumbers)
+                            NutritionEntryRow(
+                                entry: entry, timezone: store.timezone, hidesNumbers: hidesNumbers,
+                                isDuplicate: day.duplicates[entry.id] != nil
+                            )
                         }
                         .buttonStyle(.pressScale)
                     }
@@ -263,6 +266,7 @@ private struct NutritionEntryRow: View {
     let entry: NutritionEntry
     let timezone: String
     let hidesNumbers: Bool
+    let isDuplicate: Bool
     @Environment(\.profileUnits) private var units
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -280,6 +284,14 @@ private struct NutritionEntryRow: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(HealthTheme.ink)
                 Text(details).secondaryInk(.subheadline)
+                if let note {
+                    HStack(spacing: 5) {
+                        Image(systemName: note.symbol).accessibilityHidden(true)
+                        Text(note.text)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(HealthTheme.ink)
+                }
             }
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -288,7 +300,8 @@ private struct NutritionEntryRow: View {
                     Text(amount ?? "--")
                         .font(.system(.title3, design: .rounded, weight: .bold))
                         .monospacedDigit()
-                        .foregroundStyle(HealthTheme.ink)
+                        .strikethrough(entry.isLeftOut)
+                        .foregroundStyle(entry.isLeftOut ? HealthTheme.secondaryInk : HealthTheme.ink)
                     Text(unit).secondaryInk(.caption)
                 }
                 .accessibilityElement(children: .ignore)
@@ -300,6 +313,11 @@ private struct NutritionEntryRow: View {
         .padding(.vertical, 12)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+
+    private var note: (text: String, symbol: String)? {
+        if entry.isLeftOut { return ("Not counted", "minus.circle") }
+        return isDuplicate ? ("Possible duplicate", "square.on.square") : nil
     }
 
     private var meal: Meal? {

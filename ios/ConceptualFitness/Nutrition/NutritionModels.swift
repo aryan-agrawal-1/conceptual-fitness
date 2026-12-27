@@ -60,7 +60,9 @@ enum Nutrient: CaseIterable, Identifiable {
         }
     }
 
-    var amount: WritableKeyPath<FoodValue, Double?> {
+    var amount: WritableKeyPath<FoodValue, Double?> { path() }
+
+    func path<Amounts: NutrientAmounts>() -> WritableKeyPath<Amounts, Double?> {
         switch self {
         case .calories: \.caloriesKcal
         case .protein: \.proteinG
@@ -113,10 +115,15 @@ protocol NutritionValue: Codable, Equatable {
     var entryDate: String { get }
     var loggedAt: String { get }
     var origin: String { get }
+
+    func applying(_ correction: FoodCorrection) -> Self
 }
 
 extension FoodValue: NutritionValue {}
-extension WaterValue: NutritionValue {}
+extension WaterValue: NutritionValue {
+    /// Imported water can only be left out.
+    func applying(_ correction: FoodCorrection) -> WaterValue { self }
+}
 
 struct NutritionLog<Value: NutritionValue>: Codable, Identifiable, JournalEdit {
     let id: String
@@ -126,6 +133,7 @@ struct NutritionLog<Value: NutritionValue>: Codable, Identifiable, JournalEdit {
     /// The log that counts instead, when the same entry also arrived through another source.
     var copyOf: String?
     var value: Value?
+    var correction: LogCorrection?
 
     var isImported: Bool { value?.origin == "imported" }
 }
@@ -146,13 +154,31 @@ struct NutritionWrite<Value: NutritionValue>: Encodable {
     }
 }
 
+struct CorrectionWrite: Encodable {
+    let id: String
+    let editedAt: String
+    let mutationId: String
+    let value: FoodCorrection?
+
+    init?<Value>(_ log: NutritionLog<Value>?) {
+        guard let log, let correction = log.correction else { return nil }
+        id = log.id
+        editedAt = correction.editedAt
+        mutationId = correction.mutationId
+        value = correction.value
+    }
+}
+
 struct NutritionPush: Encodable {
     let food: [NutritionWrite<FoodValue>]
     let water: [NutritionWrite<WaterValue>]
     let goals: [NutritionGoal]
+    let foodCorrections: [CorrectionWrite]
+    let waterCorrections: [CorrectionWrite]
 
-    var isEmpty: Bool { food.isEmpty && water.isEmpty && goals.isEmpty }
-    var ids: Set<String> { Set(food.map(\.id) + water.map(\.id) + goals.map(\.startDate)) }
+    private var corrections: [CorrectionWrite] { foodCorrections + waterCorrections }
+    var isEmpty: Bool { food.isEmpty && water.isEmpty && goals.isEmpty && corrections.isEmpty }
+    var ids: Set<String> { Set(food.map(\.id) + water.map(\.id) + goals.map(\.startDate) + corrections.map(\.id)) }
 }
 
 enum NutritionChange: Decodable {
@@ -191,6 +217,8 @@ struct NutritionSnapshot: Codable {
     var burned: [String: Double] = [:]
     /// The ids of logs and the start dates of goals.
     var unsent: Set<String> = []
+    /// The ids of imported logs whose corrections are unsent.
+    var unsentCorrections: Set<String> = []
     var cursor = 0
     var hasSynced = false
 
@@ -204,6 +232,7 @@ struct NutritionSnapshot: Codable {
         goals = try container.decodeIfPresent([String: NutritionGoal].self, forKey: .goals) ?? [:]
         burned = try container.decodeIfPresent([String: Double].self, forKey: .burned) ?? [:]
         unsent = try container.decode(Set<String>.self, forKey: .unsent)
+        unsentCorrections = try container.decodeIfPresent(Set<String>.self, forKey: .unsentCorrections) ?? []
         cursor = try container.decode(Int.self, forKey: .cursor)
         hasSynced = try container.decode(Bool.self, forKey: .hasSynced)
     }
@@ -231,6 +260,20 @@ struct NutritionSnapshot: Codable {
         unsent.insert(id)
     }
 
+    mutating func correct<Value>(
+        _ logs: WritableKeyPath<NutritionSnapshot, [String: NutritionLog<Value>]>, id: String,
+        _ change: (inout FoodCorrection) -> Void
+    ) {
+        guard let log = self[keyPath: logs][id], log.isImported else { return }
+        var value = log.correction?.value ?? FoodCorrection()
+        change(&value)
+        self[keyPath: logs][id]?.correction = LogCorrection(
+            editedAt: JournalCoding.stamp(after: log.correction?.editedAt),
+            mutationId: UUID().uuidString.lowercased(), value: value == FoodCorrection() ? nil : value
+        )
+        unsentCorrections.insert(id)
+    }
+
     mutating func merge(_ changes: [NutritionChange]) {
         for change in changes {
             switch change {
@@ -256,14 +299,24 @@ struct NutritionSnapshot: Codable {
             guard remote.supersedes(local) else { return }
             unsent.remove(remote.id)
         }
-        self[keyPath: logs][remote.id] = remote.deleted ? nil : remote
+        var log = remote
+        if unsentCorrections.contains(remote.id), let local = self[keyPath: logs][remote.id]?.correction {
+            if remote.deleted || remote.correction?.supersedes(local) == true {
+                unsentCorrections.remove(remote.id)
+            } else {
+                log.correction = local
+            }
+        }
+        self[keyPath: logs][remote.id] = remote.deleted ? nil : log
     }
 
     func nextPush(limit: Int = 100) -> NutritionPush {
         NutritionPush(
             food: unsent.compactMap { food[$0] }.prefix(limit).map(NutritionWrite.init),
             water: unsent.compactMap { water[$0] }.prefix(limit).map(NutritionWrite.init),
-            goals: Array(unsent.compactMap { goals[$0] }.prefix(limit))
+            goals: Array(unsent.compactMap { goals[$0] }.prefix(limit)),
+            foodCorrections: Array(unsentCorrections.compactMap { CorrectionWrite(food[$0]) }.prefix(limit)),
+            waterCorrections: Array(unsentCorrections.compactMap { CorrectionWrite(water[$0]) }.prefix(limit))
         )
     }
 
@@ -282,6 +335,16 @@ struct NutritionSnapshot: Codable {
             }
             if let goal = goals[id], JournalCoding.instant(goal.editedAt) > now {
                 goals[id]?.editedAt = stamp
+                hasChanged = true
+            }
+        }
+        for id in ids.intersection(unsentCorrections) {
+            if let correction = food[id]?.correction, JournalCoding.instant(correction.editedAt) > now {
+                food[id]?.correction?.editedAt = stamp
+                hasChanged = true
+            }
+            if let correction = water[id]?.correction, JournalCoding.instant(correction.editedAt) > now {
+                water[id]?.correction?.editedAt = stamp
                 hasChanged = true
             }
         }
@@ -306,11 +369,23 @@ enum NutritionEntry: Identifiable {
         case .water(let log): log.value?.loggedAt ?? log.editedAt
         }
     }
+
+    var isLeftOut: Bool {
+        switch self {
+        case .food(let log): log.isLeftOut
+        case .water(let log): log.isLeftOut
+        }
+    }
 }
 
 struct NutritionDay {
     var food: [NutritionLog<FoodValue>] = []
     var water: [NutritionLog<WaterValue>] = []
+    /// Imported logs the person chose not to count. They stay listed so that they can be counted again.
+    var leftOutFood: [NutritionLog<FoodValue>] = []
+    var leftOutWater: [NutritionLog<WaterValue>] = []
+    /// The closest likely duplicate of a food, by id.
+    var duplicates: [String: String] = [:]
 
     var isEmpty: Bool { food.isEmpty && water.isEmpty }
 
@@ -318,9 +393,9 @@ struct NutritionDay {
         water.isEmpty ? nil : water.reduce(0) { $0 + ($1.value?.amountMl ?? 0) }
     }
 
-    /// Food and water together, newest first.
+    /// Food and water together, newest first, including what is left out.
     var entries: [NutritionEntry] {
-        let all: [NutritionEntry] = food.map { .food($0) } + water.map { .water($0) }
+        let all: [NutritionEntry] = (food + leftOutFood).map { .food($0) } + (water + leftOutWater).map { .water($0) }
         let timed: [(entry: NutritionEntry, time: Date)] = all.map { ($0, JournalCoding.instant($0.loggedAt)) }
         return timed
             .sorted { $0.time == $1.time ? $0.entry.id < $1.entry.id : $0.time > $1.time }
@@ -342,15 +417,26 @@ struct NutritionDay {
 
     static func byDate(_ snapshot: NutritionSnapshot) -> [String: NutritionDay] {
         var days: [String: NutritionDay] = [:]
-        for (log, value) in counted(snapshot.food) { days[value.entryDate, default: NutritionDay()].food.append(log) }
-        for (log, value) in counted(snapshot.water) { days[value.entryDate, default: NutritionDay()].water.append(log) }
-        return days
+        for (log, value) in listed(snapshot.food) {
+            let list = log.isLeftOut ? \NutritionDay.leftOutFood : \NutritionDay.food
+            days[value.entryDate, default: NutritionDay()][keyPath: list].append(log)
+        }
+        for (log, value) in listed(snapshot.water) {
+            let list = log.isLeftOut ? \NutritionDay.leftOutWater : \NutritionDay.water
+            days[value.entryDate, default: NutritionDay()][keyPath: list].append(log)
+        }
+        return days.mapValues { day in
+            var day = day
+            day.duplicates = FoodDuplicates.find(in: day.food)
+            return day
+        }
     }
 
-    private static func counted<Value>(
+    private static func listed<Value>(
         _ logs: [String: NutritionLog<Value>]
     ) -> [(NutritionLog<Value>, Value)] {
-        let timed: [(NutritionLog<Value>, Value, Date)] = logs.values.compactMap { log in
+        let timed: [(NutritionLog<Value>, Value, Date)] = logs.values.compactMap { raw in
+            let log = raw.corrected
             guard !log.deleted, log.copyOf == nil, let value = log.value else { return nil }
             return (log, value, JournalCoding.instant(value.loggedAt))
         }

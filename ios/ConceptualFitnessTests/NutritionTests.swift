@@ -4,14 +4,15 @@ import XCTest
 private let day = "2026-12-20"
 
 private func food(_ name: String? = "Soup", on date: String = day, at time: String = "12:30", meal: Meal? = .lunch,
-                  kcal: Double? = nil, protein: Double? = nil, origin: String = "manual") -> FoodValue {
-    FoodValue(entryDate: date, loggedAt: "\(date)T\(time):00.000Z", origin: origin, name: name, meal: meal,
-              caloriesKcal: kcal, proteinG: protein)
+                  kcal: Double? = nil, protein: Double? = nil, origin: String = "manual", source: String? = nil) -> FoodValue {
+    FoodValue(entryDate: date, loggedAt: "\(date)T\(time):00.000Z", origin: source == nil ? origin : "imported", name: name, meal: meal,
+              caloriesKcal: kcal, proteinG: protein, sourceName: source)
 }
 
 private func log(_ id: String, _ value: FoodValue?, copyOf: String? = nil, edited: String = "2026-12-20T13:00:00.000Z",
-                 mutation: String = "m") -> NutritionLog<FoodValue> {
-    NutritionLog(id: id, editedAt: edited, mutationId: mutation, deleted: value == nil, copyOf: copyOf, value: value)
+                 mutation: String = "m", correction: FoodCorrection? = nil) -> NutritionLog<FoodValue> {
+    NutritionLog(id: id, editedAt: edited, mutationId: mutation, deleted: value == nil, copyOf: copyOf, value: value,
+                 correction: correction.map { LogCorrection(editedAt: edited, mutationId: mutation, value: $0) })
 }
 
 final class NutritionDayTests: XCTestCase {
@@ -147,6 +148,87 @@ final class NutritionDayTests: XCTestCase {
     }
 }
 
+final class ImportedFoodTests: XCTestCase {
+    private func duplicates(_ logs: NutritionLog<FoodValue>...) -> [String: String] { FoodDuplicates.find(in: logs) }
+
+    func testTheSameFoodInTwoAppsIsFlaggedOnBoth() {
+        let mine = log("m", food("Bean chilli", at: "12:30", kcal: 600))
+        let theirs = food("Chilli, beans & rice", at: "13:10", meal: nil, kcal: 630, source: "Fitbit")
+        XCTAssertEqual(duplicates(mine, log("f", theirs)), ["m": "f", "f": "m"])
+        XCTAssertEqual(duplicates(log("a", food(at: "12:30", kcal: 600, source: "Lifesum")), log("f", food(at: "12:40", source: "Fitbit"))),
+                       ["a": "f", "f": "a"])
+        XCTAssertEqual(duplicates(mine, log("f", food(nil, at: "19:00", kcal: 600, source: "Fitbit"))), ["m": "f", "f": "m"])
+    }
+
+    func testFoodsThatOnlyLookAlikeAreNotFlagged() {
+        let mine = log("m", food("Soup", at: "12:30", kcal: 300))
+        XCTAssertEqual(duplicates(mine, log("n", food("Soup", at: "12:30", kcal: 300))), [:])
+        XCTAssertEqual(duplicates(log("a", food(kcal: 300, source: "Fitbit")), log("b", food(kcal: 300, source: "Fitbit"))), [:])
+        XCTAssertEqual(duplicates(mine, log("f", food("Soup", kcal: 450, source: "Fitbit"))), [:])
+        XCTAssertEqual(duplicates(mine, log("f", food("Toast", kcal: 300, source: "Fitbit"))), [:])
+        XCTAssertEqual(duplicates(mine, log("f", food("Soup", at: "19:00", meal: .dinner, kcal: 300, source: "Fitbit"))), [:])
+        XCTAssertEqual(duplicates(mine, log("f", food(nil, source: "Fitbit"))), [:])
+        XCTAssertEqual(duplicates(mine, log("f", food(kcal: 300, source: "Fitbit"), correction: FoodCorrection(counts: true))), [:])
+    }
+
+    func testSnacksHoursApartAreNotFlagged() {
+        func apple(at time: String, source: String? = nil) -> FoodValue {
+            food("Apple", at: time, meal: .snack, kcal: 80, source: source)
+        }
+        XCTAssertEqual(duplicates(log("m", apple(at: "23:58")), log("f", apple(at: "16:00", source: "Fitbit"))), [:])
+        XCTAssertEqual(duplicates(log("m", apple(at: "16:30")), log("f", apple(at: "16:00", source: "Fitbit"))), ["m": "f", "f": "m"])
+    }
+
+    func testTheClosestDuplicateIsShown() {
+        let result = duplicates(
+            log("far", food(at: "12:00", kcal: 300)), log("near", food(at: "12:55", kcal: 300)),
+            log("f", food(at: "13:00", kcal: 300, source: "Fitbit"))
+        )
+        XCTAssertEqual(result["f"], "near")
+    }
+
+    func testAFoodLeftOutStaysListedButDoesNotCount() {
+        var snapshot = NutritionSnapshot()
+        snapshot.merge([.food(log("m", food(kcal: 300))),
+                        .food(log("f", food(kcal: 300, source: "Fitbit"), correction: FoodCorrection(counts: false)))])
+        let result = NutritionDay.byDate(snapshot)[day]
+        XCTAssertEqual(result?.total(.calories), 300)
+        XCTAssertEqual(result?.entries.map(\.id).sorted(), ["f", "m"])
+        XCTAssertEqual(result?.duplicates, [:])
+    }
+
+    func testACorrectionKeepsOnlyWhatWasChanged() {
+        var imported = food("Salmon", kcal: 500, protein: 30.123456, source: "Fitbit")
+        var correction = FoodCorrection(counts: true)
+        var draft = FoodDraft(imported)
+        draft.amounts[.calories] = "650"
+        draft.meal = .dinner
+        draft.correct(&correction, of: imported, timezone: "UTC")
+        XCTAssertEqual(correction, FoodCorrection(counts: true, meal: .dinner, caloriesKcal: 650))
+
+        imported.proteinG = 35
+        XCTAssertEqual(imported.applying(correction).proteinG, 35)
+        XCTAssertEqual(imported.applying(correction).caloriesKcal, 650)
+
+        draft = FoodDraft(imported.applying(correction))
+        draft.amounts[.calories] = ""
+        draft.meal = .lunch
+        draft.correct(&correction, of: imported, timezone: "UTC")
+        XCTAssertFalse(correction.changesValues)
+    }
+
+    func testACorrectedTimeMovesTheFoodToItsDay() {
+        let imported = food(source: "Fitbit")
+        var correction = FoodCorrection(), draft = FoodDraft(imported)
+        draft.loggedAt = JournalCoding.instant("2026-12-19T23:30:00Z")
+        draft.correct(&correction, of: imported, timezone: "UTC")
+        XCTAssertEqual(imported.applying(correction).entryDate, "2026-12-19")
+        draft.loggedAt = JournalCoding.instant(imported.loggedAt)
+        draft.correct(&correction, of: imported, timezone: "UTC")
+        XCTAssertEqual(correction, FoodCorrection())
+    }
+}
+
 @MainActor
 private final class FakeNutritionServer {
     var rows: [String: [String: Any]] = [:]
@@ -192,6 +274,15 @@ private final class FakeNutritionServer {
                     continue
                 }
                 save(item.merging(["kind": kind]) { $1 })
+                acknowledged.append(rows[Self.key(item)]!)
+            }
+        }
+        for kind in ["food", "water"] {
+            for item in body["\(kind)_corrections"] ?? [] {
+                uploads.append(item)
+                guard var row = rows[Self.key(item)] else { throw HTTPResponseError(statusCode: 422, code: "not_imported") }
+                row["correction"] = item.filter { $0.key != "id" }
+                save(row)
                 acknowledged.append(rows[Self.key(item)]!)
             }
         }
@@ -344,6 +435,77 @@ final class NutritionStoreTests: XCTestCase {
 
         XCTAssertEqual(calories(store), 620)
         XCTAssertEqual(store.day(day).food.map(\.id), ["apple"])
+    }
+
+    private func importFood(_ id: String = "f", kcal: Double) {
+        var row = server.rows[id] ?? ["kind": "food", "id": id, "deleted": false]
+        row["edited_at"] = "2026-12-20T13:00:00Z"
+        row["mutation_id"] = UUID().uuidString
+        row["value"] = ["entry_date": day, "logged_at": "2026-12-20T12:00:00Z", "origin": "imported", "name": "Chilli",
+                        "calories_kcal": kcal, "protein_g": 20, "source_name": "Fitbit"] as [String: Any]
+        server.save(row)
+    }
+
+    func testACorrectionMadeOfflineSurvivesALaterImportAndSyncs() async throws {
+        let store = makeStore()
+        importFood(kcal: 600)
+        await store.synchronize()
+        server.isOffline = true
+        XCTAssertTrue(store.correctFood("f") { $0.caloriesKcal = 700 })
+        XCTAssertEqual(calories(store), 700)
+        XCTAssertTrue(store.needsRetry)
+        store.stop()
+
+        server.isOffline = false
+        importFood(kcal: 620)
+        let restarted = makeStore()
+        await restarted.synchronize()
+
+        XCTAssertEqual(calories(restarted), 700)
+        XCTAssertEqual(restarted.snapshot.food["f"]?.value?.caloriesKcal, 620)
+        XCTAssertFalse(restarted.needsRetry)
+        let upload = try XCTUnwrap(server.uploads.last)
+        XCTAssertEqual(Set(upload.keys), ["id", "edited_at", "mutation_id", "value"])
+        XCTAssertEqual(upload["value"] as? [String: Double], ["calories_kcal": 700])
+
+        XCTAssertTrue(restarted.correctFood("f") { $0 = FoodCorrection() })
+        await restarted.synchronize()
+        XCTAssertEqual(calories(restarted), 620)
+        XCTAssertNil(server.uploads.last?["value"])
+    }
+
+    func testACorrectionIsDroppedWhenTheImportIsDeleted() async {
+        let store = makeStore()
+        importFood(kcal: 600)
+        await store.synchronize()
+        server.isOffline = true
+        store.correctFood("f") { $0.counts = false }
+        server.isOffline = false
+        server.save(["kind": "food", "id": "f", "deleted": true, "edited_at": "2026-12-20T14:00:00Z", "mutation_id": "d"])
+        await store.synchronize()
+        XCTAssertTrue(store.day(day).entries.isEmpty)
+        XCTAssertFalse(store.needsRetry)
+        XCTAssertTrue(server.uploads.isEmpty)
+    }
+
+    func testADuplicateCanBeLeftOutOrKept() async throws {
+        let store = makeStore()
+        importFood(kcal: 600)
+        await store.synchronize()
+        store.saveFood(food("Chilli", at: "12:10", kcal: 600), id: "m")
+        let mine = try XCTUnwrap(store.snapshot.food["m"])
+        let theirs = try XCTUnwrap(store.duplicate(of: mine))
+        XCTAssertEqual(theirs.id, "f")
+        XCTAssertEqual(calories(store), 1200)
+
+        XCTAssertTrue(store.keepBoth(mine, theirs))
+        XCTAssertNil(store.duplicate(of: mine))
+        XCTAssertEqual(calories(store), 1200)
+        XCTAssertTrue(store.correctFood("f") { $0.counts = false })
+        XCTAssertEqual(calories(store), 600)
+        await store.synchronize()
+        XCTAssertFalse(store.needsRetry)
+        XCTAssertEqual(calories(store), 600)
     }
 
     func testChangesFromAFastClockAreRedatedAndSent() async throws {
