@@ -23,7 +23,9 @@ struct FoodDraft {
         }
     }
 
-    private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var cleanName: String {
+        name.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+    }
 
     private func text(_ nutrient: Nutrient) -> String {
         (amounts[nutrient] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -39,13 +41,17 @@ struct FoodDraft {
 
     /// What can't be saved. Unlike `problem`, this allows a draft with nothing in it.
     var invalid: String? {
-        for nutrient in Nutrient.allCases where !text(nutrient).isEmpty {
-            guard let amount = ProfileInput.decimal(text(nutrient)), (0...Self.maximum).contains(amount) else {
-                return "\(nutrient.title) needs a number from 0 to \(Nutrient.calories.number(Self.maximum))."
-            }
+        if let nutrient = Nutrient.allCases.first(where: { !isValid($0) }) {
+            return "\(nutrient.title) needs a number \(Self.range)."
         }
         if cleanName.count > 200 { return "Use a name of up to 200 characters." }
         return nil
+    }
+
+    static let range = "from 0 to \(Nutrient.calories.number(maximum))"
+
+    func isValid(_ nutrient: Nutrient) -> Bool {
+        text(nutrient).isEmpty || ProfileInput.decimal(text(nutrient)).map { (0...Self.maximum).contains($0) } == true
     }
 
     func value(timezone: String, origin: String = "manual") -> FoodValue {
@@ -99,7 +105,7 @@ struct FoodEditor: View {
         NutritionForm(title: log.isImported ? "Correct food" : "Edit food") {
             if !log.isImported { FoodDuplicateSection(store: store, log: log) }
             Section {
-                TextField(log.isImported ? log.value?.name ?? "Name" : "Name", text: $draft.name)
+                TextField(log.isImported ? log.value?.name ?? "Name" : "Name", text: $draft.name, axis: .vertical)
                     .accessibilityIdentifier("nutrition.name")
                 Picker("Meal", selection: $draft.meal) {
                     ForEach(Meal.allCases) { Text($0.title).tag(Optional($0)) }
@@ -170,6 +176,8 @@ struct FoodEditor: View {
             }
         } label: {
             Text(nutrient.title).accessibilityHidden(true)
+            // The keyboard can cover the footer, so the reason also shows here.
+            if !draft.isValid(nutrient) { Text("Enter a number \(FoodDraft.range)") }
         }
     }
 }

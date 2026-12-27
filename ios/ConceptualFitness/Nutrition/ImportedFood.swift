@@ -111,7 +111,8 @@ struct FoodDuplicates {
 
     private static func isLikely(_ first: Food, _ second: Food) -> Bool {
         guard first.log.isUndecided || second.log.isUndecided, comeFromDifferentApps(first, second) else { return false }
-        let isSameMeal = first.value.meal != nil && first.value.meal == second.value.meal
+        // Snacks happen all day, so only their times can bring them together.
+        let isSameMeal = first.value.meal == second.value.meal && ![nil, .snack].contains(first.value.meal)
         guard isSameMeal || abs(first.time.timeIntervalSince(second.time)) <= nearby else { return false }
         let isUnnamed = first.words.isEmpty || second.words.isEmpty
         guard let calories = first.value.caloriesKcal, let others = second.value.caloriesKcal else {

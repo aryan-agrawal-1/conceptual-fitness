@@ -171,6 +171,14 @@ final class ImportedFoodTests: XCTestCase {
         XCTAssertEqual(duplicates(mine, log("f", food(kcal: 300, source: "Fitbit"), correction: FoodCorrection(counts: true))), [:])
     }
 
+    func testSnacksHoursApartAreNotFlagged() {
+        func apple(at time: String, source: String? = nil) -> FoodValue {
+            food("Apple", at: time, meal: .snack, kcal: 80, source: source)
+        }
+        XCTAssertEqual(duplicates(log("m", apple(at: "23:58")), log("f", apple(at: "16:00", source: "Fitbit"))), [:])
+        XCTAssertEqual(duplicates(log("m", apple(at: "16:30")), log("f", apple(at: "16:00", source: "Fitbit"))), ["m": "f", "f": "m"])
+    }
+
     func testTheClosestDuplicateIsShown() {
         let result = duplicates(
             log("far", food(at: "12:00", kcal: 300)), log("near", food(at: "12:55", kcal: 300)),
