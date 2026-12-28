@@ -12,6 +12,7 @@ struct NutritionView: View {
     @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
     @AppStorage(NutritionSettings.showsDashboardCard) private var showsDashboardCard = true
     @Environment(\.profileUnits) private var units
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedDate: String?
     @State private var sheet: NutritionSheet?
     @State private var heroBehindBar = true
@@ -50,7 +51,7 @@ struct NutritionView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(heroBehindBar ? .dark : nil, for: .navigationBar)
+        .toolbarColorScheme(heroBehindBar ? .dark : colorScheme, for: .navigationBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { sheet = .calendar } label: { barIcon("calendar") }
@@ -86,6 +87,7 @@ struct NutritionView: View {
 
     private func barIcon(_ symbol: String) -> some View {
         Image(systemName: symbol).foregroundStyle(heroBehindBar ? .white : HealthTheme.ink)
+            .environment(\.colorScheme, colorScheme)
     }
 
     private var shadesStatusBar: Bool { heroBehindClock && !isAtTop }
