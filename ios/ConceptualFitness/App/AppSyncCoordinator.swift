@@ -18,6 +18,10 @@ final class AppSyncCoordinator: ObservableObject {
     @Published private(set) var notificationMessage: String?
     @Published private(set) var connection: HealthConnectionStatus?
     @Published private(set) var appleHealthLooksEmpty = false
+    /// Set while the server's upload limit has paused an Apple Health import that continues by itself.
+    @Published private(set) var importResumesAt: Date?
+    private var importResumeTask: Task<Void, Never>?
+    private let uploadAppleHealth: @MainActor (AuthStore, String) async throws -> Void
     private var appleHealthFailedType: String?
     private var accountID: String?
     private var historyRequestRevision = 0
@@ -83,6 +87,7 @@ final class AppSyncCoordinator: ObservableObject {
         let changed = value.activeDevice != connection?.activeDevice || value.status != connection?.status
         connection = value
         guard changed else { return }
+        cancelImportWait()
         lastSyncAt = DashboardFormatters.parseBackendDateTime(value.lastSyncAt)
         failureMessage = nil
         history = nil
@@ -197,8 +202,15 @@ final class AppSyncCoordinator: ObservableObject {
         }
     }
 
-    init(client: DashboardAPIClient, connection: HealthConnectionStatus? = nil) {
+    init(
+        client: DashboardAPIClient,
+        connection: HealthConnectionStatus? = nil,
+        uploadAppleHealth: @escaping @MainActor (AuthStore, String) async throws -> Void = {
+            try await AppleHealthSync.shared.sync(authStore: $0, userID: $1)
+        }
+    ) {
         self.client = client
+        self.uploadAppleHealth = uploadAppleHealth
         self.connection = connection
         self.lastSyncAt = DashboardFormatters.parseBackendDateTime(connection?.lastSyncAt)
     }
@@ -214,6 +226,7 @@ final class AppSyncCoordinator: ObservableObject {
             await runTask.value
             return
         }
+        if let importResumesAt, importResumesAt > Date() { return }
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -267,22 +280,46 @@ final class AppSyncCoordinator: ObservableObject {
 
     private func syncAppleHealth() async {
         guard let authStore = client.authStore, let session = authStore.connectedSession else { return }
+        cancelImportWait()
         isSyncing = true
         failureMessage = nil
         defer { isSyncing = false }
         do {
-            try await AppleHealthSync.shared.sync(authStore: authStore, userID: session.user.id)
+            try await uploadAppleHealth(authStore, session.user.id)
             appleHealthFailedType = nil
             lastSyncAt = Date()
             refreshToken += 1
         } catch AppleHealthSyncError.notConnected {
             _ = try? await authStore.refreshSession()
+        } catch let error as HTTPResponseError where error.statusCode == 429 {
+            if connection?.connectedDevice == .appleWatch {
+                resumeImport(after: max(error.retryAfter ?? 60, 1))
+            }
+            refreshToken += 1
         } catch {
             logFailure("Apple Health sync", error)
             failureMessage = "Apple Health data couldn’t upload. Check your connection and try again."
         }
         appleHealthLooksEmpty = AppleHealthState(userID: session.user.id).samplesReceived == 0
         await checkHistory()
+    }
+
+    /// Uploaded pages are remembered, so the next sync carries on from the first one the server refused.
+    private func resumeImport(after seconds: TimeInterval) {
+        logger.info("Apple Health import paused seconds=\(Int(seconds))")
+        importResumesAt = Date(timeIntervalSinceNow: seconds)
+        importResumeTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.importResumesAt = nil
+            await self.syncIfNeeded()
+        }
+    }
+
+    private func cancelImportWait() {
+        importResumeTask?.cancel()
+        importResumeTask = nil
+        importResumesAt = nil
     }
 
     func profileDidChange() { refreshToken += 1 }

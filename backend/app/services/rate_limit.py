@@ -44,7 +44,13 @@ def enforce_rate_limit(request: Request, limit: RateLimit, *parts: str | None) -
         if count == 1:
             redis.expire(key, limit.window_seconds)
         if count > limit.limit:
-            raise HTTPException(status_code=429, detail="Too many requests")
+            remaining = redis.ttl(key)
+            if remaining < 0:
+                redis.expire(key, limit.window_seconds)
+                remaining = limit.window_seconds
+            raise HTTPException(
+                status_code=429, detail="Too many requests", headers={"Retry-After": str(max(remaining, 1))}
+            )
     except RedisError as exc:
         if settings.app_env == "production":
             raise HTTPException(status_code=503, detail="Rate limiting unavailable") from exc

@@ -119,7 +119,7 @@ struct DashboardView: View {
             }
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 6) {
-                    if syncCoordinator.isSyncing && !isPullRefreshing {
+                    if (syncCoordinator.isSyncing || syncCoordinator.importResumesAt != nil) && !isPullRefreshing {
                         ProgressView()
                             .controlSize(.small)
                             .accessibilityLabel("Syncing health data")
@@ -269,7 +269,7 @@ struct DashboardView: View {
 
             switch loadState {
             case .loaded(let data):
-                DailyBriefCard(data: data, isSyncing: syncCoordinator.isSyncing, isStale: dashboardFailureMessage != nil || syncCoordinator.failureMessage != nil)
+                DailyBriefCard(data: data, isSyncing: syncCoordinator.isSyncing || syncCoordinator.importResumesAt != nil, isStale: dashboardFailureMessage != nil || syncCoordinator.failureMessage != nil)
             case .loading:
                 DailyBriefSkeleton()
             case .failed:
@@ -422,6 +422,7 @@ struct DashboardView: View {
 
     private var lastSyncedTitle: String {
         if syncCoordinator.isSyncing { return "Syncing" }
+        if syncCoordinator.importResumesAt != nil { return "Importing" }
         let syncedAt = loadedData?.lastSyncAt ?? syncCoordinator.lastSyncAt
         return "Synced \(syncedAt.map(DashboardFormatters.lastSyncedTime.string) ?? "--:--")"
     }
