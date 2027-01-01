@@ -94,6 +94,51 @@ final class NutritionLabelTests: XCTestCase {
         XCTAssertEqual(read.amounts, [.calories: 180, .carbs: 35.6, .protein: 6])
     }
 
+    func testTheServingColumnBesideADailyAmountWhenGlareHidesTheFirst() throws {
+        let read = try XCTUnwrap(label([
+            [("Per 100g", 300), ("Per crumpet (55g)", 480), ("Reference intake", 660)],
+            [("Energy", 0), ("97kcal", 490), ("2000kcal", 670)], [("Fat", 0), ("0.4g", 490), ("70g", 670)],
+            [("Carbohydrate", 0), ("19.4g", 490), ("260g", 670)], [("Protein", 0), ("3.3g", 490), ("50g", 670)]
+        ]))
+        XCTAssertEqual(read.weight, 55)
+        XCTAssertEqual(read.amounts, [.calories: 97, .fat: 0.4, .carbs: 19.4, .protein: 3.3])
+    }
+
+    func testTwoColumnsAreToldApartWithoutTheFirstHeader() throws {
+        let read = try XCTUnwrap(label([
+            [("Per crumpet (55g)", 480), ("Reference intake", 660)],
+            [("Energy", 0), ("176kcal", 300), ("97kcal", 480), ("2000kcal", 660)], [("Fat", 0), ("0.8g", 300), ("0.4g", 480), ("70g", 660)],
+            [("Carbohydrate", 0), ("35.3g", 300), ("19.4g", 480), ("260g", 660)], [("Protein", 0), ("6.0g", 300), ("3.3g", 480), ("50g", 660)]
+        ]))
+        XCTAssertEqual(read.weight, 100)
+        XCTAssertEqual(read.amounts, [.calories: 176, .fat: 0.8, .carbs: 35.3, .protein: 6])
+    }
+
+    func testTheHeaderOfAVitaminTableIsNotForTheAmountsAboveIt() throws {
+        let read = try XCTUnwrap(label([
+            [("Per slice (10.5g)", 480)], [("Energy", 0), ("37kcal", 480)], [("Carbohydrate", 0), ("7.1g", 480)],
+            [("Protein", 0), ("1.1g", 480)], [("Typical values", 0), ("Per 100g", 660)], [("Iron", 0), ("20%", 660)]
+        ]))
+        XCTAssertEqual(read.weight, 10.5)
+        XCTAssertEqual(read.amounts, [.calories: 37, .carbs: 7.1, .protein: 1.1])
+    }
+
+    func testTheWeightIsLeftOutWhenTheColumnCannotBeTold() throws {
+        let farFromItsHeader = try XCTUnwrap(label([
+            [("Per 100g", 300)], [("Energy", 0), ("97kcal", 520)], [("Carbohydrate", 0), ("19.4g", 520)], [("Protein", 0), ("3.3g", 520)]
+        ]))
+        XCTAssertNil(farFromItsHeader.weight)
+        let unexplained = try XCTUnwrap(label([
+            [("Per pack (30g)", 480)], [("Energy", 0), ("176kcal", 300), ("97kcal", 480)],
+            [("Carbohydrate", 0), ("35.3g", 300), ("19.4g", 480)], [("Protein", 0), ("6.0g", 300), ("3.3g", 480)]
+        ]))
+        XCTAssertNil(unexplained.weight)
+    }
+
+    func testAnEmptyPictureIsNotALabel() {
+        XCTAssertNil(NutritionLabel([]))
+    }
+
     func testMisreadUnitsArePutRight() throws {
         let read = try XCTUnwrap(label([
             [("per 1009", 300)], [("Energy", 0), ("362kcal", 300)], [("Fat", 0), ("4.29", 300)], [("Protein", 0), ("O.5g", 300)]

@@ -20,11 +20,13 @@ struct NutritionLabel: Hashable {
 
     /// Nil when there is too little to be a nutrition table.
     init?(_ words: [LabelWord]) {
+        guard !words.isEmpty else { return nil }
         let all = LabelRow.rows(of: words)
         let start = all.firstIndex(where: \.listsEnergy).flatMap { energy in all[...energy].lastIndex { $0.per100 != nil } }
         let rows = all[(start ?? 0)...]
-        let per100 = rows.lazy.compactMap(\.per100).first
         let firstNutrient = rows.firstIndex { $0.nutrients.contains { $0.key != nil && !$0.amounts.isEmpty } } ?? 0
+        let lastNutrient = rows.lastIndex { $0.nutrients.contains { $0.key != nil && !$0.amounts.isEmpty } } ?? all.count - 1
+        let per100 = rows[...lastNutrient].lazy.compactMap(\.per100).first
         let weights = all.enumerated().flatMap { index, row in
             row.mentionsServing || (row.mentionsWeight && (firstNutrient - 3..<firstNutrient).contains(index)) ? row.weights : []
         }.filter { $0.value != 100 && (1...1000).contains($0.value) }
@@ -45,8 +47,15 @@ struct NutritionLabel: Hashable {
         let servingColumn = header.flatMap { index in
             all[max(index - 1, 0)...min(index + 1, all.count - 1)].lazy.flatMap(\.weights).first { $0.value == weights.first?.value }
         }
-        let columns = LabelColumns(Array(printed.values) + [kilojoules], under: per100?.x, serving: serving, at: servingColumn?.x)
-        weight = per100 == nil || columns.isForServing ? serving : 100
+        let columns = LabelColumns(
+            Array(printed.values) + [kilojoules], under: per100?.x, serving: serving, at: servingColumn?.x,
+            edge: words.map(\.box.minX).min() ?? 0
+        )
+        weight = switch columns.basis {
+        case .hundred: 100
+        case .serving: serving
+        case .unknown: nil
+        }
         printed[.calories] = calories.first { columns.amount($0) != nil }
         amounts = printed.compactMapValues(columns.amount)
         if let energy = columns.amount(kilojoules) {
@@ -104,51 +113,74 @@ struct NutritionLabel: Hashable {
 
 /// Which printed column to read when a table also lists amounts per serving.
 private struct LabelColumns {
-    private let isFirst: Bool
+    enum Basis {
+        case hundred, serving, unknown
+    }
+
+    private(set) var basis: Basis
+    private var isFirst = true
     private var main: CGFloat?
     private var second: CGFloat?
-    /// True when the column for 100 g was not read, such as when it curves out of view.
-    private(set) var isForServing = false
+    private var serving: Double?
 
-    init(_ lines: [[LabelRow.Amount]], under header: CGFloat?, serving: Double?, at servingHeader: CGFloat?) {
-        let pairs = lines.filter { $0.count == 2 }
-        let isNearest = pairs.filter { line in header.map { abs(line[0].x - $0) <= abs(line[1].x - $0) } ?? true }.count * 2 >= pairs.count
-        isFirst = header == nil ? isNearest : Self.firstIsFor100(pairs, serving: serving) ?? isNearest
-        guard !pairs.isEmpty else {
-            main = header
-            let columns = lines.compactMap(\.first?.x).sorted()
-            if let header, let servingHeader, !columns.isEmpty {
-                let x = columns[columns.count / 2]
-                isForServing = abs(x - servingHeader) < abs(x - header)
-                if isForServing { main = servingHeader }
-            }
+    init(_ lines: [[LabelRow.Amount]], under header: CGFloat?, serving: Double?, at servingHeader: CGFloat?, edge: CGFloat) {
+        basis = header == nil ? .serving : .hundred
+        if let (hundred, other) = Self.matched(lines, serving: serving) {
+            basis = .hundred
+            isFirst = hundred < other
+            (main, second) = (hundred, other)
+            self.serving = serving
             return
         }
-        let first = pairs.map(\.[0].x).sorted()[pairs.count / 2], last = pairs.map(\.[1].x).sorted()[pairs.count / 2]
-        (main, second) = isFirst ? (first, last) : (last, first)
+        let pairs = lines.filter { $0.count == 2 }
+        guard let first = Self.middle(lines.compactMap(\.first?.x)) else { return }
+        if let header, let servingHeader, abs(first - servingHeader) < abs(first - header) {
+            basis = .serving
+            main = first
+            return
+        }
+        guard let left = Self.middle(pairs.map(\.[0].x)), let right = Self.middle(pairs.map(\.[1].x)) else {
+            main = header
+            if let header, abs(first - header) > (header - edge) / 4 { basis = .unknown }
+            return
+        }
+        if header == nil { basis = .unknown }
+        isFirst = pairs.count { line in header.map { abs(line[0].x - $0) <= abs(line[1].x - $0) } ?? true } * 2 >= pairs.count
+        (main, second) = isFirst ? (left, right) : (right, left)
     }
 
-    /// The amounts themselves say which column is which, however the packet bends. Nil when they don't say clearly.
-    private static func firstIsFor100(_ pairs: [[LabelRow.Amount]], serving: Double?) -> Bool? {
+    private static func matched(_ lines: [[LabelRow.Amount]], serving: Double?) -> (hundred: CGFloat, serving: CGFloat)? {
         guard let serving, !(80...125).contains(serving) else { return nil }
-        let expected = log(100 / serving)
-        let votes = pairs.compactMap { line -> Bool? in
-            guard line[0].value > 0, line[1].value > 0 else { return nil }
-            let ratio = log(line[0].value / line[1].value)
-            return min(abs(ratio - expected), abs(ratio + expected)) < 0.15 ? abs(ratio - expected) < abs(ratio + expected) : nil
-        }
-        let first = votes.count { $0 }
-        return votes.count >= 2 && first * 2 != votes.count ? first * 2 > votes.count : nil
+        let lines = lines.map { $0.filter { $0.value > 0 } }.filter { $0.count > 1 }
+        let matches = lines.compactMap { line in pair(in: line, serving: serving).map { (hundred: $0.hundred.x, serving: $0.serving.x) } }
+        let isFirst = matches.count { $0.hundred < $0.serving } * 2 > matches.count
+        let agreeing = matches.filter { ($0.hundred < $0.serving) == isFirst }
+        guard agreeing.count >= 2, agreeing.count * 2 >= lines.count,
+              let hundred = middle(agreeing.map(\.hundred)), let other = middle(agreeing.map(\.serving)) else { return nil }
+        return (hundred, other)
     }
+
+    private static func pair(in line: [LabelRow.Amount], serving: Double) -> (hundred: LabelRow.Amount, serving: LabelRow.Amount)? {
+        let expected = log(100 / serving)
+        return zip(line, line.dropFirst()).lazy.compactMap { left, right in
+            guard left.value > 0, right.value > 0 else { return nil }
+            let ratio = log(left.value / right.value), rounding = 0.03 + 0.05 / min(left.value, right.value)
+            if abs(ratio - expected) < rounding { return (left, right) }
+            return abs(ratio + expected) < rounding ? (right, left) : nil
+        }.first
+    }
+
+    private static func middle(_ values: [CGFloat]) -> CGFloat? { values.isEmpty ? nil : values.sorted()[values.count / 2] }
 
     func amount(_ line: [LabelRow.Amount]) -> Double? {
-        if line.count == 2 { return line[isFirst ? 0 : 1].value }
+        if let serving, let pair = Self.pair(in: line, serving: serving) { return pair.hundred.value }
         guard let main, let closest = line.min(by: { abs($0.x - main) < abs($1.x - main) }) else { return line.first?.value }
-        if let second, abs(closest.x - second) < abs(closest.x - main) { return nil }
-        return closest.value
+        let likely = line.count == 2 && second != nil ? line[isFirst ? 0 : 1] : closest
+        if line.count != 2 || serving != nil, let second, abs(likely.x - second) < abs(likely.x - main) { return nil }
+        return likely.value
     }
 
-    func other(_ line: [LabelRow.Amount]) -> Double? { line.count == 2 ? line[isFirst ? 1 : 0].value : nil }
+    func other(_ line: [LabelRow.Amount]) -> Double? { line.count == 2 && second != nil ? line[isFirst ? 1 : 0].value : nil }
 }
 
 /// One printed line, with its amounts sorted by the nutrient named before them.
