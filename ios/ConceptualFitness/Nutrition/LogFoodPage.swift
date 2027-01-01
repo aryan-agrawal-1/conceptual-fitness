@@ -42,6 +42,7 @@ struct LogFoodPage: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 16)
             }
+            .keepsDragsFromTapping()
             .safeAreaInset(edge: .top, spacing: 0) { if !typeSize.isAccessibilitySize { header } }
             .safeAreaInset(edge: .bottom) { shortcuts }
             .ignoresSafeArea(.container, edges: .top)
@@ -186,7 +187,7 @@ struct LogFoodPage: View {
         if !foods.isEmpty {
             VStack(spacing: 0) {
                 layout {
-                    Button { withAnimation(.smooth(duration: 0.3)) { showsDayBefore.toggle() } } label: {
+                    ScrollSafeButton { withAnimation(.smooth(duration: 0.3)) { showsDayBefore.toggle() } } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(moment.isToday ? "Same as yesterday’s \(meal.phrase)" : "Same as the day before")
@@ -216,7 +217,7 @@ struct LogFoodPage: View {
                             .foregroundStyle(NutritionPalette.accent)
                             .frame(minHeight: 44)
                     } else {
-                        Button { missing.forEach { add($0) } } label: {
+                        ScrollSafeButton { missing.forEach { add($0) } } label: {
                             Text(missing.count < foods.count ? "Add rest" : foods.count == 1 ? "Add" : "Add all")
                                 .font(.system(.subheadline, design: .rounded, weight: .bold))
                                 .foregroundStyle(HealthTheme.inverseInk)
@@ -510,7 +511,7 @@ struct LogFoodRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Button(action: edit) {
+            ScrollSafeButton(action: edit) {
                 HStack(spacing: 14) {
                     FoodGlass(food: food, hidesNumbers: hidesNumbers)
                     VStack(alignment: .leading, spacing: 1) {
@@ -548,7 +549,7 @@ struct LogFoodRow: View {
     }
 
     private func button(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        ScrollSafeButton(action: action) {
             Image(systemName: symbol)
                 .font(.body.weight(.bold))
                 .frame(width: 44, height: 44)

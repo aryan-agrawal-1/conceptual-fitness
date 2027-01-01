@@ -46,6 +46,7 @@ struct FoodSearchPage: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
         }
+        .keepsDragsFromTapping()
         .scrollDismissesKeyboard(.interactively)
         .background { AppBackground() }
         .safeAreaInset(edge: .bottom) {
@@ -204,7 +205,7 @@ private struct FoundFoodRow: View {
     let open: () -> Void
 
     var body: some View {
-        Button(action: open) {
+        ScrollSafeButton(action: open) {
             HStack(spacing: 14) {
                 FoodGlass(food: food.value(grams: 100), hidesNumbers: hidesNumbers)
                 VStack(alignment: .leading, spacing: 1) {

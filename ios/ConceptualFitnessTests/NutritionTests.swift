@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import ConceptualFitness
 
@@ -730,6 +731,16 @@ final class FoodCatalogueTests: XCTestCase {
         XCTAssertEqual(doubled?.name, "Baked beans")
         XCTAssertEqual(doubled?.fatG, 0.5)
         XCTAssertNil(doubled?.caloriesKcal)
+    }
+
+    @MainActor func testADragThatEndsOnAButtonIsNotATap() {
+        let filter = DragFilter()
+        var taps = 0
+        for (phase, expected) in [(ScrollPhase.idle, 1), (.tracking, 2), (.interacting, 2), (.decelerating, 2), (.tracking, 3), (.idle, 4)] {
+            filter.follow(phase)
+            filter.tap { taps += 1 }
+            XCTAssertEqual(taps, expected, "\(phase)")
+        }
     }
 
     func testSavingALoggedFoodKeepsLongDecimals() {
