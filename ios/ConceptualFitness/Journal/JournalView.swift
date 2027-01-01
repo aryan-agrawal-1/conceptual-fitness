@@ -17,9 +17,11 @@ struct JournalView: View {
     @State private var selection: JournalEditorSelection?
     @State private var checkIn: JournalCheckInSelection?
     @State private var choosingDate = false
+    @State private var choiceCount = 0
     @State private var othersExpanded: Bool?
     @State private var fireBehindToolbar = true
     @State private var fireBehindScrollEdge = true
+    private static let sideInset: CGFloat = 16
     private var day: String { selectedDay ?? store.today }
     private var dayIndex: JournalDayIndex { store.dayIndex }
     private var isReady: Bool { store.snapshot.catalogue != nil && store.timezone != nil }
@@ -48,7 +50,7 @@ struct JournalView: View {
                         loadingState
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, Self.sideInset)
                 .padding(.bottom, 24)
             }
             .hidesTopScrollEdge(fireBehindScrollEdge)
@@ -68,6 +70,7 @@ struct JournalView: View {
             JournalCalendarView(store: store, selectedDay: day) { chosen in
                 selectedDay = chosen
                 othersExpanded = nil
+                choiceCount += 1
             }
         }
         .sheet(item: $checkIn) { JournalCheckInView(store: store, reminders: reminders, day: $0.day) }
@@ -105,31 +108,25 @@ struct JournalView: View {
 
     private var weekStrip: some View {
         let index = dayIndex
-        return HStack(spacing: 4) {
-            ForEach(JournalDay.week(endingOn: store.today)) { item in
-                let selected = item.id == day
-                Button { selectedDay = item.id; othersExpanded = nil } label: {
-                    VStack(spacing: 2) {
-                        Text(item.letter).font(.caption2.weight(.medium))
-                        Text(item.number).font(.system(.subheadline, design: .rounded, weight: .bold))
-                        weekMark(index.status(item.id))
-                    }
-                    .padding(.vertical, 3)
-                    .foregroundStyle(.primary.opacity(selected ? 1 : 0.75))
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.ultraThinMaterial))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(JournalDay.title(item.id, today: store.today))
-                .accessibilityValue(index.accessibilityValue(item.id))
-                .accessibilityAddTraits(selected ? .isSelected : [])
+        return WeekStrip(today: store.today, selected: day, choiceCount: choiceCount, sideInset: Self.sideInset) {
+            selectedDay = $0
+            othersExpanded = nil
+        } spokenValue: {
+            index.accessibilityValue($0)
+        } label: { item, isSelected in
+            VStack(spacing: 2) {
+                Text(item.letter).font(.caption2.weight(.medium))
+                Text(item.number).font(.system(.subheadline, design: .rounded, weight: .bold))
+                weekMark(index.status(item.id))
+            }
+            .padding(.vertical, 3)
+            .foregroundStyle(.primary.opacity(isSelected ? 1 : 0.75))
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.ultraThinMaterial))
             }
         }
-        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
     @ViewBuilder private func weekMark(_ status: JournalDayStatus) -> some View {

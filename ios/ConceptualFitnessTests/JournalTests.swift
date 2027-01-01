@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import ConceptualFitness
 
@@ -616,6 +617,76 @@ final class JournalDailyListTests: XCTestCase {
         XCTAssertEqual(JournalDay.title("2026-11-02", today: "2026-11-02"), "Today")
         XCTAssertEqual(JournalDay.title("2026-11-01", today: "2026-11-02"), "Yesterday")
         XCTAssertNotEqual(JournalDay.title("2026-10-20", today: "2026-11-02"), "Today")
+    }
+
+    func testWeeksAreCountedBackFromToday() {
+        let today = "2026-11-02"
+        XCTAssertEqual(JournalDay.weeksAgo(today, today: today), 0)
+        XCTAssertEqual(JournalDay.weeksAgo("2026-10-27", today: today), 0)
+        XCTAssertEqual(JournalDay.weeksAgo("2026-10-26", today: today), 1)
+        XCTAssertEqual(JournalDay.weeksAgo("2025-11-02", today: today), 52)
+        XCTAssertEqual(JournalDay.weeksAgo("2026-11-03", today: today), 0)
+    }
+}
+
+@MainActor
+final class WeekStripTests: XCTestCase {
+    private let today = "2026-11-02"
+    private let width: CGFloat = 390
+
+    private func strip(selected: String) -> some View {
+        WeekStrip(today: today, selected: selected, choiceCount: 0, sideInset: 0, choose: { _ in }, spokenValue: { $0 }) { item, _ in
+            Text(item.number).frame(maxWidth: .infinity, minHeight: 48)
+        }
+        .frame(width: width)
+    }
+
+    private func show(_ controller: UIViewController) throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: width, height: 200)
+        window.rootViewController = controller
+        window.isHidden = false
+        return window
+    }
+
+    private func scrollView(in view: UIView) -> UIScrollView? {
+        view as? UIScrollView ?? view.subviews.lazy.compactMap(scrollView).first
+    }
+
+    /// Waits for the strip to rest the given number of weeks before the week that ends today.
+    private func waitForWeek(_ weeksAgo: Int, in window: UIWindow, line: UInt = #line) async throws {
+        var distance: CGFloat?
+        for _ in 0..<60 {
+            window.layoutIfNeeded()
+            if let scroll = scrollView(in: window), scroll.contentSize.width > width {
+                distance = (scroll.contentSize.width - width - scroll.contentOffset.x) / width
+                if let distance, abs(distance - CGFloat(weeksAgo)) < 0.01 { return }
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Showing \(distance.map { "\($0)" } ?? "no") weeks ago, not \(weeksAgo)", line: line)
+    }
+
+    func testStripShowsTheWeekOfTheChosenDay() async throws {
+        let host = UIHostingController(rootView: strip(selected: today))
+        let window = try show(host)
+        defer { window.isHidden = true }
+
+        try await waitForWeek(0, in: window)
+        host.rootView = strip(selected: "2026-10-12")
+        try await waitForWeek(3, in: window)
+        host.rootView = strip(selected: "2010-01-01")
+        try await waitForWeek(JournalDay.weeksAgo("2010-01-01", today: today), in: window)
+        host.rootView = strip(selected: today)
+        try await waitForWeek(0, in: window)
+    }
+
+    func testStripOpensOnAnEarlierWeek() async throws {
+        let window = try show(UIHostingController(rootView: strip(selected: "2026-10-12")))
+        defer { window.isHidden = true }
+
+        try await waitForWeek(3, in: window)
     }
 }
 
