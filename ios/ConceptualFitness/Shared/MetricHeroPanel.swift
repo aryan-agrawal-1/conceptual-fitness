@@ -1,8 +1,7 @@
 import SwiftUI
 
 struct MetricHeroPanel: View {
-    let eyebrow: String
-    let headline: String
+    var headline: String?
     let value: String?
     let unit: String
     let caption: String
@@ -22,10 +21,6 @@ struct MetricHeroPanel: View {
         VStack(alignment: .leading, spacing: 14) {
             AdaptiveStack(spacing: 14, largeSpacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(eyebrow)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(HealthTheme.secondaryInk)
-                        .lineLimit(1)
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(value ?? "--")
                             .scaledNumberFont(44, relativeTo: .largeTitle)
@@ -39,13 +34,15 @@ struct MetricHeroPanel: View {
                     }
                     .lineLimit(1)
                     .minimumScaleFactor(0.58)
-                    Text(headline)
-                        .font(.footnote.weight(.bold))
-                        .foregroundStyle(accent.forText)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(accent.opacity(0.14), in: Capsule())
-                        .lineLimit(1)
+                    if let headline {
+                        Text(headline)
+                            .font(.footnote.weight(.bold))
+                            .foregroundStyle(accent.forText)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(accent.opacity(0.14), in: Capsule())
+                            .lineLimit(1)
+                    }
                     if !caption.isEmpty, caption != "--" {
                         Text(caption)
                             .font(.footnote)
@@ -55,7 +52,7 @@ struct MetricHeroPanel: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(accessibilityLabel ?? "\(headline), \(value ?? "no value") \(unit)")
+                .accessibilityLabel(accessibilityLabel ?? "\(headline.map { "\($0), " } ?? "")\(value ?? "no value") \(unit)")
 
                 if !isLarge { Spacer(minLength: 8) }
 

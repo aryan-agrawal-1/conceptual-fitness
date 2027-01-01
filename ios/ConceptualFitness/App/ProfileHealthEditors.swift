@@ -24,29 +24,27 @@ struct ProfileBodyEditor: View {
             measurementSection("Height", value: profile.heightCm.map { "\(ProfileInput.number(units.height($0))) \(units.heightSymbol)" }, provenance: profile.heightProvenance, preference: $heightSource)
             measurementSection("Weight", value: profile.weightKg.map(units.massText), provenance: profile.weightProvenance, preference: $weightSource)
             Section {
-                TextField("New height (\(units.heightSymbol))", text: $height).keyboardType(.decimalPad)
+                TextField("Height (\(units.heightSymbol))", text: $height).keyboardType(.decimalPad)
                     .onChange(of: height) { _, value in if !value.isEmpty { heightSource = "manual" } }
-                TextField("New weight (\(units.massSymbol))", text: $weight).keyboardType(.decimalPad)
+                TextField("Weight (\(units.massSymbol))", text: $weight).keyboardType(.decimalPad)
                     .onChange(of: weight) { _, value in if !value.isEmpty { weightSource = "manual" } }
-            } header: { Text("Add manual measurements") } footer: {
-                Text("Leave either field blank to keep its records. New measurements are recorded now. Entering a value selects Manual as its preferred source; you can change that selection before saving.")
-            }
+            } header: { Text("Add manually") }
         }
     }
 
     private func measurementSection(_ title: String, value: String?, provenance: ProfileProvenance, preference: Binding<String>) -> some View {
         Section(title) {
-            LabeledContent("Current value", value: value ?? "Not set")
+            LabeledContent("Current", value: value ?? "Not set")
             Picker("Preferred source", selection: preference) {
                 Text("Connected device").tag("device")
                 Text("Manual").tag("manual")
             }
             .accessibilityLabel("\(title) preferred source")
-            LabeledContent("Active source", value: provenance.activeSource?.displayTitle ?? "No matching source record")
-            LabeledContent("Measured", value: DashboardFormatters.parseBackendDateTime(provenance.updatedAt)?.formatted(date: .abbreviated, time: .shortened) ?? "Timestamp unavailable")
-            if provenance.activeSource == nil {
-                Text(value == nil ? "Add a manual value or sync a measurement from your connected device." : "This is a saved profile value. The selected source has no matching measurement yet.")
-                    .secondaryNote()
+            if let source = provenance.activeSource {
+                LabeledContent("Active source", value: source.displayTitle)
+            }
+            if let measured = DashboardFormatters.parseBackendDateTime(provenance.updatedAt) {
+                LabeledContent("Measured", value: measured.formatted(date: .abbreviated, time: .shortened))
             }
         }
     }
@@ -94,28 +92,24 @@ struct ProfileWeatherEditor: View {
         }) {
             Section {
                 Toggle("Weather on dashboard", isOn: $weatherEnabled)
-                Text("Uses local weather for the dashboard background. When weather or location is unavailable, the dashboard uses its plain background.")
-                    .secondaryNote()
             }
-            Section("Location permission") {
-                LabeledContent("iOS permission", value: permissionTitle)
+            Section {
+                LabeledContent("Location permission", value: permissionTitle)
                 if location.authorizationStatus == .notDetermined {
                     Button("Allow location") { location.requestLocation() }
                 } else {
                     Button("Open iOS Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
                 }
-                Text("Turning weather off does not revoke iOS permission. Change permission in Settings. Choose your health-data timezone in Personal details.")
-                    .secondaryNote()
             }
         }
     }
 
     private var permissionTitle: String {
         switch location.authorizationStatus {
-        case .authorizedAlways: "Always allowed"
-        case .authorizedWhenInUse: "Allowed while using the app"
-        case .denied: "Denied — change in Settings"
-        case .restricted: "Restricted by iOS"
+        case .authorizedAlways: "Always"
+        case .authorizedWhenInUse: "While using the app"
+        case .denied: "Denied"
+        case .restricted: "Restricted"
         case .notDetermined: "Not requested"
         @unknown default: "Unavailable"
         }

@@ -43,14 +43,14 @@ struct JournalStreak: Equatable {
     static func dayNote(day: String, today: String, completion: JournalCompletionData?, isCompleted: Bool) -> String? {
         let late = completion.map(JournalCheckIn.isLate) == true
         if isCompleted {
-            return late ? "Completed after its deadline, so this day doesn’t count toward your streak." : nil
+            return late ? "Doesn’t count toward your streak." : nil
         }
         if completion != nil {
             let streakEffect = late ? "It doesn’t count toward your streak." : "Your streak isn’t affected."
-            return "This day fell below five answers. Complete it again when you’re ready. \(streakEffect)"
+            return "Below five answers. \(streakEffect)"
         }
         guard day < JournalDay.previous(today) else { return nil }
-        return "You’re editing a past day. Completing it now won’t restore a streak."
+        return "Completing this day won’t restore a streak."
     }
 }
 
@@ -63,7 +63,7 @@ struct JournalStreakSummary: Equatable {
 
     let count: Int
     let headline: String?
-    let message: String
+    let message: String?
     let answeredToday: Int
     let action: Action?
 
@@ -94,15 +94,15 @@ struct JournalStreakSummary: Equatable {
         self.action = action
         headline = streak.current > 0 ? nil : streak.longest > 0 ? "Light it back up" : "Light your first streak"
         if streak.endsTonight {
-            message = "Your \(streak.current)-day streak ends at midnight. Don’t lose it!"
+            message = "Ends at midnight. Don’t lose it!"
         } else if streak.current == 0 {
-            message = streak.longest > 0 ? "Check in to start a new streak." : "Check in to get your fire going."
+            message = nil
         } else if action?.day == yesterday && streak.openDays.contains(yesterday) {
             message = "Yesterday still counts until midnight."
         } else if index.isCompleted(today) {
             message = "You’re on fire. See you tomorrow."
         } else {
-            message = "Don’t lose your \(streak.current)-day streak. Check in today."
+            message = nil
         }
     }
 }

@@ -106,8 +106,6 @@ struct WorkoutEditorView: View {
                     }
                 }
             }
-        } message: {
-            Text(discardConfirmationMessage)
         }
         .task { await store.prepareExerciseDetails() }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
@@ -146,21 +144,13 @@ struct WorkoutEditorView: View {
         isEditingExisting ? "Discard changes" : "Discard workout"
     }
 
-    private var discardConfirmationMessage: String {
-        isEditingExisting
-            ? "Your unsaved edits will be removed. The original workout will remain in your history."
-            : "This workout and its local draft will be removed."
-    }
-
     private func workoutStatus(_ draft: LocalWorkoutDraft) -> some View {
         let total = draft.exercises.reduce(0) { $0 + $1.sets.count }
         let exercises = FitnessNumber.counted(draft.exercises.count, "exercise")
         return HStack {
             Text("\(exercises) · \(draft.completedSetCount) of \(total) sets")
             Spacer()
-            if draft.isRetrospective {
-                Text("Changes stay local")
-            } else {
+            if !draft.isRetrospective {
                 switch store.draftStatus {
                 case .syncing: Text("Syncing")
                 case .waiting: Text("Waiting to sync")
@@ -247,8 +237,10 @@ private struct ExerciseLogCard: View, Equatable {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(exercise.name)
                         .font(.body.weight(.semibold))
-                    Text(subtitle)
-                        .secondaryInk(.footnote)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .secondaryInk(.footnote)
+                    }
                 }
                 Spacer()
                 Menu {
@@ -350,23 +342,10 @@ private struct ExerciseLogCard: View, Equatable {
     }
 
     private var subtitle: String {
-        let parts = [exercise.primaryMuscles.first, exercise.equipment]
+        [exercise.primaryMuscles.first, exercise.equipment]
             .compactMap { $0?.replacingOccurrences(of: "_", with: " ").capitalized }
             .filter { !$0.isEmpty }
-        return parts.isEmpty ? schemaDescription : parts.joined(separator: " · ")
-    }
-
-    private var schemaDescription: String {
-        let reps = exercise.isUnilateral ? "Reps per side" : "Reps"
-        switch exercise.measurementSchema {
-        case "assisted_reps": return "\(reps) · assistance in \(units.massSymbol)"
-        case "bodyweight_reps": return "\(reps) · optional added load"
-        case "duration": return "Timed hold"
-        case "duration_load": return "Time · load"
-        case "carry", "cardio": return "Distance · time"
-        default:
-            return exercise.recordsPerImplement ? "\(reps) · \(units.massSymbol) per dumbbell" : "\(reps) · total load"
-        }
+            .joined(separator: " · ")
     }
 
     private var loadHeader: String {
@@ -796,20 +775,18 @@ private struct FinishWorkoutSheet: View {
             ZStack {
                 AppBackground()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 16) {
                         summaryCard
-                        SectionTitle(title: "Optional", top: 8)
                         VStack(spacing: 0) {
                             effortRow
                             FitnessDivider()
-                            TextField("Workout notes", text: notes, axis: .vertical)
+                            TextField("Notes", text: notes, axis: .vertical)
                                 .lineLimit(2...7)
                                 .padding(.vertical, 14)
                         }
                         .padding(.horizontal, 16)
                         .panelSurface(cornerRadius: 22)
 
-                        SectionTitle(title: "Routine", top: 8)
                         VStack(spacing: 0) {
                             if let routine = store.sourceRoutine {
                                 Toggle("Update \(routine.name)", isOn: $updateSavedRoutine)
@@ -830,16 +807,12 @@ private struct FinishWorkoutSheet: View {
                         .tint(HealthTheme.color(for: .positive))
                         .padding(.horizontal, 16)
                         .panelSurface(cornerRadius: 22)
-                        Text("Routines keep this exercise order and your latest sets.")
-                            .secondaryInk(.footnote)
-                            .padding(.horizontal, 4)
 
                         if let errorMessage {
                             Text(errorMessage)
                                 .font(.footnote.weight(.medium))
                                 .foregroundStyle(HealthTheme.color(for: .risk))
                                 .padding(.horizontal, 4)
-                                .padding(.top, 4)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -1008,7 +981,7 @@ private struct FinishWorkoutSheet: View {
             dismiss()
             onFinished()
         } catch {
-            errorMessage = "Saved offline. Keep this screen open and try again when the backend is available."
+            errorMessage = "Saved on this device. Try again when you’re online."
         }
     }
 

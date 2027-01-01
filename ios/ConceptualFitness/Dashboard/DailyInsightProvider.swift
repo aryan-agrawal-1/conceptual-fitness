@@ -75,11 +75,11 @@ struct DailyInsightProvider {
     func missingScoreBrief(for snapshot: DashboardSnapshot) -> String? {
         switch (snapshot.scores.sleep?.value, snapshot.scores.readiness?.value) {
         case (nil, nil):
-            return "Your sleep and readiness scores aren’t available yet, so today’s brief can’t assess your sleep quality or recovery."
+            return "Your sleep and readiness scores aren’t available yet."
         case (nil, _):
-            return "Your sleep score isn’t available yet, so today’s brief can’t assess your sleep quality."
+            return "Your sleep score isn’t available yet."
         case (_, nil):
-            return "Your readiness score isn’t available yet, so today’s brief can’t assess your recovery."
+            return "Your readiness score isn’t available yet."
         default:
             return nil
         }

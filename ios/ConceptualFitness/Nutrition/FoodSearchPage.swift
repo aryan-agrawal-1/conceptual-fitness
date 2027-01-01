@@ -35,12 +35,12 @@ struct FoodSearchPage: View {
                         FoodPanel(foods: foods, row: row)
                     }
                 }
-                if name.isEmpty {
-                    if foods.isEmpty { note("Search for any food, or for something you’ve logged before.") }
-                } else if searched.isEmpty {
-                    searchButton
-                } else {
-                    AllFoodsSection(results: results, hidesNumbers: hidesNumbers, open: open)
+                if !name.isEmpty {
+                    if searched.isEmpty {
+                        searchButton
+                    } else {
+                        AllFoodsSection(results: results, hidesNumbers: hidesNumbers, open: open)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -73,10 +73,6 @@ struct FoodSearchPage: View {
         guard !searched.isEmpty else { return }
         searched = ""
         results.clear()
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text).secondaryInk(.subheadline).padding(.horizontal, 4)
     }
 
     private var searchButton: some View {
@@ -192,10 +188,10 @@ private struct AllFoodsSection: View {
 enum FoodSearchFailure {
     /// `missing` names the foods that are left out when only one source failed.
     static func message(for error: any Error, missing: String? = nil) -> String {
-        if (error as? URLError)?.code == .notConnectedToInternet { return "You’re offline. Connect to search for foods." }
-        if InsightsConnection.status(error) == 429 { return "That’s a lot of searches. Wait a minute, then try again." }
-        return missing.map { "\($0) couldn’t load, so they’re missing here." }
-            ?? "Search isn’t working right now. Try again, or add the food yourself."
+        if (error as? URLError)?.code == .notConnectedToInternet { return "You’re offline." }
+        if InsightsConnection.status(error) == 429 { return "Too many searches. Try again in a minute." }
+        return missing.map { "\($0) couldn’t load." }
+            ?? "Search isn’t working right now."
     }
 }
 
@@ -405,7 +401,7 @@ struct FoundFoodPage<Extra: View>: View {
                         .accessibilityElement(children: .combine)
                     } else if loadFailed {
                         VStack(alignment: .leading, spacing: 0) {
-                            Text("Portion sizes couldn’t load. You can still enter an amount in \(food.unit).").secondaryInk(.footnote)
+                            Text("Portion sizes couldn’t load.").secondaryInk(.footnote)
                             Button("Retry") { Task { await load() } }
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(HealthTheme.ink)
@@ -580,8 +576,7 @@ struct FoundFoodPage<Extra: View>: View {
     @ViewBuilder private var credit: some View {
         switch food.id {
         case .usda: Text("From USDA FoodData Central")
-        case .label: Text("Read from the label")
-        case .logged: EmptyView()
+        case .label, .logged: EmptyView()
         case .openFoodFacts(let barcode): OpenFoodFactsCredit(link: OpenFoodFacts.productPage(barcode))
         }
     }

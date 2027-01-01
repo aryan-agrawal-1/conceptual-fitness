@@ -16,13 +16,12 @@ final class DataSourceTests: XCTestCase {
         XCTAssertFalse(DataSourceDevice.allCases.map(\.detail).joined().contains("HealthKit"))
     }
 
-    func testSwitchCopyNamesBothDevicesAndKeepsHistory() {
-        let copy = DeviceSwitchCopy.confirmation(from: .fitbit, to: .appleWatch)
+    func testSwitchCopyNamesTheOldDeviceAndKeepsHistory() {
+        let copy = DeviceSwitchCopy.confirmation(from: .fitbit)
 
         XCTAssertTrue(copy.hasPrefix("Fitbit imports will stop"))
         XCTAssertTrue(copy.contains("Your history stays."))
-        XCTAssertTrue(copy.contains("Apple Watch measures differently"))
-        XCTAssertFalse(DeviceSwitchCopy.confirmation(from: .appleWatch, to: .fitbit).contains("access"))
+        XCTAssertFalse(DeviceSwitchCopy.confirmation(from: .appleWatch).contains("access"))
     }
 
     @MainActor

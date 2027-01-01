@@ -22,7 +22,6 @@ struct RestingHeartRateDetailView: View {
             dataName: "resting heart rate",
             unit: "bpm",
             spokenUnit: "beats per minute",
-            eyebrow: "Your recovery",
             accent: HealthTheme.color(for: .heart),
             headline: {
                 metricRelationText(
@@ -51,14 +50,7 @@ struct RestingHeartRateDetailView: View {
             status: { relations.status(for: $0.comparison) },
             markColor: { _ in .red },
             legend: relations.legend,
-            explanation: MetricExplanationPanel(
-                title: "What Resting HR Means",
-                systemImage: "heart.fill",
-                paragraphs: [
-                    "Resting heart rate is your heart rate at rest.",
-                    "Elevated resting HR can show up with stress, poor sleep, illness, dehydration, alcohol, or unusual training load."
-                ]
-            ),
+            explanation: "Stress, poor sleep, illness, dehydration, alcohol or unusual training load can raise it.",
             context: BaselineMetricContext(
                 title: "Recovery context",
                 systemImage: "waveform.path.ecg",

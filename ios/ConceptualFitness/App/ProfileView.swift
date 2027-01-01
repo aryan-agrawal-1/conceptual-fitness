@@ -32,9 +32,6 @@ struct ProfileView: View {
             if let message = store.loadError {
                 Section {
                     Text(message)
-                    if store.profile != nil {
-                        Text("Showing the last loaded details.").font(.footnote).foregroundStyle(HealthTheme.secondaryInk)
-                    }
                     Button("Try again") { Task { await store.load() } }
                         .disabled(store.isLoading)
                 }
@@ -109,8 +106,6 @@ struct ProfileView: View {
         .confirmationDialog("Sign out of this device?", isPresented: $confirmsSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { Task { await authStore.signOut() } }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Your account and saved health data will remain available when you sign in again.")
         }
     }
 
@@ -248,20 +243,19 @@ private struct ProfilePrivacyView: View {
     var body: some View {
         Form {
             Section("Your health data") {
-                Text("Apple Health and Fitbit access are read-only. Disconnecting stops future imports; it does not erase records already saved in your account.")
-                Text("Your account stores imported health data, food and water, workouts, journal entries, derived scores, and your profile preferences. Your food, water, daily briefs and unfinished workout drafts may also be stored on this device. Daily notes sync to your account and are encrypted when stored on the server.")
+                Text("Access to Apple Health and Fitbit is read-only. Disconnecting stops imports but keeps saved records.")
+                Text("Your account stores imported health data, food and water, workouts, journal entries, scores and profile preferences. Food, water, daily briefs and unfinished workouts may also be stored on this device. Daily notes are encrypted on the server.")
             }
             Section("Food search and scanning") {
-                Text("Searching for a food sends the words you typed to your account’s server, which looks them up in USDA FoodData Central without saying who asked. The search also goes from this device straight to Open Food Facts, along with the barcode of any packaged food you open or scan, so Open Food Facts can see your IP address.")
-                Text("Pictures of nutrition labels are read on this iPhone. They are never kept or sent anywhere.")
+                Text("Food searches go to your account’s server, which looks them up in USDA FoodData Central without saying who asked. They also go from this device straight to Open Food Facts, along with the barcode of any packaged food you open or scan, so Open Food Facts can see your IP address.")
+                Text("Pictures of nutrition labels are read on this iPhone and never kept or sent anywhere.")
             }
             Section("Location") {
-                Text("Location supports local weather. You can turn weather off, choose a timezone manually, or change the app’s location permission in iOS Settings.")
+                Text("Your location is used for local weather.")
             }
-            Section("Export and deletion") {
-                Text("Export lets you choose categories for a machine-readable archive. Export and account deletion require Face ID or device passcode confirmation on a supported iPhone.")
-                Text("Deleting your account immediately suspends access and stops imports. You can restore it for 14 days by signing in the same way; after that, application data is permanently erased.")
-                Text("Infrastructure backup retention is managed separately and is not available in the app. Files you save or share outside the app remain under your control.")
+            Section("Deletion") {
+                Text("Deleting your account suspends it immediately. You can restore it for 14 days, then its data is permanently erased.")
+                Text("Infrastructure backups are managed separately, and how long they are kept isn’t shown in the app.")
             }
         }
         .navigationTitle("Privacy and data")

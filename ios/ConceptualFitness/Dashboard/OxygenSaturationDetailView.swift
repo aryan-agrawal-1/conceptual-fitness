@@ -26,7 +26,6 @@ struct OxygenSaturationDetailView: View {
             dataName: "SpO2",
             unit: "%",
             spokenUnit: "percent",
-            eyebrow: "Blood oxygen",
             accent: HealthTheme.color(for: .respiratory),
             headline: {
                 metricRelationText(
@@ -53,14 +52,7 @@ struct OxygenSaturationDetailView: View {
                 MetricStatus(title: "Low", color: .orange),
                 .missing
             ],
-            explanation: MetricExplanationPanel(
-                title: "What SpO2 Means",
-                systemImage: "lungs.fill",
-                paragraphs: [
-                    "SpO2 estimates the percentage of oxygen carried in your blood.",
-                    "Most healthy readings sit in the mid-to-high 90s. Occasional wearable dips can happen, so repeated low readings matter more than one point."
-                ]
-            ),
+            explanation: "Most healthy readings are in the mid-to-high 90s. Repeated lows matter more than one dip.",
             context: BaselineMetricContext(
                 title: "Breathing context",
                 systemImage: "lungs.fill",

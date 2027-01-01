@@ -262,7 +262,7 @@ struct JournalReminderSection: View {
                 get: { reminders.streakEnabled && reminders.notificationsAllowed },
                 set: { enabled in Task { await reminders.setStreakEnabled(enabled) } }))
             if reminders.permissionDenied {
-                Text("Notifications are off for this app. Turn them on in Settings to get reminders.")
+                Text("Notifications are off for this app.")
                     .font(.footnote)
                 Button("Open Settings") {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
@@ -271,7 +271,7 @@ struct JournalReminderSection: View {
         } header: {
             Text("Notifications")
         } footer: {
-            Text("Daily reminders only say “\(JournalReminderPlan.body)” and skip days you’ve already completed. Streak reminders come at 8pm on the last evening you can save your streak, and say how long it is. Neither names what you track, and both are set on this device only.")
+            Text("Streak reminders come at 8pm.")
         }
         .task { await reminders.refreshPermission() }
     }

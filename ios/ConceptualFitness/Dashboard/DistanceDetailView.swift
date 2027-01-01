@@ -105,7 +105,6 @@ private struct DistanceSummaryPanel: View {
         let primaryLabel = isDay ? "total distance" : "daily average"
 
         MetricHeroPanel(
-            eyebrow: "Distance",
             headline: headline,
             value: primaryText,
             unit: "",

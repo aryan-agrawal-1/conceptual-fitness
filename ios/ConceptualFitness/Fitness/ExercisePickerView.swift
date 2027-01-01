@@ -33,7 +33,7 @@ struct ExercisePickerView: View {
                             ContentUnavailableView(
                                 query.isEmpty ? "No exercises available" : "No exercises found",
                                 systemImage: "dumbbell",
-                                description: Text(errorMessage ?? "Try another name or create a private custom exercise.")
+                                description: errorMessage.map { Text($0) }
                             )
                         } else {
                             let favorites = query.isEmpty ? results.filter(\.isFavorite) : []
@@ -357,7 +357,7 @@ private struct CustomExerciseSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Required") {
+                Section {
                     TextField("Exercise name", text: $name)
                     Picker("What do you record?", selection: $schema) {
                         ForEach(schemas, id: \.0) { value, label in
@@ -366,14 +366,9 @@ private struct CustomExerciseSheet: View {
                     }
                     if recordsReps {
                         Toggle("Performed per side", isOn: $isUnilateral)
-                        if isUnilateral {
-                            Text("Enter the reps completed on one side. Each set represents both sides.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
                     }
                 }
-                Section("Optional") {
+                Section {
                     Picker("Equipment", selection: $equipment) {
                         Text("None").tag("")
                         ForEach(options.equipment, id: \.self) { value in
@@ -475,7 +470,7 @@ private struct MuscleSelectionView: View {
                 ContentUnavailableView(
                     "No muscles available",
                     systemImage: "figure.strengthtraining.traditional",
-                    description: Text("Reconnect and try loading the exercise options again.")
+                    description: Text("Reconnect and try again.")
                 )
             } else {
                 ForEach(muscles, id: \.self) { muscle in

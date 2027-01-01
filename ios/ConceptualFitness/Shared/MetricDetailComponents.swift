@@ -85,18 +85,13 @@ struct MetricSummaryRows: View {
 }
 
 struct MetricExplanationPanel: View {
-    let title: String
-    let systemImage: String
-    let paragraphs: [String]
+    let text: String
 
     var body: some View {
-        DetailSection(title: title, systemImage: systemImage, spacing: 10) {
-            ForEach(paragraphs, id: \.self) { paragraph in
-                Text(paragraph)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-        }
+        Text(text)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .paddedPanel(16, cornerRadius: 16)
     }
 }
 

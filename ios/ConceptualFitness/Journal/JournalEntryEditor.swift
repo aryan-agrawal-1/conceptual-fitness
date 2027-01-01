@@ -147,7 +147,7 @@ struct JournalEntryEditor: View {
             }
         }
         if showDetails && !item.details.isEmpty {
-            Section("Optional details") {
+            Section("Details") {
                 ForEach(item.details) { field in
                     JournalFieldControl(field: field, draft: binding(field.id), units: store.snapshot.catalogue?.units ?? [])
                 }
@@ -156,7 +156,7 @@ struct JournalEntryEditor: View {
     }
 
     @ViewBuilder private var categoryOffNotice: some View {
-        Text("Turn this category on to change the answer. You can still review or delete it.")
+        Text("Turn this category on to change the answer.")
             .foregroundStyle(.secondary)
         NavigationLink("Manage private categories") { JournalPrivacyView(store: store) }
     }
@@ -237,7 +237,7 @@ private struct JournalFieldControl: View {
                 }
             }
             if field.inputType != "text" && !draft.text.isEmpty && !draft.valid(for: field, units: units) {
-                Text("Enter a valid \(field.inputType) within the shown limits.")
+                Text("Enter a valid value.")
                     .font(.footnote).foregroundStyle(Color.red.forText)
             }
         }

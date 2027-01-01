@@ -407,7 +407,7 @@ struct DashboardView: View {
             guard revision == reloadRevision, !Task.isCancelled else { return }
             print("Dashboard reload failed: \(String(describing: type(of: error)))")
             if !hadLoadedData {
-                loadState = .failed("Your latest health data couldn’t be loaded. Check your connection and try again.")
+                loadState = .failed("Check your connection and try again.")
             } else {
                 dashboardFailureMessage = "Dashboard refresh failed. Displayed values may be out of date."
             }

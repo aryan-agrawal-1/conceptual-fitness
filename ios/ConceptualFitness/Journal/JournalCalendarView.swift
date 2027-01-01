@@ -29,8 +29,6 @@ struct JournalCalendarView: View {
                         grid
                         legend
                         jumpPicker
-                        Text("Dates follow your Profile timezone, \(store.timezone ?? "UTC").")
-                            .font(.footnote).foregroundStyle(.secondary)
                     }
                     .padding(16)
                 }

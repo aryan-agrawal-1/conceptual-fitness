@@ -36,7 +36,7 @@ struct NutritionView: View {
                         if let message = store.message { status(message) }
                     }
                     if !store.isWaitingForFirstSync {
-                        entries
+                        if !day.entries.isEmpty { entries }
                         otherNutrients
                         if !hidesNumbers { NutritionTrend(store: store).padding(.top, Self.sectionSpacing) }
                     }
@@ -173,25 +173,19 @@ struct NutritionView: View {
     private var entries: some View {
         VStack(alignment: .leading, spacing: 10) {
             NutritionSectionTitle(title: JournalDay.title(date, today: store.today))
-            if day.entries.isEmpty {
-                Text("Food and water you log appear here, along with what you log in Google Health or Apple Health.")
-                    .secondaryInk(.subheadline)
-                    .paddedPanel(16, cornerRadius: 22)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(day.entries.enumerated()), id: \.element.id) { index, entry in
-                        if index > 0 { FitnessDivider(leading: 66) }
-                        Button { open(entry) } label: {
-                            NutritionEntryRow(
-                                entry: entry, timezone: store.timezone, hidesNumbers: hidesNumbers,
-                                isDuplicate: day.duplicates[entry.id] != nil
-                            )
-                        }
-                        .buttonStyle(.pressScale)
+            VStack(spacing: 0) {
+                ForEach(Array(day.entries.enumerated()), id: \.element.id) { index, entry in
+                    if index > 0 { FitnessDivider(leading: 66) }
+                    Button { open(entry) } label: {
+                        NutritionEntryRow(
+                            entry: entry, timezone: store.timezone, hidesNumbers: hidesNumbers,
+                            isDuplicate: day.duplicates[entry.id] != nil
+                        )
                     }
+                    .buttonStyle(.pressScale)
                 }
-                .panelSurface(cornerRadius: 22)
             }
+            .panelSurface(cornerRadius: 22)
         }
         .padding(.top, Self.sectionSpacing)
     }

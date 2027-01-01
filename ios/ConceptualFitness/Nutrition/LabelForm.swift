@@ -43,14 +43,14 @@ struct LabelDraft {
     }
 
     var problem: String? {
-        if weighed == nil { return "Enter the weight the label’s amounts are for, such as 100 g or one serving." }
+        if weighed == nil { return "Enter the weight the amounts are for, such as 100 g." }
         if let wrong = Nutrient.allCases.first(where: { nutrient in
             !text(nutrient).isEmpty && value(nutrient).map { (0...FoodDraft.maximum).contains($0) } != true
         }) {
             return "\(title(wrong)) needs a number, or leave it empty."
         }
         if values.isEmpty { return "Add at least one amount." }
-        if cleanName.isEmpty { return "Add a name, so you can find it next time." }
+        if cleanName.isEmpty { return "Add a name." }
         return nil
     }
 
@@ -88,9 +88,6 @@ struct LabelForm: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Check these against the packet, and fix anything that was misread.")
-                    .secondaryInk(.subheadline)
-                    .padding(.horizontal, 4)
                 VStack(spacing: 0) {
                     FoodFieldRow(title: "Name") {
                         TextField("What is it?", text: $draft.name)
@@ -99,7 +96,7 @@ struct LabelForm: View {
                             .accessibilityIdentifier("label.name")
                     }
                     FitnessDivider(leading: 16)
-                    FoodFieldRow(title: "Amounts are for") {
+                    FoodFieldRow(title: "Amounts per") {
                         number($draft.weight, field: .weight, label: "Weight the amounts are for")
                         Picker("Unit", selection: $draft.unit) {
                             Text("g").tag("g")
@@ -145,7 +142,7 @@ struct LabelForm: View {
     }
 
     private var notice: String? {
-        draft.problem ?? (draft.looksWrong ? "The calories don’t fit the other amounts, so one of them may be misread." : nil)
+        draft.problem ?? (draft.looksWrong ? "The calories don’t fit the other amounts." : nil)
     }
 
     private func number(_ text: Binding<String>, field: Field, label: String) -> some View {

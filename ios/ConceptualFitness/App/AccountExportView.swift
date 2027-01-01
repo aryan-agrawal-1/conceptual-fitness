@@ -13,17 +13,8 @@ enum AccountExportCategory: String, CaseIterable, Encodable, Identifiable {
         switch self {
         case .healthAndWorkouts: "Health and workouts"
         case .journal: "Journal"
-        case .derivedInsights: "Derived insights"
-        case .personalization: "Personalization"
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .healthAndWorkouts: "Imported health records, sleep, workouts, routines, and source details"
-        case .journal: "Your daily context, tags, and journal entries"
-        case .derivedInsights: "Scores, baselines, algorithm inputs, and daily briefs saved on this device"
-        case .personalization: "Account details, goals, preferences, connections, and import coverage"
+        case .derivedInsights: "Scores and daily briefs"
+        case .personalization: "Profile and settings"
         }
     }
 }
@@ -53,23 +44,9 @@ struct AccountExportView: View {
 
     var body: some View {
         Form {
-            Section {
-                Text("Choose the data to include. You’ll confirm with Face ID or your device passcode before the archive is created.")
-                Text("If this is an older app session, you may be asked to sign in once to link this device.")
-                    .secondaryNote()
-                Text("The ZIP contains documented JSON files. Authentication credentials are never included.")
-                    .secondaryNote()
-            }
-
             Section("Include") {
                 ForEach(AccountExportCategory.allCases) { category in
-                    Toggle(isOn: binding(for: category)) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(category.title)
-                            Text(category.detail).secondaryNote(.caption)
-                        }
-                    }
-                    .accessibilityHint(category.detail)
+                    Toggle(category.title, isOn: binding(for: category))
                 }
             }
 
@@ -83,10 +60,6 @@ struct AccountExportView: View {
                 } else {
                     Button("Create export") { Task { await createExport() } }
                         .disabled(selected.isEmpty)
-                }
-
-                if selected.isEmpty {
-                    Text("Select at least one category.").secondaryNote()
                 }
 
                 if let archiveURL {

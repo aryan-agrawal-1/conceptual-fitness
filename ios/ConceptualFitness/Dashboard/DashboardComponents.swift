@@ -228,14 +228,9 @@ struct RecentWorkoutsSection: View {
                 .font(.system(.title3, design: .rounded, weight: .bold))
 
             if workouts.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("No recent workouts")
-                        .font(.headline)
-                    Text("Workouts from the last 30 days will appear here after sync.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .paddedPanel(16)
+                Text("No recent workouts")
+                    .font(.headline)
+                    .paddedPanel(16)
             } else {
                 ForEach(workouts.prefix(3)) { workout in
                     NavigationLink(value: AppRoute.workout(workout.id)) {

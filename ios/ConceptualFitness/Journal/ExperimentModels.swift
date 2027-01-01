@@ -69,7 +69,6 @@ struct ExperimentResult: Decodable, Equatable {
 
 struct ExperimentOffTrack: Decodable, Equatable {
     let summary: String
-    let restartText: String
 }
 
 struct ExperimentStartRequest: Encodable {

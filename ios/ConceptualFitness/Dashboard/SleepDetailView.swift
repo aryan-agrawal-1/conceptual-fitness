@@ -24,7 +24,7 @@ struct SleepDetailView: View {
                     items: timeframe == .day
                         ? detail.components.items
                         : detail.components.averageItems,
-                    emptyText: "Sleep drivers will appear when enough score data is available.",
+                    emptyText: "Not enough data yet.",
                     style: sleepComponentStyle
                 )
                 SleepContextPanel(context: detail.context, timeframe: timeframe)
@@ -46,7 +46,6 @@ private struct SleepSummaryPanel: View {
         let sleepText = minutesText(isDay ? summary.sleepMinutes : summary.averageSleepMinutes)
 
         MetricHeroPanel(
-            eyebrow: "Sleep recovery",
             headline: statusHeadline ?? summary.title ?? "Sleep",
             value: sleepText,
             unit: "",
@@ -136,7 +135,7 @@ private struct SleepChartPanel: View {
             fullBarHeight: { $0 - 24 },
             targetFraction: targetFraction(maximum: maximumMinutes(\.durationMinutes)),
             readoutDetailScale: 1,
-            emptyText: "Tap a day to inspect its sleep."
+            emptyText: "Tap for details"
         )
     }
 
@@ -145,7 +144,7 @@ private struct SleepChartPanel: View {
             axisLabelHeight: 18,
             fullBarHeight: { $0 - 24 },
             targetFraction: targetFraction(maximum: maximumMinutes(\.averageSleepMinutes)),
-            emptyText: "Tap a month to inspect its average."
+            emptyText: "Tap for details"
         )
     }
 
@@ -365,7 +364,7 @@ private struct StageLaneTimelineChart: View {
             },
             valueTint: stageColor(selectedPoint?.stage).forText,
             detailScale: 0.72,
-            emptyText: "Drag across the chart to inspect sleep stages."
+            emptyText: "Drag for details"
         )
     }
 
@@ -572,7 +571,7 @@ private struct StageSummaryBar: View {
                 text: selectedItem.map {
                     ScoreReadoutText(value: minutesText($0.minutes), detail: stageTitle($0.type))
                 },
-                emptyText: "Stage summary will appear when sleep stages are available."
+                emptyText: "No sleep stages."
             )
 
             GeometryReader { proxy in
@@ -635,7 +634,7 @@ private struct WeeklySleepPatternChart: View {
             ScoreReadout(
                 text: selectedPoint.flatMap(readoutText),
                 detailScale: 0.72,
-                emptyText: "Sleep pattern will appear when nights are available."
+                emptyText: "No sleep data."
             )
 
             GeometryReader { _ in

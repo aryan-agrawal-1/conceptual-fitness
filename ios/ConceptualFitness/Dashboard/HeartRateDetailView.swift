@@ -21,14 +21,6 @@ struct HeartRateDetailView: View {
                     chartData: chartData,
                     timeframe: timeframe
                 )
-                MetricExplanationPanel(
-                    title: "What HR Zones Mean",
-                    systemImage: "heart.text.square.fill",
-                    paragraphs: [
-                        "Heart rate zones group your time by intensity, from easy aerobic work through harder threshold efforts.",
-                        "More time in higher zones usually means more cardiovascular stress, while lower zones are useful for recovery, base fitness, and steady volume."
-                    ]
-                )
                 HeartRateZonesPanel(zones: detail.zones)
                 HeartRateDriversPanel(detail: detail, timeframe: timeframe)
             }
@@ -42,31 +34,16 @@ private struct HeartRateSummaryPanel: View {
 
     var body: some View {
         MetricHeroPanel(
-            eyebrow: "Heart rhythm",
-            headline: heroHeadline,
             value: detail.summary.primaryValue?.clean,
             unit: "bpm",
             caption: timeframe == .day ? "daily avg" : timeframe == .year ? "year avg" : "period avg",
             accent: HealthTheme.color(for: .heart),
             stats: [
                 MetricHeroStat(title: "Range", value: rangeText ?? "--"),
-                MetricHeroStat(title: "Trend", value: metricHeroTrendText(detail.summary.trend)),
-                MetricHeroStat(
-                    title: timeframe == .day ? "Source" : "Window",
-                    value: timeframe == .day ? "Daily summary" : timeframe.title
-                )
+                MetricHeroStat(title: "Trend", value: metricHeroTrendText(detail.summary.trend))
             ],
             accessibilityLabel: "Average heart rate \(detail.summary.primaryValue?.clean ?? "no value") beats per minute"
         )
-    }
-
-    private var heroHeadline: String {
-        switch timeframe {
-        case .day: return "Today’s rate"
-        case .week: return "Weekly rhythm"
-        case .month: return "Monthly rhythm"
-        case .year: return "Yearly rhythm"
-        }
     }
 
     private var rangeText: String? {
@@ -127,16 +104,8 @@ private struct HeartRateChartPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Label(chartTitle, systemImage: "chart.xyaxis.line")
-                    .font(.headline)
-                Spacer()
-                if timeframe == .day, !intraday.available {
-                    Text("Daily summary")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.secondary)
-                }
-            }
+            Label(chartTitle, systemImage: "chart.xyaxis.line")
+                .font(.headline)
 
             if let intradayPlot = chartData.intradayPlot {
                 HeartRatePlotInspector(
@@ -159,12 +128,12 @@ private struct HeartRateChartPanel: View {
                 )
                 .chartPanelHeight(236)
                 if timeframe == .day {
-                    Text("Minute-level heart rate is retained for \(intraday.retentionDays ?? 14) days. Older days use durable daily averages and ranges.")
+                    Text("Minute-by-minute heart rate is kept for \(intraday.retentionDays ?? 14) days.")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
             } else {
-                Text("No heart-rate data was detected for this timeframe.")
+                Text("No heart-rate data for this \(timeframe.rawValue).")
                     .chartEmptyMessage(minHeight: 160)
             }
         }
@@ -341,7 +310,7 @@ private struct HeartRateZonesPanel: View {
 
             HeartRateZoneBreakdown(
                 zones: zones.items,
-                emptyMessage: "Zone time will appear when workouts in this range include provider or inferred zone data.",
+                emptyMessage: "No zone data in this range.",
                 title: \.zone.displayTitle,
                 threshold: { _ in nil },
                 duration: { DashboardFormatters.hoursAndMinutes($0 / 60) }
@@ -367,7 +336,7 @@ private struct HeartRateDriversPanel: View {
                 )
 
                 if detail.drivers.workouts.isEmpty {
-                    Text("No workouts were recorded in this range.")
+                    Text("No workouts in this range.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {

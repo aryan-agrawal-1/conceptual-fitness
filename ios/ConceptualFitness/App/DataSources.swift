@@ -96,9 +96,9 @@ struct DeviceChoiceList: View {
 }
 
 enum DeviceSwitchCopy {
-    static func confirmation(from old: DataSourceDevice, to new: DataSourceDevice) -> String {
+    static func confirmation(from old: DataSourceDevice) -> String {
         let stop = old == .fitbit ? "Fitbit imports will stop and its Google access will be removed." : "Apple Watch imports will stop."
-        return "\(stop) Your history stays. Scores recalibrate over the next few weeks for readings \(new.shortName) measures differently."
+        return "\(stop) Your history stays. Scores recalibrate over a few weeks."
     }
 }
 
@@ -122,14 +122,11 @@ struct DataSourcesView: View {
                     // The list rounds the row's corners, which would cut into the outer cards without the gap.
                     .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
                     .listRowBackground(Color.clear)
-            } footer: {
-                Text("One device at a time.")
             }
 
             if let active, connection?.status == .errored {
                 Section {
-                    Label("\(active.shortName) needs attention", systemImage: "exclamationmark.triangle")
-                    Text("Imports stopped. Reconnect to continue.").foregroundStyle(.secondary)
+                    Label("\(active.shortName) imports stopped", systemImage: "exclamationmark.triangle")
                 }
             }
 
@@ -146,7 +143,7 @@ struct DataSourcesView: View {
                             ) {
                                 Button("Disconnect \(selection.shortName)", role: .destructive) { Task { await disconnect(selection) } }
                             } message: {
-                                Text("Imports stop and scores pause until you connect a source. Saved data stays in your account.")
+                                Text("Scores pause until you connect a source. Saved data stays in your account.")
                             }
                     } else {
                         Button(selection == active ? "Reconnect \(selection.shortName)" : "Connect \(selection.shortName)") {
@@ -164,7 +161,7 @@ struct DataSourcesView: View {
                             Button("Switch to \(selection.shortName)") { Task { await connect(selection) } }
                             Button("Cancel", role: .cancel) {}
                         } message: {
-                            if let active { Text(DeviceSwitchCopy.confirmation(from: active, to: selection)) }
+                            if let active { Text(DeviceSwitchCopy.confirmation(from: active)) }
                         }
                     }
                 }
@@ -176,10 +173,10 @@ struct DataSourcesView: View {
 
             if let connected = connection?.connectedDevice, needsNutritionAccess {
                 Section {
-                    Button("Allow food and water") { Task { await connect(connected) } }
-                        .disabled(isUpdating)
-                } footer: {
-                    Text("Import what you log in other apps through \(connected == .fitbit ? "Google" : "Apple") Health.")
+                    Button("Import food and water from \(connected == .fitbit ? "Google" : "Apple") Health") {
+                        Task { await connect(connected) }
+                    }
+                    .disabled(isUpdating)
                 }
             }
 
@@ -191,11 +188,11 @@ struct DataSourcesView: View {
                     }
                     if let message = coordinator.failureMessage { Text(message).foregroundStyle(.secondary) }
                     if let resumesAt = coordinator.importResumesAt {
-                        Text("Your Apple Health data is still importing. It continues at \(resumesAt.formatted(date: .omitted, time: .shortened)), or when you next open the app after that.")
+                        Text("Continues at \(resumesAt.formatted(date: .omitted, time: .shortened)), or when you next open the app after that.")
                             .secondaryNote()
                     }
                     if active == .appleWatch && coordinator.appleHealthLooksEmpty {
-                        Text("No Apple Watch data has arrived yet. If you turned off access, open Settings, then Privacy & Security, Health, Conceptual Fitness.")
+                        Text("No Apple Watch data yet. Check access in Settings, Privacy & Security, Health, Conceptual Fitness.")
                             .secondaryNote()
                     }
                     Button(coordinator.isSyncing ? "Syncing…" : coordinator.importResumesAt != nil ? "Importing…" : "Sync now") {
@@ -265,7 +262,7 @@ struct ConnectSourceCard<Destination: View>: View {
     }
 
     private var message: String {
-        if needsAttention { return "Imports stopped. Reconnect to keep your scores up to date." }
-        return "Scores need an Apple Watch or Fitbit. Journal and workouts work without one."
+        if needsAttention { return "Imports stopped." }
+        return "Scores need an Apple Watch or Fitbit."
     }
 }

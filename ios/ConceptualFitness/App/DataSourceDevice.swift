@@ -13,8 +13,8 @@ enum DataSourceDevice: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .appleWatch: "Reads from Apple Health on this iPhone."
-        case .fitbit: "Sign in with the Google account you use in the Google Health app."
+        case .appleWatch: "Through Apple Health"
+        case .fitbit: "Use the Google account from your Google Health app"
         }
     }
 

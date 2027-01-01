@@ -242,7 +242,7 @@ final class JournalStreakTests: XCTestCase {
         let value = summary([], onboardedAt: londonDate("2026-11-03 09:00"))
         XCTAssertEqual(value.count, 0)
         XCTAssertEqual(value.headline, "Light your first streak")
-        XCTAssertEqual(value.message, "Check in to get your fire going.")
+        XCTAssertNil(value.message)
         XCTAssertEqual(value.action?.day, "2026-11-03")
         XCTAssertEqual(value.action?.title, "Start check-in")
     }
@@ -251,7 +251,7 @@ final class JournalStreakTests: XCTestCase {
         let value = summary(days("2026-10-20", "2026-10-21"))
         XCTAssertEqual(value.count, 0)
         XCTAssertEqual(value.headline, "Light it back up")
-        XCTAssertEqual(value.message, "Check in to start a new streak.")
+        XCTAssertNil(value.message)
         XCTAssertEqual(value.action?.day, "2026-11-02")
         XCTAssertEqual(value.action?.title, "Check in for yesterday")
     }
@@ -259,7 +259,7 @@ final class JournalStreakTests: XCTestCase {
     func testSummaryWarnsWhenYesterdayIsTheLastChance() {
         let value = summary(days("2026-10-31", "2026-11-01"), entries: answeredDay("2026-11-02", count: 2))
         XCTAssertEqual(value.count, 2)
-        XCTAssertEqual(value.message, "Your 2-day streak ends at midnight. Don’t lose it!")
+        XCTAssertEqual(value.message, "Ends at midnight. Don’t lose it!")
         XCTAssertEqual(value.action, .init(day: "2026-11-02", title: "Check in for yesterday", progress: "2 of 5"))
     }
 
@@ -268,7 +268,7 @@ final class JournalStreakTests: XCTestCase {
                             entries: answered("2026-11-02") + answeredDay("2026-11-03", count: 3))
         XCTAssertEqual(value.count, 2)
         XCTAssertEqual(value.answeredToday, 3)
-        XCTAssertEqual(value.message, "Don’t lose your 2-day streak. Check in today.")
+        XCTAssertNil(value.message)
         XCTAssertEqual(value.action?.title, "Continue check-in")
     }
 
@@ -316,7 +316,7 @@ final class JournalStreakTests: XCTestCase {
 
     func testPastDayNoteSaysEditsCannotRestoreAStreak() {
         XCTAssertEqual(JournalStreak.dayNote(day: "2026-10-30", today: "2026-11-02", completion: nil, isCompleted: false),
-                       "You’re editing a past day. Completing it now won’t restore a streak.")
+                       "Completing this day won’t restore a streak.")
     }
 
     func testTodayAndYesterdayHaveNoNote() {
@@ -327,11 +327,11 @@ final class JournalStreakTests: XCTestCase {
     func testNotesSayWhetherAWithdrawnDayKeepsItsCredit() {
         XCTAssertEqual(JournalStreak.dayNote(day: "2026-10-30", today: "2026-11-02",
                                              completion: onTime("2026-10-30", completed: false), isCompleted: false),
-                       "This day fell below five answers. Complete it again when you’re ready. Your streak isn’t affected.")
+                       "Below five answers. Your streak isn’t affected.")
         var lateDay = late("2026-10-30")
         lateDay.completed = false
         XCTAssertEqual(JournalStreak.dayNote(day: "2026-10-30", today: "2026-11-02", completion: lateDay, isCompleted: false),
-                       "This day fell below five answers. Complete it again when you’re ready. It doesn’t count toward your streak.")
+                       "Below five answers. It doesn’t count toward your streak.")
     }
 
     func testCompletedDaysOnlyExplainALateCompletion() {
@@ -339,7 +339,7 @@ final class JournalStreakTests: XCTestCase {
                                            completion: onTime("2026-10-30"), isCompleted: true))
         XCTAssertEqual(JournalStreak.dayNote(day: "2026-10-30", today: "2026-11-02",
                                              completion: late("2026-10-30"), isCompleted: true),
-                       "Completed after its deadline, so this day doesn’t count toward your streak.")
+                       "Doesn’t count toward your streak.")
     }
 }
 

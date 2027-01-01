@@ -13,7 +13,7 @@ struct ExperimentTestSection: View {
                         .buttonStyle(.plain)
                         .accessibilityHint("Opens your experiment")
                 } else if store.active != nil {
-                    Text("You already have an experiment running. Stop it to test this pattern.")
+                    Text("Stop your current experiment to test this pattern.")
                         .font(.footnote).foregroundStyle(.secondary)
                 } else {
                     InsightRow(symbol: "flask", trailingGap: 8) {
@@ -89,7 +89,7 @@ struct ExperimentSummaryCard: View {
                  : "Experiment result")
                 .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
             Text(experiment.title).font(.subheadline.weight(.semibold))
-            Text(experiment.isOffTrack ? "Off track · you can restart it"
+            Text(experiment.isOffTrack ? "Off track"
                  : experiment.today?.plan ?? experiment.statusText)
                 .font(.footnote).foregroundStyle(.secondary)
         }
@@ -121,7 +121,7 @@ struct ExperimentDetailView: View {
                     } else if store.phase == .loading {
                         ProgressView().frame(maxWidth: .infinity, minHeight: 120)
                     } else {
-                        Text("No experiment yet. Open a pattern marked as testable to start one.")
+                        Text("No experiment yet")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
@@ -136,7 +136,7 @@ struct ExperimentDetailView: View {
             Button("Stop", role: .destructive) { Task { await store.stop() } }
             Button("Keep going", role: .cancel) {}
         } message: {
-            Text("The check-in will stop showing a daily plan. Days so far are kept, but there may be too few to compare.")
+            Text("There may be too few days to compare.")
         }
     }
 
@@ -158,8 +158,6 @@ struct ExperimentDetailView: View {
                 Text("Your first change week starts \(JournalDay.longTitle(experiment.startDate)).")
                     .font(.subheadline)
             }
-            Text("Log what you actually did in your check-in. Nothing is filled in for you.")
-                .font(.footnote).foregroundStyle(.secondary)
         }
         .insightCard()
     }
@@ -220,7 +218,7 @@ struct ExperimentWeeksStrip: View {
                                        changeOpacity: current ? 0.35 : 0.15, usualOpacity: current ? 0.3 : 0.12)
                 }
             }
-            Text("Days in change weeks you stuck to so far: \(experiment.adherence.followedDays) of \(experiment.adherence.changeDays).")
+            Text("Stuck to the change on \(experiment.adherence.followedDays) of \(experiment.adherence.changeDays) days.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
         .insightCard()
@@ -285,8 +283,6 @@ struct ExperimentOffTrackCard: View {
                 .font(.headline).foregroundStyle(HealthTheme.color(for: .activity).forText)
                 .accessibilityAddTraits(.isHeader)
             Text(offTrack.summary).font(.subheadline).fixedSize(horizontal: false, vertical: true)
-            Text(offTrack.restartText).font(.footnote).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             Button { Task { await store.restart() } } label: {
                 WorkingLabel(title: "Restart from tomorrow", isWorking: store.action == .working)
             }
@@ -356,9 +352,12 @@ struct ExperimentSetupView: View {
             .font(.system(.largeTitle, design: .rounded, weight: .bold))
             .accessibilityAddTraits(.isHeader)
             .fadesNearTop()
-        Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.85))
-            .fixedSize(horizontal: false, vertical: true)
-            .fadesNearTop()
+        if step == .plan, let setup {
+            Text("\(setup.weeks) weeks, starting \(JournalDay.longTitle(setup.startDate))")
+                .font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+                .fadesNearTop()
+        }
         HStack(spacing: 6) {
             ForEach(Step.allCases, id: \.self) { item in
                 Capsule().fill(.white.opacity(item.rawValue <= step.rawValue ? 0.9 : 0.3))
@@ -368,15 +367,6 @@ struct ExperimentSetupView: View {
         .padding(.top, 8)
         .accessibilityHidden(true)
         .fadesNearTop()
-    }
-
-    private var subtitle: String {
-        switch step {
-        case .usual: "What a normal week looks like for you, from your own logs."
-        case .change: "What you’ll do on change weeks."
-        case .plan:
-            if let setup { "\(setup.weeks) weeks, starting \(JournalDay.longTitle(setup.startDate))." } else { "" }
-        }
     }
 
     @ViewBuilder
@@ -399,10 +389,6 @@ struct ExperimentSetupView: View {
             if let basis = setup.usual.basis {
                 Text(basis).font(.footnote).foregroundStyle(.secondary)
             }
-            Divider()
-            Text("On usual weeks you carry on like this. Only change weeks are different.")
-                .font(.footnote).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .insightCard()
         .accessibilityElement(children: .combine)
@@ -441,15 +427,12 @@ struct ExperimentSetupView: View {
             ExperimentWeeksPreview(weeks: setup.weeks)
             VStack(alignment: .leading, spacing: 14) {
                 ExperimentStepRow(icon: "flask", title: "Change weeks", text: chosen?.detail ?? "")
-                ExperimentStepRow(icon: "circle.dashed", title: "Usual weeks", text: "Carry on as you normally do.")
-                ExperimentStepRow(icon: "checklist", title: "Every day",
-                                  text: "Your check-in shows that day’s plan at the top. You still log what you actually did.")
                 ExperimentStepRow(icon: "hourglass", title: "Settling in",
-                                  text: "The first \(setup.washoutDays) days of each week aren’t counted, so each switch can settle.")
+                                  text: "The first \(setup.washoutDays) days of each week aren’t counted.")
                 ExperimentStepRow(icon: "exclamationmark.circle", title: "Don’t slip!",
-                                  text: "Logging something that breaks the plan in a change week ends the experiment. You can restart it from the next day.")
+                                  text: "Breaking the plan in a change week ends the experiment.")
                 ExperimentStepRow(icon: "chart.bar", title: "Your result",
-                                  text: "Ready \(JournalDay.longTitle(setup.resultDate)), comparing \(setup.outcomeLabel.lowercased()) in change and usual weeks.")
+                                  text: "Ready \(JournalDay.longTitle(setup.resultDate)).")
             }
             .insightCard()
             if let note = setup.safetyNote { PatternSafetyNote(text: note) }

@@ -16,7 +16,6 @@ struct StrainDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 StrainSummaryPanel(detail: detail)
                 StrainChartPanel(detail: detail)
-                ScoreExplanationPanel(text: "Strain is your body's training load. It helps you understand whether you're building steadily, taking it easy, or pushing beyond your usual range.")
                 if detail.timeframe != "day" {
                     StrainComponentPanel(items: detail.components.items)
                 }
@@ -32,7 +31,6 @@ private struct StrainSummaryPanel: View {
 
     var body: some View {
         MetricHeroPanel(
-            eyebrow: "Training load",
             headline: heroHeadline,
             value: primaryLoadText,
             unit: "load",
@@ -203,7 +201,7 @@ private struct StrainChartPanel: View {
             fullBarHeight: { $0 * 0.68 },
             readoutValueScale: 0.78,
             readoutDetailScale: 0.75,
-            emptyText: "Tap a bar to see its load."
+            emptyText: "Tap for details"
         )
     }
 
@@ -301,7 +299,7 @@ private struct WeeklyStrainLineChart: View {
                 },
                 valueScale: 0.78,
                 detailScale: 0.75,
-                emptyText: "Tap a point to see its load."
+                emptyText: "Tap for details"
             )
 
             GeometryReader { proxy in
@@ -515,7 +513,7 @@ private struct ComponentStackBar: View {
                 },
                 valueScale: 0.78,
                 detailScale: 0.75,
-                emptyText: "Tap a source to see its load."
+                emptyText: "Tap for details"
             )
 
             GeometryReader { proxy in
@@ -571,7 +569,7 @@ private struct StrainComponentPanel: View {
     var body: some View {
         ScoreSection(title: "Where It Came From", systemImage: "chart.pie.fill") {
             if items.isEmpty {
-                Text("No strain load was detected for this timeframe.")
+                Text("No strain load")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
@@ -646,7 +644,7 @@ private struct StrainContributorsPanel: View {
     var body: some View {
         ScoreSection(title: "Contributors", systemImage: "figure.run") {
             if workouts.isEmpty {
-                Text("No workouts were found for this \(timeframe.rawValue). Daily activity can still contribute to Strain.")
+                Text("No workouts this \(timeframe.rawValue).")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else if shouldAggregate {

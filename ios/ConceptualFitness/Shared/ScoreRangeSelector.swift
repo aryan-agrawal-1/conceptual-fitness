@@ -105,14 +105,12 @@ struct ScoreRangeNavigator: View {
 }
 
 struct ScoreCalendarPicker: View {
-    let metricName: String
     let selection: ScoreCalendarSelection
     let onSelect: (Date) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var draftDate: Date
 
-    init(metricName: String, selection: ScoreCalendarSelection, onSelect: @escaping (Date) -> Void) {
-        self.metricName = metricName
+    init(selection: ScoreCalendarSelection, onSelect: @escaping (Date) -> Void) {
         self.selection = selection
         self.onSelect = onSelect
         _draftDate = State(initialValue: selection.date)
@@ -120,22 +118,14 @@ struct ScoreCalendarPicker: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 18) {
-                DatePicker(
-                    "Select \(selection.timeframe.rawValue)",
-                    selection: $draftDate,
-                    in: ...Date(),
-                    displayedComponents: .date
-                )
-                .datePickerStyle(.graphical)
-                .padding(.horizontal)
-
-                Text("The selected date anchors the \(selection.timeframe.rawValue) shown on the \(metricName) page.")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-            }
+            DatePicker(
+                "Select \(selection.timeframe.rawValue)",
+                selection: $draftDate,
+                in: ...Date(),
+                displayedComponents: .date
+            )
+            .datePickerStyle(.graphical)
+            .padding(.horizontal)
             .navigationTitle("Select \(selection.timeframe.title)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

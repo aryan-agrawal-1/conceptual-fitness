@@ -22,7 +22,6 @@ struct RespiratoryRateDetailView: View {
             dataName: "respiratory rate",
             unit: "br/min",
             spokenUnit: "breaths per minute",
-            eyebrow: "Overnight breathing",
             accent: HealthTheme.color(for: .respiratory),
             headline: {
                 metricRelationText(
@@ -55,14 +54,7 @@ struct RespiratoryRateDetailView: View {
             ),
             status: { relations.status(for: $0.comparison) },
             legend: relations.legend,
-            explanation: MetricExplanationPanel(
-                title: "What Respiratory Rate Means",
-                systemImage: "wind",
-                paragraphs: [
-                    "Respiratory rate is the number of breaths you take per minute, usually measured during sleep.",
-                    "It is typically stable night to night, so sustained increases from your usual range can appear with stress, illness, alcohol, poor sleep, altitude, or heavy training."
-                ]
-            ),
+            explanation: "Sustained increases can follow stress, illness, alcohol, poor sleep, altitude or heavy training.",
             context: BaselineMetricContext(
                 title: "Breathing context",
                 systemImage: "wind",

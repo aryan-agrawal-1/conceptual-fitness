@@ -56,17 +56,11 @@ struct AuthGateView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         Spacer(minLength: geometry.size.height * 0.42)
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Conceptual Fitness")
-                                .font(.system(size: 40, weight: .bold, design: .rounded))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityAddTraits(.isHeader)
-                            Text("Sleep, recovery and training, turned into one clear daily picture.")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.8))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .foregroundStyle(.white)
+                        Text("Conceptual Fitness")
+                            .font(.system(size: 40, weight: .bold, design: .rounded))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                            .foregroundStyle(.white)
 
                         VStack(spacing: 12) {
                             if let errorMessage {
@@ -88,7 +82,7 @@ struct AuthGateView: View {
                             }
                             .signInCapsule()
 
-                            Button("Restore an account scheduled for deletion") {
+                            Button("Restore a deleted account") {
                                 isChoosingRestoreMethod = true
                             }
                             .buttonStyle(OnboardingQuietButtonStyle())
@@ -123,8 +117,8 @@ struct AuthGateView: View {
                     .font(.title.bold())
 
                 Text(deadline > Date()
-                     ? "Your account is suspended and its app data is scheduled for permanent deletion on \(deadline.formatted(date: .long, time: .shortened))."
-                     : "The scheduled deletion time has arrived. Ask the server to confirm whether restoration is still available.")
+                     ? "Your data will be permanently erased on \(deadline.formatted(date: .long, time: .shortened))."
+                     : "The deadline has passed, so restoring may no longer work.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
