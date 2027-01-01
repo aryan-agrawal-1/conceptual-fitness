@@ -65,13 +65,22 @@ struct FoodScanPage: View {
                         .ignoresSafeArea()
                         .accessibilityLabel("Camera, looking for a barcode or nutrition label")
                     card
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .padding(16)
-                        .scenePanelSurface(cornerRadius: 26)
+                        .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                        .shadow(color: .black.opacity(0.15), radius: 20, y: 10)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 8)
                         .animation(.smooth(duration: 0.25), value: scan.phase)
                         .animation(.smooth(duration: 0.25), value: scan.seesLabel)
                 }
+            }
+            .ignoresSafeArea(.keyboard)
+            .overlay(alignment: .top) {
+                LinearGradient(colors: [.black.opacity(0.75), .black.opacity(0.6), .black.opacity(0.2), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 150)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
             }
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
