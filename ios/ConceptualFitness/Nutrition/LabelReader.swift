@@ -1,3 +1,4 @@
+import simd
 import UIKit
 import Vision
 
@@ -23,7 +24,29 @@ enum LabelReader {
             }
         }
         let tilt = PhotoWord.tilt(of: words)
-        return words.map { $0.levelled(by: tilt) }
+        return straightened(words.map { $0.levelled(by: tilt) })
+    }
+
+    private static func straightened(_ words: [(word: LabelWord, slope: CGFloat)]) -> [LabelWord] {
+        let scale = max(words.map(\.word.box.maxX).max() ?? 1, 1)
+        func place(_ word: LabelWord) -> SIMD3<Double> { SIMD3(1, word.box.midX / scale, word.box.midY / scale) }
+        var lines = words.filter { $0.word.text.count > 3 && abs($0.slope) < 0.5 }
+        var bend = SIMD3<Double>.zero
+        for _ in 0..<2 {
+            var squares = simd_double3x3(diagonal: SIMD3(0.01, 0.02, 0.02)), sums = SIMD3<Double>.zero
+            for line in lines {
+                let place = place(line.word), weight = line.word.box.width / scale
+                squares += simd_double3x3(columns: (place * place.x * weight, place * place.y * weight, place * place.z * weight))
+                sums += place * line.slope * weight
+            }
+            bend = squares.inverse * sums
+            lines.removeAll { abs(simd_dot(bend, place($0.word)) - $0.slope) > 0.05 }
+        }
+        return words.map { word, _ in
+            let place = place(word)
+            let fall = (bend.x + bend.y * place.y / 2 + bend.z * place.z) * place.y * scale
+            return LabelWord(text: word.text, box: word.box.offsetBy(dx: 0, dy: -fall))
+        }
     }
 
     private struct PhotoWord {
@@ -54,11 +77,10 @@ enum LabelReader {
             return angles.isEmpty ? 0 : angles[angles.count / 2]
         }
 
-        func levelled(by tilt: CGFloat) -> LabelWord {
+        func levelled(by tilt: CGFloat) -> (word: LabelWord, slope: CGFloat) {
             let level = center.applying(CGAffineTransform(rotationAngle: -tilt))
-            return LabelWord(text: text, box: CGRect(
-                x: level.x - size.width / 2, y: level.y - size.height / 2, width: size.width, height: size.height
-            ))
+            let box = CGRect(x: level.x - size.width / 2, y: level.y - size.height / 2, width: size.width, height: size.height)
+            return (LabelWord(text: text, box: box), tan(angle - tilt))
         }
     }
 }

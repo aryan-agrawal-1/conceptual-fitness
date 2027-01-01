@@ -185,6 +185,11 @@ final class NutritionLabelTests: XCTestCase {
         XCTAssertEqual(read?.serving, 37.5)
     }
 
+    func testATableOnACurvedPacketIsReadFromAPicture() async throws {
+        let read = try await LabelReader.read(picture(bend: 0.2))
+        XCTAssertEqual(read?.amounts, ukAmounts)
+    }
+
     func testACorrectedLabelBecomesAFood() throws {
         var draft = LabelDraft(try XCTUnwrap(label(ukTable)), name: "")
         XCTAssertEqual(draft.title(.sodium), "Salt")
