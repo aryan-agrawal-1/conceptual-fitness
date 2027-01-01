@@ -530,7 +530,6 @@ struct FoundFoodPage<Extra: View>: View {
             }
             .panelSurface()
             .disabled(amount.grams == nil)
-            Text("Tap the name or a value to correct it.").secondaryInk(.footnote).padding(.horizontal, 4)
         }
     }
 
