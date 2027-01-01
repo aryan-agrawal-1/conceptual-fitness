@@ -8,10 +8,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession
-from app.models import (
-    BehaviourAnalysisResult, BehaviourAnalysisRun, BehaviourPatternView, JournalState,
-)
-from app.services.behaviour_analysis import latest_runs
+from app.models import BehaviourAnalysisRun, BehaviourPatternView, JournalState
+from app.services.behaviour_analysis import latest_results
 from app.services.behaviour_experiments import (
     ExperimentError, active_experiment, describe, mark_testable, restartable, setup_for, start_experiment,
     stop_experiment,
@@ -52,10 +50,7 @@ def views_for(session, user_id):
     ))}
 
 
-def visible_rows(session, run, hidden):
-    rows = session.scalars(select(BehaviourAnalysisResult).where(
-        BehaviourAnalysisResult.run_id == run.id,
-    ).order_by(BehaviourAnalysisResult.pair_id, BehaviourAnalysisResult.stratum))
+def visible_rows(rows, hidden):
     return [row for row in rows if row.input_id not in hidden]
 
 
@@ -64,7 +59,7 @@ def get_patterns(session: DbSession, user: CurrentUser) -> dict:
     latest_attempt = session.scalar(select(BehaviourAnalysisRun).where(
         BehaviourAnalysisRun.user_id == user.id,
     ).order_by(BehaviourAnalysisRun.started_at.desc()).limit(1))
-    run, _ = latest_runs(session, user.id)
+    run, results = latest_results(session, user.id)
     if run is None:
         status = "failed" if latest_attempt is not None and latest_attempt.status == "failed" else "not_started"
         if latest_attempt is not None and latest_attempt.status == "running":
@@ -72,7 +67,7 @@ def get_patterns(session: DbSession, user: CurrentUser) -> dict:
         return dict(status=status, run=None, stories=[], new_findings=0, general_note=GENERAL_NOTE)
     state = session.get(JournalState, user.id)
     hidden = hidden_inputs(session, user.id)
-    presented = mark_testable(present(visible_rows(session, run, hidden), run, views_for(session, user.id), hidden))
+    presented = mark_testable(present(visible_rows(results, hidden), run, views_for(session, user.id), hidden))
     logger.info("Behaviour patterns served stories=%d new=%d", len(presented["stories"]),
                 presented["new_findings"])
     return dict(
@@ -95,11 +90,11 @@ def get_patterns(session: DbSession, user: CurrentUser) -> dict:
 
 @router.post("/patterns/seen")
 def mark_patterns_seen(payload: SeenPatterns, session: DbSession, user: CurrentUser) -> dict:
-    run, _ = latest_runs(session, user.id)
+    run, results = latest_results(session, user.id)
     if run is None:
         return dict(recorded=0)
     hidden = hidden_inputs(session, user.id)
-    rows = {(row.pair_id, row.stratum): row for row in visible_rows(session, run, hidden)}
+    rows = {(row.pair_id, row.stratum): row for row in visible_rows(results, hidden)}
     views = views_for(session, user.id)
     presented = present(list(rows.values()), run, views, hidden)
     showable = {(finding["pair_id"], finding["stratum"])
@@ -124,11 +119,11 @@ def local_today(session, user_id):
 
 
 def shown_finding(session, user_id, pair_id, stratum):
-    run, _ = latest_runs(session, user_id)
+    run, results = latest_results(session, user_id)
     if run is None:
         raise ExperimentError("not_testable")
     hidden = hidden_inputs(session, user_id)
-    presented = present(visible_rows(session, run, hidden), run, views_for(session, user_id), hidden)
+    presented = present(visible_rows(results, hidden), run, views_for(session, user_id), hidden)
     for story in presented["stories"]:
         for finding in story["findings"]:
             if finding["pair_id"] == pair_id and finding["stratum"] == stratum:

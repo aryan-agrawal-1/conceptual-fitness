@@ -91,6 +91,19 @@ final class PatternsStore: ObservableObject {
         }
     }
 
+    var isBeingUpdated: Bool {
+        guard let run = response?.run else { return false }
+        return !run.current && !run.lastAttemptFailed && !refreshFailed
+    }
+
+    /// Journal changes are checked shortly after the last one, so this loads the new results once they are ready.
+    func followUpdate(every interval: Duration = .seconds(5), attempts: Int = 12) async {
+        for _ in 0..<attempts where isBeingUpdated {
+            do { try await Task.sleep(for: interval) } catch { return }
+            await load()
+        }
+    }
+
     func markSeen(_ findings: [PatternFinding]) async {
         let keys = findings.filter { $0.unseen && $0.state.isFinding && isUnreported($0) }.map(PatternSeenKey.init)
         guard !keys.isEmpty, connection.isCurrent else { return }

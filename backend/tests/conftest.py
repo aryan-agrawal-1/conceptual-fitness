@@ -106,8 +106,8 @@ def queued_analyses(monkeypatch) -> list:
     from app.api.routes import journal as journal_routes
 
     queued = []
-    monkeypatch.setattr(journal_routes, "enqueue_behaviour_analysis",
-                        lambda user_id, trigger: queued.append((user_id, trigger)) or True)
+    monkeypatch.setattr(journal_routes, "enqueue_analysis_after_changes",
+                        lambda user_id, revision: queued.append((user_id, revision)) or True)
     return queued
 
 

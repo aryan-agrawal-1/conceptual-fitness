@@ -36,13 +36,13 @@ final class PatternsTests: XCTestCase {
         """
     }
 
-    private func payload(_ stories: [String], newFindings: Int = 0) -> Data {
+    private func payload(_ stories: [String], newFindings: Int = 0, current: Bool = true, failed: Bool = false) -> Data {
         Data("""
         {"status": "ready", "new_findings": \(newFindings),
          "run": {"id": "run", "algorithm_version": "behaviour_engine_v2", "map_version": "behaviour_map_v1",
                  "presentation_version": "behaviour_presentation_v1", "window_start": "2026-08-03",
                  "window_end": "2026-10-31", "tracking_day": 45, "checkpoint_day": 30, "next_checkpoint_day": 60,
-                 "completed_at": "2026-11-01T03:00:00Z", "current": true, "last_attempt_failed": false},
+                 "completed_at": "2026-11-01T03:00:00Z", "current": \(current), "last_attempt_failed": \(failed)},
          "stories": [\(stories.joined(separator: ","))]}
         """.utf8)
     }
@@ -271,6 +271,50 @@ final class PatternsTests: XCTestCase {
         await store.load()
         XCTAssertEqual(changes, 0)
         subscription.cancel()
+    }
+
+    func testAnUpdateIsFollowedUntilTheNewResultsArrive() async {
+        var requests = 0
+        let old = payload([], current: false)
+        let new = sample
+        let store = PatternsStore(authStore: .signedOut) { _ in
+            requests += 1
+            return requests < 3 ? old : new
+        }
+        await store.load()
+        await store.followUpdate(every: .milliseconds(1))
+        XCTAssertEqual(requests, 3)
+        XCTAssertEqual(store.response?.run?.current, true)
+        XCTAssertEqual(store.response?.stories.count, 4)
+    }
+
+    func testFollowingAnUpdateStopsWhenThereIsNothingToWaitFor() async {
+        for (data, expected) in [(sample, 1), (payload([], current: false, failed: true), 1),
+                                 (payload([], current: false), 4)] {
+            var requests = 0
+            let store = PatternsStore(authStore: .signedOut) { _ in
+                requests += 1
+                return data
+            }
+            await store.load()
+            await store.followUpdate(every: .milliseconds(1), attempts: 3)
+            XCTAssertEqual(requests, expected)
+        }
+    }
+
+    func testFollowingAnUpdateStopsWhenTheConnectionIsLost() async {
+        var requests = 0
+        let old = payload([], current: false)
+        let store = PatternsStore(authStore: .signedOut) { _ in
+            requests += 1
+            if requests > 1 { throw URLError(.notConnectedToInternet) }
+            return old
+        }
+        await store.load()
+        await store.followUpdate(every: .milliseconds(1))
+        XCTAssertEqual(requests, 2)
+        XCTAssertTrue(store.refreshFailed)
+        XCTAssertNotNil(store.response)
     }
 
     func testBoardsFollowTheLatestResponse() async {
