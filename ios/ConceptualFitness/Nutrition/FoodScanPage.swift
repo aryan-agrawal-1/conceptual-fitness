@@ -134,9 +134,9 @@ struct FoodScanPage: View {
             case .missing(let name):
                 message(name.map { "\($0) is listed, but without its amounts." } ?? "That barcode isn’t listed yet.")
                 primary("Scan the nutrition label") { scanLabel(name) }
+                secondary("Add it yourself") { create(name ?? "") }
                 AdaptiveStack(spacing: 8) {
                     secondary("Search", action: search)
-                    secondary("Add it yourself") { create(name ?? "") }
                     secondary("Scan again", action: scan.reset)
                 }
             case .failed(let text):
@@ -201,7 +201,9 @@ struct FoodScanPage: View {
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(HealthTheme.ink)
+                .multilineTextAlignment(.center)
                 .padding(.horizontal, 12)
+                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .panelSurface(cornerRadius: 16)
         }

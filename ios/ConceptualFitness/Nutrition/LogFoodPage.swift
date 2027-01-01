@@ -272,7 +272,7 @@ struct LogFoodPage: View {
     private var shortcuts: some View {
         HStack(spacing: 8) {
             Button { path.append(.search) } label: {
-                Label("Search foods", systemImage: "magnifyingglass")
+                Label(typeSize.isAccessibilitySize ? "Search" : "Search foods", systemImage: "magnifyingglass")
                     .foregroundStyle(HealthTheme.secondaryInk)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -280,6 +280,7 @@ struct LogFoodPage: View {
                     .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                     .panelSurface(cornerRadius: 25)
             }
+            .accessibilityLabel("Search foods")
             .accessibilityIdentifier("logFood.search")
             Button { path.append(.scan) } label: {
                 Image(systemName: "barcode.viewfinder")

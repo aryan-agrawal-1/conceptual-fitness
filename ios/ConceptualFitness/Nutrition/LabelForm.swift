@@ -168,6 +168,7 @@ struct LabelForm: View {
                 .frame(maxWidth: .infinity, alignment: isLarge ? .leading : .trailing)
         }
         .padding(.horizontal, 16)
+        .padding(.vertical, isLarge ? 10 : 0)
         .frame(minHeight: 48)
     }
 }
