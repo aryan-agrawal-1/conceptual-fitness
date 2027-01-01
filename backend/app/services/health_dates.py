@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -59,6 +60,16 @@ def local_week_start(day: date) -> date:
 
 def date_range(start: date, end: date) -> list[date]:
     return [date.fromordinal(day) for day in range(start.toordinal(), end.toordinal() + 1)]
+
+
+def consecutive_ranges(days: Iterable[date]) -> list[tuple[date, date]]:
+    ranges: list[tuple[date, date]] = []
+    for day in sorted(days):
+        if ranges and day == ranges[-1][1] + timedelta(days=1):
+            ranges[-1] = (ranges[-1][0], day)
+        else:
+            ranges.append((day, day))
+    return ranges
 
 
 def age_on(profile: UserProfile, day: date) -> int | None:

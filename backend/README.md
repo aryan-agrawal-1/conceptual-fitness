@@ -80,6 +80,17 @@ and `has_failure`. Historical progress is separate in `historical_backfill`
 `POST /sync/current/historical-backfill/retry` retries unfinished history.
 Apply migrations before running the updated API and worker.
 
+### How long detailed readings are kept
+
+The hourly task deletes detailed readings once they are summarised. The limits are the same for Fitbit and Apple Health
+and live in `metric_rollups.py`: 2 days for stored heart rate and activity samples, 14 for minutes, 90 for hours and 180
+for baselines. Daily totals, sleep, workouts and scores are kept.
+
+Apple Health samples exist only on the phone once deleted here, so they also wait until the whole import has finished,
+until 2 days after they arrived, and until newer watch samples of that type exist. Each daily total remembers how many
+samples it was made from. A day is only recalculated if at least that many are uploaded again, such as after reinstalling
+the app. Nightly Apple Health readings are kept, because scores use them and Apple has no daily version of them.
+
 ### Historical score checkpoints (batch 2)
 
 The 14-day current import publishes scores first. History has one deterministic
