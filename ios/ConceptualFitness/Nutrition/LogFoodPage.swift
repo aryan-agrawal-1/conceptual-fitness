@@ -14,6 +14,7 @@ struct LogFoodPage: View {
     @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    private static let fade: CGFloat = 28
     @State private var moment: LogMoment
     @State private var path: [LogFoodStep] = []
     @State private var history = FoodHistory()
@@ -31,21 +32,18 @@ struct LogFoodPage: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                if !typeSize.isAccessibilitySize { header }
-                ScrollView {
-                    if typeSize.isAccessibilitySize { header }
-                    waves
-                    VStack(alignment: .leading, spacing: 20) {
-                        if saveFailed, let message = store.message { Text(message).secondaryInk(.footnote) }
-                        dayBefore
-                        foods
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 16)
+            ScrollView {
+                if typeSize.isAccessibilitySize { header }
+                VStack(alignment: .leading, spacing: 20) {
+                    if saveFailed, let message = store.message { Text(message).secondaryInk(.footnote) }
+                    dayBefore
+                    foods
                 }
-                .safeAreaInset(edge: .bottom) { shortcuts }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
             }
+            .safeAreaInset(edge: .top, spacing: 0) { if !typeSize.isAccessibilitySize { header } }
+            .safeAreaInset(edge: .bottom) { shortcuts }
             .ignoresSafeArea(.container, edges: .top)
             .background { AppBackground() }
             .toolbar(.hidden, for: .navigationBar)
@@ -109,9 +107,15 @@ struct LogFoodPage: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
         .padding(.top, 18)
-        .padding(.bottom, 10)
+        .padding(.bottom, Self.fade + 6)
         .background {
-            LinearGradient(colors: NutritionPalette.sky, startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .top)
+            // Foods disappear softly under the end of the purple.
+            VStack(spacing: 0) {
+                LinearGradient(colors: Array(NutritionPalette.sky.prefix(2)), startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [NutritionPalette.sky[1], NutritionPalette.sky[1].opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Self.fade)
+            }
+            .ignoresSafeArea(edges: .top)
         }
     }
 
@@ -147,20 +151,6 @@ struct LogFoodPage: View {
         }
         .lineLimit(1)
         .minimumScaleFactor(0.6)
-    }
-
-    /// Part of the page, so it scrolls away with the foods and nothing slides under it.
-    private var waves: some View {
-        let pour = NutritionPour(
-            day: store.day(moment.date), goals: store.goals(on: moment.date),
-            fullCalories: store.fullCalories(on: moment.date), hidesNumbers: hidesNumbers
-        )
-        return NutritionPourScene(heights: pour.heights(label: 6, spare: 20), reaches: pour.reaches, floor: 8, hasGarnish: false)
-            .animation(.smooth(duration: 0.6), value: pour)
-            .frame(height: 58, alignment: .bottom)
-            .clipped()
-            .background(alignment: .bottom) { NutritionPalette.sky[2].frame(height: 658) }
-            .accessibilityHidden(true)
     }
 
     private var timeButton: some View {
