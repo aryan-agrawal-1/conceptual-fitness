@@ -336,6 +336,7 @@ final class AuthStubProtocol: URLProtocol {
         let status: Int
         let body: String
         var delay = 0.05
+        var headers: [String: String] = [:]
     }
 
     private static let lock = NSLock()
@@ -349,8 +350,10 @@ final class AuthStubProtocol: URLProtocol {
         }
     }
 
-    static func respond(to path: String, status: Int, body: String, delay: Double = 0.05) {
-        lock.withLock { stubs[path] = Stub(status: status, body: body, delay: delay) }
+    static func respond(
+        to path: String, status: Int, body: String, delay: Double = 0.05, headers: [String: String] = [:]
+    ) {
+        lock.withLock { stubs[path] = Stub(status: status, body: body, delay: delay, headers: headers) }
     }
 
     static func fail(_ path: String) {
@@ -387,7 +390,7 @@ final class AuthStubProtocol: URLProtocol {
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + (stub?.delay ?? 0.05)) { [self] in
             guard let stub, let url = request.url,
-                  let response = HTTPURLResponse(url: url, statusCode: stub.status, httpVersion: nil, headerFields: nil)
+                  let response = HTTPURLResponse(url: url, statusCode: stub.status, httpVersion: nil, headerFields: stub.headers)
             else {
                 client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
                 return

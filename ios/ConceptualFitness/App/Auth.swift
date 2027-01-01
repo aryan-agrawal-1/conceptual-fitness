@@ -670,9 +670,11 @@ final class AuthStore: ObservableObject {
                 else { return nil }
                 return detail["code"] as? String
             }
+            let http = response as? HTTPURLResponse
             throw HTTPResponseError(
-                statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0,
-                code: code
+                statusCode: http?.statusCode ?? 0,
+                code: code,
+                retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
             )
         }
     }

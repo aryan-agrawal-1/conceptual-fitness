@@ -190,12 +190,18 @@ struct DataSourcesView: View {
                         LabeledContent("Connected", value: connected.formatted(date: .abbreviated, time: .omitted))
                     }
                     if let message = coordinator.failureMessage { Text(message).foregroundStyle(.secondary) }
+                    if let resumesAt = coordinator.importResumesAt {
+                        Text("Your Apple Health data is still importing. It continues at \(resumesAt.formatted(date: .omitted, time: .shortened)), or when you next open the app after that.")
+                            .secondaryNote()
+                    }
                     if active == .appleWatch && coordinator.appleHealthLooksEmpty {
                         Text("No Apple Watch data has arrived yet. If you turned off access, open Settings, then Privacy & Security, Health, Conceptual Fitness.")
                             .secondaryNote()
                     }
-                    Button(coordinator.isSyncing ? "Syncing…" : "Sync now") { Task { await coordinator.syncIfNeeded() } }
-                        .disabled(coordinator.isSyncing)
+                    Button(coordinator.isSyncing ? "Syncing…" : coordinator.importResumesAt != nil ? "Importing…" : "Sync now") {
+                        Task { await coordinator.syncIfNeeded() }
+                    }
+                    .disabled(coordinator.isSyncing || coordinator.importResumesAt != nil)
                 }
             }
         }

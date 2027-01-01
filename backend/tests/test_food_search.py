@@ -48,6 +48,7 @@ class FakeRedis:
         self.values = {}
         self.lifetimes = {}
         self.counts = {}
+        self.windows = {}
         self.is_down = False
 
     def check(self):
@@ -69,6 +70,11 @@ class FakeRedis:
 
     def expire(self, key, seconds):
         self.check()
+        self.windows[key] = seconds
+
+    def ttl(self, key):
+        self.check()
+        return self.windows.get(key, -1)
 
 
 @pytest.fixture
@@ -254,7 +260,19 @@ def test_one_person_cannot_use_up_the_shared_allowance(client, usda, redis):
     for _ in range(rate_limit.FOOD_SEARCH_LIMIT.limit):
         assert search(client).status_code == 200
 
-    assert search(client).status_code == 429
+    refused = search(client)
+    assert refused.status_code == 429
+    assert refused.headers["Retry-After"] == "600"
+
+
+def test_a_limit_that_lost_its_expiry_still_ends(client, usda, redis):
+    for _ in range(rate_limit.FOOD_SEARCH_LIMIT.limit):
+        search(client)
+    [key] = redis.counts
+    del redis.windows[key]
+
+    assert search(client).headers["Retry-After"] == "600"
+    assert redis.ttl(key) == 600
 
 
 @pytest.mark.parametrize("body", [{}, {"query": ""}, {"query": "a" * 101}, {"query": "egg", "page": 0}])

@@ -112,6 +112,7 @@ enum SensitiveActionError: LocalizedError {
 struct HTTPResponseError: Error {
     let statusCode: Int
     let code: String?
+    var retryAfter: TimeInterval? = nil
 }
 
 enum SensitiveActionPurpose: String {
