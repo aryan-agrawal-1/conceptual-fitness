@@ -137,12 +137,11 @@ struct NutritionHero: View {
                         .accessibilityLabel(spoken(.calories))
                 }
             }
-            if let details {
-                Text(details)
-                    .font(.subheadline.weight(.medium))
-                    .opacity(0.92)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(details ?? " ")
+                .font(.subheadline.weight(.medium))
+                .opacity(0.92)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(details == nil)
         }
     }
 
