@@ -232,6 +232,7 @@ private struct FoundFoodRow: View {
         switch food.id {
         case .usda: "Everyday"
         case .openFoodFacts: food.brand ?? "Packaged"
+        case .label: "From a label"
         }
     }
 
@@ -271,23 +272,25 @@ struct FoodAmount: Equatable {
 struct FoundFoodPage: View {
     let catalogue: FoodCatalogue
     let meal: Meal
-    /// Returns what went wrong, or nil when the food was saved.
-    let save: (FoodDraft) -> String?
+    /// Takes the food and its origin, and returns what went wrong, or nil when it was saved.
+    let save: (FoodDraft, String) -> String?
     @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var food: FoundFood
     @State private var amount: FoodAmount
-    @State private var isLoading = true
+    @State private var isLoading: Bool
     @State private var loadFailed = false
     @State private var failure: String?
     @FocusState private var isTyping: Bool
 
-    init(food: FoundFood, catalogue: FoodCatalogue, meal: Meal, save: @escaping (FoodDraft) -> String?) {
+    init(food: FoundFood, catalogue: FoodCatalogue, meal: Meal, save: @escaping (FoodDraft, String) -> String?) {
         self.catalogue = catalogue
         self.meal = meal
         self.save = save
         _food = State(initialValue: food)
         _amount = State(initialValue: FoodAmount(for: food))
+        // Scanned foods arrive with everything that is known about them.
+        _isLoading = State(initialValue: food.origin == "manual")
     }
 
     private var draft: FoodDraft? {
@@ -339,7 +342,7 @@ struct FoundFoodPage: View {
         .scrollDismissesKeyboard(.interactively)
         .background { AppBackground() }
         .safeAreaInset(edge: .bottom) {
-            Button { failure = draft.flatMap(save) } label: { PrimaryActionLabel(title: "Add to \(meal.phrase)") }
+            Button { failure = draft.flatMap { save($0, food.origin) } } label: { PrimaryActionLabel(title: "Add to \(meal.phrase)") }
                 .buttonStyle(.pressScale)
                 .disabled(problem != nil)
                 .opacity(problem == nil ? 1 : 0.4)
@@ -350,7 +353,7 @@ struct FoundFoodPage: View {
         }
         .navigationTitle("Add food")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
+        .task { if isLoading { await load() } }
     }
 
     private func load() async {
@@ -439,6 +442,7 @@ struct FoundFoodPage: View {
     @ViewBuilder private var credit: some View {
         switch food.id {
         case .usda: Text("From USDA FoodData Central")
+        case .label: Text("Read from the label")
         case .openFoodFacts(let barcode): OpenFoodFactsCredit(link: OpenFoodFacts.productPage(barcode))
         }
     }

@@ -8,7 +8,7 @@ enum OpenFoodFacts {
     static let license = URL(string: "https://opendatacommons.org/licenses/odbl/1-0/")!
     private static let pageSize = 25
     private static let fields = ["code", "product_name", "brands", "nutriments"]
-    private static let servingFields = ["serving_quantity", "serving_quantity_unit"]
+    private static let productFields = ["product_name_en", "serving_quantity", "serving_quantity_unit"]
 
     /// Keeps no cookies and no copies of what was looked up.
     private static let session: URLSession = {
@@ -47,7 +47,7 @@ enum OpenFoodFacts {
 
     static func product(_ barcode: String) -> URLRequest {
         URLRequest(url: website.appending(path: "api/v2/product/\(barcode)").appending(queryItems: [
-            URLQueryItem(name: "fields", value: (fields + servingFields).joined(separator: ","))
+            URLQueryItem(name: "fields", value: (fields + productFields).joined(separator: ","))
         ]))
     }
 
@@ -58,10 +58,15 @@ enum OpenFoodFacts {
     }
 
     static func product(from data: Data) throws -> FoundFood {
-        guard let food = try JSONDecoder().decode(ProductReply.self, from: data).product.found else {
+        guard let food = try listing(from: data) else {
             throw DecodingError.valueNotFound(String.self, .init(codingPath: [], debugDescription: "The product has no name"))
         }
         return food
+    }
+
+    /// Nil when the product is not listed or has no name.
+    static func listing(from data: Data) throws -> FoundFood? {
+        try JSONDecoder().decode(ProductReply.self, from: data).product?.found
     }
 
     private struct SearchReply: Decodable {
@@ -76,12 +81,14 @@ enum OpenFoodFacts {
     }
 
     private struct ProductReply: Decodable {
-        let product: Product
+        let product: Product?
     }
 
     private struct Product: Decodable {
         let code: String
         let name: String?
+        /// The main name is in whatever language the product was first added in.
+        let englishName: String?
         let brands: Brands?
         let nutriments: [String: Loose]?
         let servingQuantity: Loose?
@@ -90,13 +97,15 @@ enum OpenFoodFacts {
         enum CodingKeys: String, CodingKey {
             case code, brands, nutriments
             case name = "product_name"
+            case englishName = "product_name_en"
             case servingQuantity = "serving_quantity"
             case servingUnit = "serving_quantity_unit"
         }
 
         /// Nil without a name, because nobody could tell what it is.
         var found: FoundFood? {
-            guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+            let names = [englishName, name].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard let name = names.first(where: { !$0.isEmpty }) else { return nil }
             let serving = servingQuantity?.number ?? 0
             return FoundFood(
                 id: .openFoodFacts(barcode: code), name: name, brand: brands?.first, per100: per100,

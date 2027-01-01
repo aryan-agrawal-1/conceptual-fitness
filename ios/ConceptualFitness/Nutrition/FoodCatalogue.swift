@@ -11,6 +11,7 @@ struct FoundFood: Hashable, Identifiable {
     enum ID: Hashable {
         case usda(Int)
         case openFoodFacts(barcode: String)
+        case label(UUID)
     }
 
     let id: ID
@@ -20,6 +21,8 @@ struct FoundFood: Hashable, Identifiable {
     var per100: [Nutrient: Double]
     var portions: [Portion] = []
     var unit = "g"
+    /// How it was found, as the server names it.
+    var origin = "manual"
 
     /// Brands are kept in the name so that two makes of the same thing stay apart in the food history.
     var loggedName: String {
@@ -29,7 +32,7 @@ struct FoundFood: Hashable, Identifiable {
 
     func value(grams: Double, meal: Meal? = nil, at time: Date = Date()) -> FoodValue {
         let stamp = JournalCoding.timestamp(time)
-        var value = FoodValue(entryDate: String(stamp.prefix(10)), loggedAt: stamp, name: loggedName, meal: meal)
+        var value = FoodValue(entryDate: String(stamp.prefix(10)), loggedAt: stamp, origin: origin, name: loggedName, meal: meal)
         for (nutrient, amount) in per100 {
             value[keyPath: nutrient.amount] = (amount * grams / 10).rounded() / 10
         }
@@ -85,6 +88,20 @@ struct FoodCatalogue {
         case .openFoodFacts(let barcode):
             try await logged("lookup", .openFoodFacts) {
                 try OpenFoodFacts.product(from: try await loadPublic(OpenFoodFacts.product(barcode)))
+            }
+        case .label: food
+        }
+    }
+
+    /// The product with a scanned barcode, or nil when it is not listed. It can be listed without any amounts.
+    func product(barcode: String) async throws -> FoundFood? {
+        try await logged("barcode", .openFoodFacts) {
+            do {
+                var food = try OpenFoodFacts.listing(from: try await loadPublic(OpenFoodFacts.product(barcode)))
+                food?.origin = "barcode"
+                return food
+            } catch where InsightsConnection.status(error) == 404 {
+                return nil
             }
         }
     }

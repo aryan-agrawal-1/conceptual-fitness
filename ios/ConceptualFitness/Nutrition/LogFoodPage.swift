@@ -5,6 +5,8 @@ private enum LogFoodStep: Hashable {
     case newFood(name: String)
     case edit(FoodValue)
     case found(FoundFood)
+    case scan
+    case label(NutritionLabel, name: String)
 }
 
 struct LogFoodPage: View {
@@ -53,11 +55,17 @@ struct LogFoodPage: View {
                         if path.last == .search { path.removeLast() }
                     }, create: { path.append(.newFood(name: $0)) }, open: { path.append(.found($0)) })
                 case .newFood(let name):
-                    FoodForm(name: name, meal: moment.meal, save: saveNew)
+                    FoodForm(name: name, meal: moment.meal) { saveNew($0) }
                 case .edit(let food):
                     FoodForm(food: food, meal: moment.meal, count: count(food)) { save($0, for: food) }
                 case .found(let food):
-                    FoundFoodPage(food: food, catalogue: store.catalogue, meal: moment.meal, save: saveNew)
+                    FoundFoodPage(food: food, catalogue: store.catalogue, meal: moment.meal) { saveNew($0, origin: $1) }
+                case .scan:
+                    FoodScanPage(catalogue: store.catalogue, open: { path.append(.found($0)) }, check: {
+                        path.append(.label($0, name: $1))
+                    }, search: { path.append(.search) }, create: { path.append(.newFood(name: $0)) })
+                case .label(let label, let name):
+                    LabelForm(label: label, name: name) { path.append(.found($0)) }
                 }
             }
         }
@@ -273,6 +281,15 @@ struct LogFoodPage: View {
                     .panelSurface(cornerRadius: 25)
             }
             .accessibilityIdentifier("logFood.search")
+            Button { path.append(.scan) } label: {
+                Image(systemName: "barcode.viewfinder")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(HealthTheme.ink)
+                    .frame(minWidth: 54, minHeight: 50)
+                    .panelSurface(cornerRadius: 25)
+            }
+            .accessibilityLabel("Scan a barcode or label")
+            .accessibilityIdentifier("logFood.scan")
             Button { path.append(.newFood(name: "")) } label: {
                 Label("New", systemImage: "square.and.pencil")
                     .font(.body.weight(.semibold))
@@ -303,12 +320,12 @@ struct LogFoodPage: View {
     private func count(_ food: FoodValue) -> Int { added[key(food)]?.count ?? 0 }
 
     @discardableResult
-    private func add(_ food: FoodValue) -> Bool {
+    private func add(_ food: FoodValue, origin: String = "manual") -> Bool {
         let time = moment.instant()
         var value = food
         value.entryDate = JournalCoding.day(time, timezone: moment.timezone)
         value.loggedAt = JournalCoding.timestamp(time)
-        value.origin = "manual"
+        value.origin = origin
         value.sourceName = nil
         value.meal = moment.meal
         let id = NutritionStore.newID()
@@ -334,8 +351,8 @@ struct LogFoodPage: View {
         added[key(food)]?.removeLast()
     }
 
-    private func saveNew(_ draft: FoodDraft) -> String? {
-        guard add(draft.value(timezone: moment.timezone)) else { return store.message }
+    private func saveNew(_ draft: FoodDraft, origin: String = "manual") -> String? {
+        guard add(draft.value(timezone: moment.timezone), origin: origin) else { return store.message }
         history = FoodHistory(store.days)
         path = []
         return nil

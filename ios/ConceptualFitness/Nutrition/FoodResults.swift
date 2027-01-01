@@ -127,6 +127,7 @@ private extension FoundFood {
     var listing: String {
         switch id {
         case .usda(let id): "usda \(id)"
+        case .label(let id): "label \(id)"
         case .openFoodFacts: "\(loggedName.lowercased()) \(per100[.calories].map { "\($0.rounded())" } ?? "")"
         }
     }
