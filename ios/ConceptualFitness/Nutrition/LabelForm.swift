@@ -140,6 +140,7 @@ struct LabelForm: View {
                 .accessibilityIdentifier("label.next")
         }
         .navigationTitle("Check the label")
+        .interactiveDismissDisabled()
         .navigationBarTitleDisplayMode(.inline)
     }
 

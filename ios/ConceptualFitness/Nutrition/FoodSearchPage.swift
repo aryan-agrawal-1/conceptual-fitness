@@ -422,6 +422,7 @@ struct FoundFoodPage: View {
             }
         }
         .navigationTitle("Add food")
+        .interactiveDismissDisabled()
         .navigationBarTitleDisplayMode(.inline)
         .task { if isLoading { await load() } }
     }
