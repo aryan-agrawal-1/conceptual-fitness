@@ -635,7 +635,7 @@ final class WeekStripTests: XCTestCase {
     private let width: CGFloat = 390
 
     private func strip(selected: String) -> some View {
-        WeekStrip(today: today, selected: selected, sideInset: 0, choose: { _ in }, spokenValue: { $0 }) { item, _ in
+        WeekStrip(today: today, selected: selected, choiceCount: 0, sideInset: 0, choose: { _ in }, spokenValue: { $0 }) { item, _ in
             Text(item.number).frame(maxWidth: .infinity, minHeight: 48)
         }
         .frame(width: width)

@@ -17,6 +17,7 @@ struct JournalView: View {
     @State private var selection: JournalEditorSelection?
     @State private var checkIn: JournalCheckInSelection?
     @State private var choosingDate = false
+    @State private var choiceCount = 0
     @State private var othersExpanded: Bool?
     @State private var fireBehindToolbar = true
     @State private var fireBehindScrollEdge = true
@@ -69,6 +70,7 @@ struct JournalView: View {
             JournalCalendarView(store: store, selectedDay: day) { chosen in
                 selectedDay = chosen
                 othersExpanded = nil
+                choiceCount += 1
             }
         }
         .sheet(item: $checkIn) { JournalCheckInView(store: store, reminders: reminders, day: $0.day) }
@@ -106,7 +108,7 @@ struct JournalView: View {
 
     private var weekStrip: some View {
         let index = dayIndex
-        return WeekStrip(today: store.today, selected: day, sideInset: Self.sideInset) {
+        return WeekStrip(today: store.today, selected: day, choiceCount: choiceCount, sideInset: Self.sideInset) {
             selectedDay = $0
             othersExpanded = nil
         } spokenValue: {

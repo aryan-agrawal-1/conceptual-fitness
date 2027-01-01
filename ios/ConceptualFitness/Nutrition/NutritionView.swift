@@ -14,6 +14,7 @@ struct NutritionView: View {
     @Environment(\.profileUnits) private var units
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedDate: String?
+    @State private var choiceCount = 0
     @State private var sheet: NutritionSheet?
     @State private var heroBehindBar = true
     @State private var heroBehindClock = true
@@ -83,6 +84,7 @@ struct NutritionView: View {
 
     private func select(_ day: String) {
         selectedDate = day == store.today ? nil : day
+        choiceCount += 1
     }
 
     private func barIcon(_ symbol: String) -> some View {
@@ -113,7 +115,7 @@ struct NutritionView: View {
     private var hero: some View {
         NutritionHero(
             day: day, goals: store.goals(on: date), calorieRange: store.calorieRange(on: date), date: date,
-            today: store.today, fullCalories: store.fullCalories(on: date),
+            today: store.today, choiceCount: choiceCount, fullCalories: store.fullCalories(on: date),
             isLoading: store.isWaitingForFirstSync, hidesNumbers: hidesNumbers,
             hasLogs: { !store.day($0).isEmpty }, choose: select
         )

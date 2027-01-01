@@ -4,6 +4,8 @@ import SwiftUI
 struct WeekStrip<DayLabel: View>: View {
     let today: String
     let selected: String
+    /// Goes up with each choice made in the calendar, so choosing the selected day again returns to its week.
+    let choiceCount: Int
     let sideInset: CGFloat
     let choose: (String) -> Void
     let spokenValue: (String) -> String
@@ -11,11 +13,13 @@ struct WeekStrip<DayLabel: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var weeksAgo: Int?
 
-    init(today: String, selected: String, sideInset: CGFloat, choose: @escaping (String) -> Void,
+    init(today: String, selected: String, choiceCount: Int, sideInset: CGFloat,
+         choose: @escaping (String) -> Void,
          spokenValue: @escaping (String) -> String,
          @ViewBuilder label: @escaping (JournalDay.Item, _ isSelected: Bool) -> DayLabel) {
         self.today = today
         self.selected = selected
+        self.choiceCount = choiceCount
         self.sideInset = sideInset
         self.choose = choose
         self.spokenValue = spokenValue
@@ -43,9 +47,12 @@ struct WeekStrip<DayLabel: View>: View {
         .scrollIndicators(.hidden)
         .padding(.horizontal, -sideInset)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-        .onChange(of: [selected, today]) {
-            withAnimation(reduceMotion ? nil : .snappy) { weeksAgo = JournalDay.weeksAgo(selected, today: today) }
-        }
+        .onChange(of: [selected, today]) { showSelectedWeek() }
+        .onChange(of: choiceCount) { showSelectedWeek() }
+    }
+
+    private func showSelectedWeek() {
+        withAnimation(reduceMotion ? nil : .snappy) { weeksAgo = JournalDay.weeksAgo(selected, today: today) }
     }
 
     private func week(endingOn end: String) -> some View {

@@ -73,6 +73,7 @@ struct NutritionHero: View {
     let calorieRange: CalorieRange?
     let date: String
     let today: String
+    let choiceCount: Int
     let fullCalories: Double?
     let isLoading: Bool
     let hidesNumbers: Bool
@@ -190,7 +191,7 @@ struct NutritionHero: View {
     }
 
     private var week: some View {
-        WeekStrip(today: today, selected: date, sideInset: Self.sideInset, choose: choose) {
+        WeekStrip(today: today, selected: date, choiceCount: choiceCount, sideInset: Self.sideInset, choose: choose) {
             hasLogs($0) ? "Something logged" : "Nothing logged"
         } label: { item, isSelected in
             VStack(spacing: 2) {
