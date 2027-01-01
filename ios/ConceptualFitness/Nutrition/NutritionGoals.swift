@@ -183,7 +183,7 @@ struct GoalsEditor: View {
                     }
                 }
             } footer: {
-                calorieFooter
+                if draft.balance != nil { calorieFooter }
             }
             Section {
                 ForEach(Nutrient.macros) { amountField($0) }
@@ -214,7 +214,7 @@ struct GoalsEditor: View {
             let burned = store.burned(on: store.today)
             if let range = CalorieRange(draft.balance, burned: burned), let burned {
                 Text("You’re likely to burn about \(Nutrient.calories.number(CalorieRange.rounded(burned))) kcal today, so your range is \(range.text).")
-            } else if draft.balance != nil {
+            } else {
                 Text("Compared with the calories you burn each day.")
             }
             if let warning = draft.warning(sex: sex, burned: burned) {
