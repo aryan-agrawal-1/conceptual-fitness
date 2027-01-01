@@ -8,6 +8,7 @@ import VisionKit
 final class FoodScan: ObservableObject {
     enum Phase: Equatable {
         case looking, lookingUp, reading, unreadable
+        case found(FoundFood)
         /// The name is known when the product is listed without its amounts.
         case missing(name: String?)
         case failed(String)
@@ -15,9 +16,15 @@ final class FoodScan: ObservableObject {
 
     private static let logger = Logger(subsystem: "ConceptualFitness", category: "FoodScan")
     @Published private(set) var phase = Phase.looking
+    /// Stays true once a nutrition table was in view, so that the button for it does not flicker.
+    @Published private(set) var seesLabel = false
+    /// The last product's name, for a label that is read in its place.
+    private(set) var name = ""
     private let product: @MainActor (String) async throws -> FoundFood?
     private let read: @MainActor (UIImage) async throws -> NutritionLabel?
     private var barcode = ""
+    /// Barcodes that were already looked up. They are often next to the label someone is aiming at.
+    private var handled: Set<String> = []
     private var work: Task<Void, Never>?
 
     init(product: @escaping @MainActor (String) async throws -> FoundFood?,
@@ -34,16 +41,34 @@ final class FoodScan: ObservableObject {
         return (8...14).contains(digits.count) ? digits : nil
     }
 
+    /// Nutrition tables name protein or carbs next to energy. Ingredient lists and front-of-pack summaries do not.
+    static func isLabel(_ texts: [String]) -> Bool {
+        let text = texts.joined(separator: " ").lowercased()
+        return text.contains(/protein|carbohydrate/) && text.contains(/\d ?k(j|cal)\b|energy|calories/)
+    }
+
+    /// Takes everything in view. A new barcode is looked up at once, and a nutrition table waits to be asked for.
+    func see(barcodes: [String], texts: [String], open: @escaping (FoundFood) -> Void) {
+        if !seesLabel, Self.isLabel(texts) { seesLabel = true }
+        if let new = barcodes.first(where: { Self.barcode($0).map { !handled.contains($0) } ?? false }) { lookUp(new, open: open) }
+    }
+
     func lookUp(_ code: String, open: @escaping (FoundFood) -> Void) {
-        guard phase != .lookingUp, let code = Self.barcode(code) else { return }
+        guard phase != .lookingUp, phase != .reading, let code = Self.barcode(code) else { return }
         barcode = code
+        handled.insert(code)
+        name = ""
         phase = .lookingUp
         work = Task { [weak self, product] in
             let next: Phase
             do {
                 let food = try await product(code)
                 guard !Task.isCancelled else { return }
-                if let food, !food.per100.isEmpty { return open(food) }
+                self?.name = food?.loggedName ?? ""
+                if let food, !food.per100.isEmpty {
+                    self?.phase = .found(food)
+                    return open(food)
+                }
                 next = .missing(name: food?.loggedName)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -56,7 +81,7 @@ final class FoodScan: ObservableObject {
     func retry(open: @escaping (FoundFood) -> Void) { lookUp(barcode, open: open) }
 
     func readLabel(from photo: @escaping @MainActor () async throws -> UIImage, check: @escaping (NutritionLabel) -> Void) {
-        guard phase != .reading else { return }
+        guard phase != .lookingUp, phase != .reading else { return }
         phase = .reading
         work = Task { [weak self, read] in
             var label: NutritionLabel?
@@ -66,23 +91,29 @@ final class FoodScan: ObservableObject {
                 Self.logger.error("Label reading failed; reason=\(String(describing: type(of: error)), privacy: .public)")
             }
             guard !Task.isCancelled else { return }
-            if let label { return check(label) }
+            if let label {
+                self?.phase = .looking
+                return check(label)
+            }
             Self.logger.info("No nutrition table was found in the picture")
             self?.phase = .unreadable
         }
     }
 
-    func reset() {
+    /// Stops unfinished work when the camera is left. What was already found stays for when someone comes back.
+    func pause() {
+        guard phase == .lookingUp || phase == .reading else { return }
         work?.cancel()
+        if phase == .lookingUp { handled.remove(barcode) }
         phase = .looking
     }
 
     private static func message(for error: any Error) -> String {
         if (error as? URLError)?.code == .notConnectedToInternet {
-            return "You’re offline. Connect to look up barcodes, or scan the label instead."
+            return "You’re offline. Connect to look up barcodes, or read the label instead."
         }
         if InsightsConnection.status(error) == 429 { return "That’s a lot of barcodes. Wait a minute, then try again." }
-        return "That barcode couldn’t be looked up. Try again, or scan the label instead."
+        return "That barcode couldn’t be looked up. Try again, or read the label instead."
     }
 }
 
@@ -93,11 +124,12 @@ final class FoodCamera: NSObject, ObservableObject, DataScannerViewControllerDel
     }
 
     @Published private(set) var access = Access.asking
-    var onBarcode: (String) -> Void = { _ in }
+    /// Takes the barcodes and the lines of text in view.
+    var onChange: ([String], [String]) -> Void = { _, _ in }
     fileprivate lazy var scanner = {
         let scanner = DataScannerViewController(
-            recognizedDataTypes: [.barcode(symbologies: [.ean13, .ean8, .upce])], recognizesMultipleItems: false,
-            isHighFrameRateTrackingEnabled: false, isGuidanceEnabled: false, isHighlightingEnabled: true
+            recognizedDataTypes: [.barcode(symbologies: [.ean13, .ean8, .upce]), .text(languages: ["en-GB"])],
+            recognizesMultipleItems: true, isHighFrameRateTrackingEnabled: false, isGuidanceEnabled: false
         )
         scanner.delegate = self
         return scanner
@@ -112,11 +144,11 @@ final class FoodCamera: NSObject, ObservableObject, DataScannerViewControllerDel
     func photo() async throws -> UIImage { try await scanner.capturePhoto() }
 
     func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
-        report(addedItems)
+        report(allItems)
     }
 
     func dataScanner(_ dataScanner: DataScannerViewController, didUpdate updatedItems: [RecognizedItem], allItems: [RecognizedItem]) {
-        report(updatedItems)
+        report(allItems)
     }
 
     func dataScanner(
@@ -126,15 +158,20 @@ final class FoodCamera: NSObject, ObservableObject, DataScannerViewControllerDel
     }
 
     private func report(_ items: [RecognizedItem]) {
-        for case .barcode(let barcode) in items {
-            if let code = barcode.payloadStringValue { return onBarcode(code) }
+        var barcodes: [String] = [], texts: [String] = []
+        for item in items {
+            switch item {
+            case .barcode(let barcode): barcode.payloadStringValue.map { barcodes.append($0) }
+            case .text(let text): texts.append(text.transcript)
+            @unknown default: break
+            }
         }
+        onChange(barcodes, texts)
     }
 }
 
 struct FoodCameraView: UIViewControllerRepresentable {
     let camera: FoodCamera
-    /// Turning this off and on again reports a barcode that is still in view once more.
     let isScanning: Bool
 
     func makeUIViewController(context: Context) -> DataScannerViewController { camera.scanner }

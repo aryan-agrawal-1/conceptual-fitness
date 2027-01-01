@@ -267,6 +267,8 @@ final class FoodScanTests: XCTestCase {
             opened.fulfill()
         }
         await fulfillment(of: [opened], timeout: 2)
+        scan.pause()
+        XCTAssertEqual(scan.phase, .found(oats), "It can be opened again after going back")
     }
 
     func testAProductWithoutAmountsOffersItsLabelByName() async {
@@ -274,8 +276,7 @@ final class FoodScanTests: XCTestCase {
         scan.lookUp("50184453") { _ in XCTFail("Nothing to log yet") }
         await settle(scan)
         XCTAssertEqual(scan.phase, .missing(name: "Marmite"))
-        scan.reset()
-        XCTAssertEqual(scan.phase, .looking)
+        XCTAssertEqual(scan.name, "Marmite")
     }
 
     func testAFailedLookupCanBeRetried() async {
@@ -293,6 +294,61 @@ final class FoodScanTests: XCTestCase {
         await settle(scan)
         XCTAssertEqual(scan.phase, .missing(name: nil))
         XCTAssertEqual(codes, ["5010029000023", "5010029000023"])
+    }
+
+    func testABarcodeNextToTheLabelIsLookedUpOnce() async {
+        var codes: [String] = []
+        let scan = FoodScan { code in
+            codes.append(code)
+            return nil
+        }
+        let table = ["Typical values per 100g", "Energy", "1531kJ / 362kcal", "Protein 12g"]
+        for _ in 0..<3 {
+            scan.see(barcodes: ["5010029000023"], texts: table) { _ in }
+            await settle(scan)
+        }
+        XCTAssertEqual(codes, ["5010029000023"])
+        XCTAssertEqual(scan.phase, .missing(name: nil))
+        XCTAssertTrue(scan.seesLabel)
+        scan.see(barcodes: ["5010029000023", "5000157024671"], texts: []) { _ in }
+        await settle(scan)
+        XCTAssertEqual(codes, ["5010029000023", "5000157024671"])
+        XCTAssertTrue(scan.seesLabel)
+    }
+
+    func testABarcodeDoesNotInterruptReadingALabel() async {
+        let scan = FoodScan(product: { _ in
+            XCTFail("The label comes first")
+            return nil
+        }, read: { _ in nil })
+        scan.readLabel(from: { UIImage() }, check: { _ in })
+        scan.see(barcodes: ["5010029000023"], texts: []) { _ in }
+        XCTAssertEqual(scan.phase, .reading)
+        await settle(scan)
+    }
+
+    func testLeavingDuringALookupAllowsTheBarcodeAgain() async {
+        var codes: [String] = []
+        let scan = FoodScan { code in
+            codes.append(code)
+            return nil
+        }
+        scan.see(barcodes: ["5010029000023"], texts: []) { _ in }
+        scan.pause()
+        XCTAssertEqual(scan.phase, .looking)
+        codes = []
+        scan.see(barcodes: ["5010029000023"], texts: []) { _ in }
+        await settle(scan)
+        XCTAssertEqual(scan.phase, .missing(name: nil))
+        XCTAssertEqual(codes.last, "5010029000023")
+    }
+
+    func testOnlyNutritionTablesCountAsLabels() {
+        XCTAssertTrue(FoodScan.isLabel(["Energy", "Fat", "Carbohydrate"]))
+        XCTAssertTrue(FoodScan.isLabel(["Calories 230", "Protein 3g"]))
+        XCTAssertFalse(FoodScan.isLabel(["Ingredients: wheat, milk protein, sugar, salt"]))
+        XCTAssertFalse(FoodScan.isLabel(["Energy 574kJ 136kcal", "Fat", "Saturates", "Sugars", "Salt"]))
+        XCTAssertFalse(FoodScan.isLabel([]))
     }
 
     func testOnlyWholeBarcodesAreLookedUp() {
