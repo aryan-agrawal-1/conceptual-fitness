@@ -87,11 +87,11 @@ extension FoodDraft {
     }
 }
 
-struct FoodEditor: View {
+/// Corrects food from another app, where an empty field goes back to what was imported.
+private struct FoodCorrectionEditor: View {
     @ObservedObject var store: NutritionStore
     let log: NutritionLog<FoodValue>
     @State private var draft: FoodDraft
-    @State private var confirmsDelete = false
     @State private var saveFailed = false
     @Environment(\.dismiss) private var dismiss
 
@@ -102,15 +102,14 @@ struct FoodEditor: View {
     }
 
     var body: some View {
-        NutritionForm(title: log.isImported ? "Correct food" : "Edit food") {
-            if !log.isImported { FoodDuplicateSection(store: store, log: log) }
+        NutritionForm(title: "Correct food") {
             Section {
-                TextField(log.isImported ? log.value?.name ?? "Name" : "Name", text: $draft.name, axis: .vertical)
+                TextField(log.value?.name ?? "Name", text: $draft.name, axis: .vertical)
                     .accessibilityIdentifier("nutrition.name")
                 Picker("Meal", selection: $draft.meal) {
                     ForEach(Meal.allCases) { Text($0.title).tag(Optional($0)) }
                     // A correction can't remove a meal the other app set.
-                    if !log.isImported || log.value?.meal == nil { Text("Not set").tag(Meal?.none) }
+                    if log.value?.meal == nil { Text("Not set").tag(Meal?.none) }
                 }
                 DatePicker("Time", selection: $draft.loggedAt, in: ...max(Date(), draft.loggedAt))
                     .environment(\.timeZone, NutritionTime.calendar(store.timezone).timeZone)
@@ -120,31 +119,16 @@ struct FoodEditor: View {
             } header: {
                 Text("Amounts")
             } footer: {
-                Text(problem ?? (log.isImported
-                    ? "Empty an amount to go back to what was imported." : "Leave anything you don’t know empty."))
+                Text(draft.invalid ?? "Empty an amount to go back to what was imported.")
             }
             if saveFailed, let message = store.message {
                 Section { Text(message) }
             }
-            if !log.isImported {
-                Section {
-                    Button("Delete food", role: .destructive) { confirmsDelete = true }
-                        .foregroundStyle(HealthTheme.color(for: .risk))
-                        .confirmationDialog("Delete this food?", isPresented: $confirmsDelete, titleVisibility: .visible) {
-                            Button("Delete", role: .destructive) { finish(store.deleteFood(log.id)) }
-                            Button("Cancel", role: .cancel) {}
-                        }
-                }
-            }
         } save: {
-            finish(log.isImported ? correct() : store.saveFood(
-                draft.value(timezone: store.timezone, origin: log.value?.origin ?? "manual"), id: log.id
-            ))
+            finish(correct())
         }
-        .problem(problem)
+        .problem(draft.invalid)
     }
-
-    private var problem: String? { log.isImported ? draft.invalid : draft.problem }
 
     private func correct() -> Bool {
         guard let imported = log.value else { return false }
@@ -152,7 +136,7 @@ struct FoodEditor: View {
     }
 
     private func placeholder(_ nutrient: Nutrient) -> String {
-        guard log.isImported, let amount = log.value?[keyPath: nutrient.amount] else { return "Unknown" }
+        guard let amount = log.value?[keyPath: nutrient.amount] else { return "Unknown" }
         return ProfileInput.number(amount)
     }
 
@@ -181,6 +165,82 @@ struct FoodEditor: View {
                 Text("Use \(FoodDraft.range)").fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+/// A food that was logged here, on the same page that foods are added from.
+struct LoggedFoodPage<Extra: View>: View {
+    let store: NutritionStore
+    let count: Int
+    /// Takes the food with its meal and time, and returns what went wrong, or nil when it was saved.
+    let save: (FoodDraft) -> String?
+    let extra: Extra
+    private let food: FoundFood
+    @State private var moment: LogMoment
+
+    init(store: NutritionStore, value: FoodValue, count: Int = 1, save: @escaping (FoodDraft) -> String?,
+         @ViewBuilder extra: () -> Extra = { EmptyView() }) {
+        self.store = store
+        self.count = count
+        self.save = save
+        self.extra = extra()
+        food = FoundFood(logged: value)
+        _moment = State(initialValue: LogMoment(of: value, today: store.today, timezone: store.timezone))
+    }
+
+    var body: some View {
+        FoundFoodPage(
+            food: food, catalogue: store.catalogue, moment: $moment, chooseMeal: { moment.keepTime(for: $0) },
+            saveTitle: count > 1 ? "Save all \(count)" : "Save"
+        ) { draft, _ in
+            var draft = draft
+            draft.loggedAt = moment.instant()
+            return save(draft)
+        } extra: {
+            extra
+        }
+    }
+}
+
+struct LoggedFoodSheet: View {
+    @ObservedObject var store: NutritionStore
+    let log: NutritionLog<FoodValue>
+    let value: FoodValue
+    @State private var confirmsDelete = false
+    @State private var deleteFailed = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            LoggedFoodPage(store: store, value: value) { draft in
+                guard store.saveFood(draft.value(timezone: store.timezone, origin: value.origin), id: log.id) else { return store.message }
+                dismiss()
+                return nil
+            } extra: {
+                if store.duplicate(of: log) != nil {
+                    VStack(alignment: .leading, spacing: 12) { FoodDuplicateSection(store: store, log: log) }
+                        .paddedPanel(16, cornerRadius: 22)
+                }
+                Button("Delete food", role: .destructive) { confirmsDelete = true }
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(HealthTheme.color(for: .risk))
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .panelSurface(cornerRadius: 16)
+                    .accessibilityIdentifier("foundFood.delete")
+                    .confirmationDialog("Delete this food?", isPresented: $confirmsDelete, titleVisibility: .visible) {
+                        Button("Delete", role: .destructive) {
+                            deleteFailed = !store.deleteFood(log.id)
+                            if !deleteFailed { dismiss() }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    }
+                if deleteFailed, let message = store.message { Text(message).secondaryInk(.footnote) }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+        .tint(HealthTheme.ink)
     }
 }
 
@@ -269,7 +329,7 @@ struct FoodDetails: View {
             }
         }
         .sheet(isPresented: $isCorrecting) {
-            if let log { FoodEditor(store: store, log: log) }
+            if let log { FoodCorrectionEditor(store: store, log: log) }
         }
     }
 

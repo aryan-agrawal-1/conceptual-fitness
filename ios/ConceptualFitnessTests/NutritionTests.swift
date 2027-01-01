@@ -715,6 +715,33 @@ final class FoodCatalogueTests: XCTestCase {
         XCTAssertEqual(untouched.amount.grams, 80)
     }
 
+    func testSomethingLoggedBeforeKeepsItsAmountsAndCanBeScaled() {
+        var value = FoodValue(entryDate: "2026-12-20", loggedAt: "2026-12-20T08:10:00Z", origin: "barcode", name: "Beans", meal: .lunch)
+        value.sodiumMg = 496.85
+        value.fatG = 0.25
+        var draft = FoundFoodDraft(FoundFood(logged: value))
+        XCTAssertNil(draft.problem)
+        XCTAssertFalse(draft.food.lacksDetails)
+        XCTAssertEqual(draft.value(meal: .lunch)?.value(timezone: "UTC").sodiumMg, 496.85)
+        XCTAssertEqual(draft.value(meal: .lunch)?.value(timezone: "UTC").fatG, 0.25)
+        draft.name = "Baked beans"
+        draft.amount.text = "2"
+        let doubled = draft.value(meal: .lunch)?.value(timezone: "UTC")
+        XCTAssertEqual(doubled?.name, "Baked beans")
+        XCTAssertEqual(doubled?.fatG, 0.5)
+        XCTAssertNil(doubled?.caloriesKcal)
+    }
+
+    func testOpeningALoggedFoodKeepsItsTimeWhenTheMealChanges() {
+        let value = FoodValue(entryDate: "2026-12-18", loggedAt: "2026-12-18T19:20:00Z", name: "Beans", meal: .lunch)
+        var moment = LogMoment(of: value, today: "2026-12-20", timezone: "UTC")
+        XCTAssertEqual(moment.meal, .lunch)
+        moment.keepTime(for: .snack)
+        XCTAssertEqual(moment.meal, .snack)
+        XCTAssertEqual(moment.date, "2026-12-18")
+        XCTAssertEqual(moment.instant(), JournalCoding.instant(value.loggedAt))
+    }
+
     func testPackagedFoodsAreReadDespiteMessyData() async throws {
         let page = try await catalogue("""
         {"hits": [

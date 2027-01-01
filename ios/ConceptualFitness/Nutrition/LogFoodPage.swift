@@ -35,6 +35,7 @@ struct LogFoodPage: View {
                 if !typeSize.isAccessibilitySize { header }
                 ScrollView {
                     if typeSize.isAccessibilitySize { header }
+                    waves
                     VStack(alignment: .leading, spacing: 20) {
                         if saveFailed, let message = store.message { Text(message).secondaryInk(.footnote) }
                         dayBefore
@@ -57,7 +58,13 @@ struct LogFoodPage: View {
                 case .newFood(let name):
                     FoodForm(name: name, meal: moment.meal) { saveNew($0) }
                 case .edit(let food):
-                    FoodForm(food: food, meal: moment.meal, count: count(food)) { save($0, for: food) }
+                    if let log = addedLogs(food).first, let value = log.value {
+                        LoggedFoodPage(store: store, value: value, count: count(food)) { save($0, for: food) }
+                    } else {
+                        FoundFoodPage(
+                            food: FoundFood(logged: food), catalogue: store.catalogue, moment: $moment, chooseMeal: choose
+                        ) { draft, _ in saveNew(draft) }
+                    }
                 case .found(let food):
                     FoundFoodPage(food: food, catalogue: store.catalogue, moment: $moment, chooseMeal: choose) { saveNew($0, origin: $1) }
                 case .scan:
@@ -102,8 +109,10 @@ struct LogFoodPage: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
         .padding(.top, 18)
-        .padding(.bottom, 48)
-        .background { scene }
+        .padding(.bottom, 10)
+        .background {
+            LinearGradient(colors: NutritionPalette.sky, startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .top)
+        }
     }
 
     private func choose(_ meal: Meal) {
@@ -140,16 +149,17 @@ struct LogFoodPage: View {
         .minimumScaleFactor(0.6)
     }
 
-    private var scene: some View {
+    /// Part of the page, so it scrolls away with the foods and nothing slides under it.
+    private var waves: some View {
         let pour = NutritionPour(
             day: store.day(moment.date), goals: store.goals(on: moment.date),
             fullCalories: store.fullCalories(on: moment.date), hidesNumbers: hidesNumbers
         )
         return NutritionPourScene(heights: pour.heights(label: 6, spare: 20), reaches: pour.reaches, floor: 8, hasGarnish: false)
             .animation(.smooth(duration: 0.6), value: pour)
-            .background { LinearGradient(colors: NutritionPalette.sky, startPoint: .top, endPoint: .bottom) }
+            .frame(height: 58, alignment: .bottom)
             .clipped()
-            .ignoresSafeArea(edges: .top)
+            .background(alignment: .bottom) { NutritionPalette.sky[2].frame(height: 658) }
             .accessibilityHidden(true)
     }
 
@@ -315,9 +325,11 @@ struct LogFoodPage: View {
 
     // MARK: Saving
 
-    private func key(_ food: FoodValue) -> String {
+    private func key(_ food: FoodValue) -> String { key(food, on: moment.date, meal: moment.meal) }
+
+    private func key(_ food: FoodValue, on date: String, meal: Meal) -> String {
         let amounts = Nutrient.allCases.map { food[keyPath: $0.amount].map { "\($0)" } ?? "" }
-        return ([moment.date, moment.meal.rawValue] + (food.name.map { [$0.lowercased()] } ?? amounts)).joined(separator: "|")
+        return ([date, meal.rawValue] + (food.name.map { [$0.lowercased()] } ?? amounts)).joined(separator: "|")
     }
 
     private func count(_ food: FoodValue) -> Int { added[key(food)]?.count ?? 0 }
@@ -335,15 +347,15 @@ struct LogFoodPage: View {
         saveFailed = !store.saveFood(value, id: id)
         guard !saveFailed else { return false }
         added[key(food), default: []].append(id)
-        remember(food)
+        remember(food, as: key(food))
         return true
     }
 
-    private func remember(_ food: FoodValue) {
-        if let index = extras.firstIndex(where: { $0.key == key(food) }) {
+    private func remember(_ food: FoodValue, as key: String) {
+        if let index = extras.firstIndex(where: { $0.key == key }) {
             extras[index].food = food
         } else {
-            extras.append((key(food), food))
+            extras.append((key, food))
         }
     }
 
@@ -361,25 +373,30 @@ struct LogFoodPage: View {
         return nil
     }
 
-    /// Adds a food with the amounts typed, or changes it wherever it was already added here.
-    private func save(_ draft: FoodDraft, for food: FoodValue) -> String? {
+    private func addedLogs(_ food: FoodValue) -> [NutritionLog<FoodValue>] {
         let ids = added[key(food)] ?? []
-        guard !ids.isEmpty else { return saveNew(draft) }
-        for log in store.day(moment.date).food where ids.contains(log.id) {
+        return store.day(moment.date).food.filter { ids.contains($0.id) }
+    }
+
+    /// Changes a food everywhere it was added here. Each one keeps its own time unless another was picked.
+    private func save(_ draft: FoodDraft, for food: FoodValue) -> String? {
+        let logs = addedLogs(food)
+        let hasNewTime = logs.first?.value.map { JournalCoding.instant($0.loggedAt) != draft.loggedAt } ?? false
+        for log in logs {
             guard let old = log.value else { continue }
             var changed = draft
-            changed.meal = old.meal
-            changed.loggedAt = JournalCoding.instant(old.loggedAt)
+            if !hasNewTime { changed.loggedAt = JournalCoding.instant(old.loggedAt) }
             guard store.saveFood(changed.value(timezone: moment.timezone, origin: old.origin), id: log.id) else {
                 return store.message
             }
         }
         let value = draft.value(timezone: moment.timezone)
-        if key(value) != key(food) {
-            added[key(food)] = nil
-            added[key(value), default: []] += ids
+        let old = key(food), new = key(value, on: value.entryDate, meal: value.meal ?? moment.meal)
+        if new != old {
+            added[new, default: []] += added.removeValue(forKey: old) ?? []
+            extras.removeAll { $0.key == old }
         }
-        remember(value)
+        remember(value, as: new)
         history = FoodHistory(store.days)
         path = []
         return nil
@@ -577,38 +594,18 @@ private struct FoodForm: View {
     }
 
     let meal: Meal
-    /// How many times an existing food was already added, or nil for a new food.
-    let count: Int?
     /// Returns what went wrong, or nil when the food was saved.
     let save: (FoodDraft) -> String?
     @State private var draft: FoodDraft
     @State private var failure: String?
-    @State private var showsOthers: Bool
+    @State private var showsOthers = false
     @FocusState private var focus: Field?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(name: String, meal: Meal, save: @escaping (FoodDraft) -> String?) {
         self.meal = meal
-        count = nil
         self.save = save
         _draft = State(initialValue: FoodDraft(name: name.prefix(1).uppercased() + name.dropFirst(), meal: meal, loggedAt: Date()))
-        _showsOthers = State(initialValue: false)
-    }
-
-    init(food: FoodValue, meal: Meal, count: Int, save: @escaping (FoodDraft) -> String?) {
-        self.meal = meal
-        self.count = count
-        self.save = save
-        _draft = State(initialValue: FoodDraft(food))
-        _showsOthers = State(initialValue: Nutrient.others.contains { food[keyPath: $0.amount] != nil })
-    }
-
-    private var action: String {
-        switch count ?? 0 {
-        case 0: "Add to \(meal.phrase)"
-        case 1: "Save"
-        case let count: "Save all \(count)"
-        }
     }
 
     var body: some View {
@@ -633,7 +630,7 @@ private struct FoodForm: View {
         .scrollDismissesKeyboard(.interactively)
         .background { AppBackground() }
         .safeAreaInset(edge: .bottom) {
-            Button { failure = save(draft) } label: { PrimaryActionLabel(title: action) }
+            Button { failure = save(draft) } label: { PrimaryActionLabel(title: "Add to \(meal.phrase)") }
                 .buttonStyle(.pressScale)
                 .disabled(draft.problem != nil)
                 .opacity(draft.problem == nil ? 1 : 0.4)
@@ -642,9 +639,9 @@ private struct FoodForm: View {
                 .background(HealthTheme.page)
                 .accessibilityIdentifier("newFood.save")
         }
-        .navigationTitle(count == nil ? "New food" : "Edit food")
+        .navigationTitle("New food")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { if count == nil { focus = .amount(.calories) } }
+        .onAppear { focus = .amount(.calories) }
     }
 
     private var isEmpty: Bool {
