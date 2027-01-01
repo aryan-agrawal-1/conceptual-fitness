@@ -115,6 +115,9 @@ struct LogFoodPage: View {
                 LinearGradient(colors: [NutritionPalette.sky[1], NutritionPalette.sky[1].opacity(0)], startPoint: .top, endPoint: .bottom)
                     .frame(height: Self.fade)
             }
+            .background(alignment: .top) {
+                if typeSize.isAccessibilitySize { NutritionPalette.sky[0].frame(height: 800).offset(y: -800) }
+            }
             .ignoresSafeArea(edges: .top)
         }
     }
