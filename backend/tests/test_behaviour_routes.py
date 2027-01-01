@@ -18,6 +18,7 @@ from app.models import (
 from app.services import behaviour_analysis
 from app.services.account_export import category_specs
 from app.services.behaviour_analysis import needs_run, run_analysis
+from app.tasks import behaviour_analysis as analysis_tasks
 from tests.behaviour_helpers import TODAY, preference, seed
 from tests.test_journal_sync import edit, pref
 
@@ -167,11 +168,100 @@ def test_sync_queues_analysis_for_inputs_and_private_switches_only(
     assert queued_analyses == []
     client.post("/journal/sync", json={"entries": [
         edit("mood", value={"type": "rating", "value": 4})]})
-    assert queued_analyses == [(user.id, "edit")]
+    assert queued_analyses == [(user.id, 2)]
     client.post("/journal/sync", json={"preferences": [pref("opt_in:substances", True)]})
     client.post("/journal/sync", json={"preferences": [
         dict(pref("pin:alcohol", False), edited_at="2026-10-25T13:00:00Z")]})
-    assert queued_analyses[1:] == [(user.id, "edit"), (user.id, "edit")]
+    assert queued_analyses[1:] == [(user.id, 3), (user.id, 4)]
+
+
+def saved_runs(session) -> list[str]:
+    return list(session.scalars(select(BehaviourAnalysisRun.id).order_by(BehaviourAnalysisRun.started_at)))
+
+
+def test_each_analysis_replaces_the_last_one_but_keeps_checkpoints(session, user, analyse) -> None:
+    seed(session, user, days=75)
+    checkpoint = analyse()
+    first = analyse()
+    assert saved_runs(session) == [checkpoint.id, first.id]
+    second = analyse()
+    assert saved_runs(session) == [checkpoint.id, second.id]
+    next_checkpoint = run_analysis(session, user.id, trigger="edit", today=TODAY + timedelta(days=16))
+    assert next_checkpoint.trigger == "checkpoint"
+    assert saved_runs(session) == [checkpoint.id, next_checkpoint.id]
+    with_results = set(session.scalars(select(BehaviourAnalysisResult.run_id)))
+    assert with_results == {checkpoint.id, next_checkpoint.id}
+
+
+def test_replacing_an_analysis_leaves_other_accounts_and_shown_patterns_alone(
+    session, user, client, analyse, make_user
+) -> None:
+    other = make_user("other@example.com", profile={"timezone": "UTC"})
+    kept = [run_analysis(session, other.id, trigger="edit", today=TODAY).id]
+    seed(session, user)
+    analyse()
+    analyse()
+    before = client.get("/insights/patterns").json()
+    shown = [dict(pair_id=item["pair_id"], stratum=item["stratum"]) for item in findings(before)]
+    client.post("/insights/patterns/seen", json={"patterns": shown})
+    views = len(session.scalars(select(BehaviourPatternView)).all())
+    analyse()
+    after = client.get("/insights/patterns").json()
+    assert [(item["pair_id"], item["state"]) for item in findings(after)] == [
+        (item["pair_id"], item["state"]) for item in findings(before)]
+    assert len(session.scalars(select(BehaviourPatternView)).all()) == views > 0
+    assert session.scalars(select(BehaviourAnalysisRun.id).where(
+        BehaviourAnalysisRun.user_id == other.id)).all() == kept
+
+
+def test_a_failed_analysis_deletes_nothing_and_the_next_good_one_clears_it(
+    session, user, analyse, monkeypatch
+) -> None:
+    seed(session, user)
+    checkpoint, latest = analyse(), analyse()
+    with monkeypatch.context() as patch:
+        patch.setattr(behaviour_analysis, "analyse", lambda *args, **kwargs: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            analyse()
+    assert saved_runs(session)[:2] == [checkpoint.id, latest.id] and len(saved_runs(session)) == 3
+    repaired = analyse()
+    assert saved_runs(session) == [checkpoint.id, repaired.id]
+
+
+def test_only_the_last_journal_change_is_analysed(session, user) -> None:
+    seed(session, user)
+    state = session.get(JournalState, user.id)
+    state.analysis_revision = 3
+    session.commit()
+    run = analysis_tasks.run_behaviour_analysis
+    assert run(user.id, "edit", 1) is None and run(user.id, "edit", 2) is None
+    assert saved_runs(session) == []
+    analysed = run(user.id, "edit", 3)
+    assert saved_runs(session) == [analysed]
+    assert session.get(BehaviourAnalysisRun, analysed).analysis_revision == 3
+
+
+def test_an_analysis_that_is_already_up_to_date_is_not_repeated(session, user) -> None:
+    seed(session, user)
+    run = analysis_tasks.run_behaviour_analysis
+    first = run(user.id, "edit", 1)
+    assert first is not None
+    assert run(user.id, "edit", 1) is None and run(user.id, "weekly") is None
+    assert saved_runs(session) == [first]
+
+
+def test_journal_changes_wait_before_they_are_analysed(user, monkeypatch) -> None:
+    queued = []
+    monkeypatch.setattr(analysis_tasks.run_behaviour_analysis, "apply_async",
+                        lambda args, countdown: queued.append((args, countdown)))
+    assert analysis_tasks.enqueue_analysis_after_changes(user.id, 7)
+    assert queued == [((user.id, "edit", 7), analysis_tasks.SECONDS_AFTER_LAST_CHANGE)]
+
+    def unavailable(*args, **kwargs):
+        raise ConnectionError
+
+    monkeypatch.setattr(analysis_tasks.run_behaviour_analysis, "apply_async", unavailable)
+    assert not analysis_tasks.enqueue_analysis_after_changes(user.id, 8)
 
 
 def test_results_and_experiments_are_exported() -> None:

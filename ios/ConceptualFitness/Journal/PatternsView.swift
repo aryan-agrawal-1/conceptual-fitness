@@ -118,6 +118,7 @@ struct PatternsView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .refreshable { await store.load() }
         .task { await store.load() }
+        .task(id: store.isBeingUpdated) { await store.followUpdate() }
         .onAppear { isOnScreen = true }
         .onDisappear { isOnScreen = false }
     }

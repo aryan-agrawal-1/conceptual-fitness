@@ -11,7 +11,7 @@ from app.db.sealed_json import JournalTextUnavailable
 from app.journal import JournalCatalogue
 from app.models import JournalState
 from app.services.journal_catalogue import CATALOGUES
-from app.tasks.behaviour_analysis import enqueue_behaviour_analysis
+from app.tasks.behaviour_analysis import enqueue_analysis_after_changes
 from app.services.journal_storage import (
     CLOCK_AHEAD, JournalAccountUnavailable, JournalSync, apply_sync, changes,
 )
@@ -57,7 +57,7 @@ def synchronize(payload: JournalSync, session: DbSession, user: CurrentUser) -> 
         before = state.analysis_revision if state else 0
         result = apply_sync(session, user.id, payload)
         if result["analysis_revision"] != before:
-            enqueue_behaviour_analysis(user.id, "edit")
+            enqueue_analysis_after_changes(user.id, result["analysis_revision"])
     except JournalAccountUnavailable:
         raise
     except ValueError as exc:

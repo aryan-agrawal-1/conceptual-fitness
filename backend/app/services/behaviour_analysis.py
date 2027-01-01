@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.security import utcnow
@@ -417,14 +417,35 @@ def analyse(data: UserData, *, tracking_day: int, checkpoint: bool,
     return results
 
 
-def latest_runs(session: Session, user_id: str) -> tuple[BehaviourAnalysisRun | None, list[BehaviourAnalysisRun]]:
-    runs = session.scalars(select(BehaviourAnalysisRun).where(
+def usable_runs(user_id: str):
+    return (
         BehaviourAnalysisRun.user_id == user_id, BehaviourAnalysisRun.status == "completed",
         BehaviourAnalysisRun.algorithm_version == ALGORITHM_VERSION,
         BehaviourAnalysisRun.map_version == BEHAVIOUR_MAP_V1.version,
+    )
+
+
+def latest_runs(session: Session, user_id: str) -> tuple[BehaviourAnalysisRun | None, list[BehaviourAnalysisRun]]:
+    runs = session.scalars(select(BehaviourAnalysisRun).where(
+        *usable_runs(user_id),
     ).order_by(BehaviourAnalysisRun.started_at.desc())).all()
     checkpoints = [run for run in runs if run.checkpoint_day is not None and run.trigger == "checkpoint"]
     return (runs[0] if runs else None), checkpoints
+
+
+def latest_results(
+    session: Session, user_id: str,
+) -> tuple[BehaviourAnalysisRun | None, list[BehaviourAnalysisResult]]:
+    """Reads the run and its results in one query, because a newer run can delete them between two."""
+    latest = select(BehaviourAnalysisRun.id).where(
+        *usable_runs(user_id),
+    ).order_by(BehaviourAnalysisRun.started_at.desc()).limit(1).scalar_subquery()
+    rows = session.execute(select(BehaviourAnalysisRun, BehaviourAnalysisResult).outerjoin(
+        BehaviourAnalysisResult, BehaviourAnalysisResult.run_id == BehaviourAnalysisRun.id,
+    ).where(BehaviourAnalysisRun.id == latest).order_by(
+        BehaviourAnalysisResult.pair_id, BehaviourAnalysisResult.stratum,
+    )).all()
+    return (rows[0][0] if rows else None), [result for _, result in rows if result is not None]
 
 
 def stage_lookup(session: Session, run: BehaviourAnalysisRun | None) -> dict[tuple[str, str], str]:
@@ -451,8 +472,28 @@ def due_checkpoint(tracking_day: int) -> int | None:
     return tracking_day // CHECKPOINT_DAYS * CHECKPOINT_DAYS
 
 
+def wait_for_turn(session: Session, user_id: str) -> None:
+    """Runs one analysis per account at a time, until the transaction ends.
+
+    It doesn't lock the account row, because saving a journal answer needs that.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(select(func.pg_advisory_xact_lock(
+            func.hashtextextended(f"behaviour_analysis:{user_id}", 0),
+        )))
+
+
+def delete_replaced_runs(session: Session, run: BehaviourAnalysisRun) -> int:
+    """Keeps every completed checkpoint, because later runs carry its stages."""
+    return session.execute(delete(BehaviourAnalysisRun).where(
+        BehaviourAnalysisRun.user_id == run.user_id,
+        BehaviourAnalysisRun.id != run.id,
+        or_(BehaviourAnalysisRun.trigger != "checkpoint", BehaviourAnalysisRun.status != "completed"),
+    ).execution_options(synchronize_session=False)).rowcount
+
+
 def run_analysis(session: Session, user_id: str, *, trigger: str, today: date | None = None) -> BehaviourAnalysisRun:
-    started = clock.monotonic()
+    started, started_at = clock.monotonic(), utcnow()
     profile = get_or_create_profile(session, user_id)
     today = today or local_date_for_profile(profile)
     window_end = today - timedelta(days=1)
@@ -474,9 +515,8 @@ def run_analysis(session: Session, user_id: str, *, trigger: str, today: date | 
         checkpoint_day=checkpoint_day if is_checkpoint else (
             last_checkpoint.checkpoint_day if last_checkpoint else None),
         analysis_revision=state.analysis_revision if state else 0, settings=SETTINGS,
+        started_at=started_at,
     )
-    session.add(run)
-    session.flush()
     try:
         results = analyse(
             data, tracking_day=tracking_day, checkpoint=is_checkpoint,
@@ -485,9 +525,14 @@ def run_analysis(session: Session, user_id: str, *, trigger: str, today: date | 
         )
     except Exception:
         run.status, run.error_code, run.completed_at = "failed", "analysis_error", utcnow()
+        session.add(run)
         session.commit()
         logger.exception("Behaviour analysis failed run=%s trigger=%s", run.id, run.trigger)
         raise
+    # Saved only now, because an unfinished run would make new journal answers wait for it.
+    run.status, run.completed_at = "completed", utcnow()
+    session.add(run)
+    session.flush()
     for result in results:
         session.add(BehaviourAnalysisResult(
             run_id=run.id, user_id=user_id, pair_id=result.pair.id, input_id=result.pair.input_id,
@@ -499,14 +544,14 @@ def run_analysis(session: Session, user_id: str, *, trigger: str, today: date | 
             labels=result.labels, included_dates=result.included_dates,
             excluded_days=result.excluded_days,
         ))
-    run.status, run.completed_at = "completed", utcnow()
+    replaced = delete_replaced_runs(session, run)
     if state is not None and state.analysis_revision == run.analysis_revision:
         state.analysis_dirty_from = None
     session.commit()
     logger.info(
-        "Behaviour analysis completed run=%s trigger=%s pairs=%d tested=%d checkpoint=%s seconds=%.2f",
+        "Behaviour analysis completed run=%s trigger=%s pairs=%d tested=%d checkpoint=%s replaced=%d seconds=%.2f",
         run.id, run.trigger, len(results), sum(result.tested for result in results),
-        run.checkpoint_day, clock.monotonic() - started,
+        run.checkpoint_day, replaced, clock.monotonic() - started,
     )
     return run
 
