@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from statistics import mean, median
@@ -9,8 +10,21 @@ from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.security import aware
-from app.models import HealthConnection, MetricSample, RawHealthRecord, SleepSession, User
-from app.services.health_dates import get_or_create_profile, local_date_for_profile, timezone_for_profile
+from app.models import (
+    HealthConnection,
+    MetricDailyRollup,
+    MetricSample,
+    RawHealthRecord,
+    SleepSession,
+    User,
+)
+from app.services.health_dates import (
+    consecutive_ranges,
+    date_range,
+    get_or_create_profile,
+    local_date_for_profile,
+    timezone_for_profile,
+)
 from app.services.hrv import APPLE_HEALTH_PLATFORM, HRV_METRIC, SDNN
 from app.services.metric_rollups import HighVolumeRecord, replace_high_volume_rollups
 from app.services.workout_records import normalize_provider_workout, remove_provider_workouts
@@ -26,6 +40,9 @@ BASAL_ENERGY = "HKQuantityTypeIdentifierBasalEnergyBurned"
 WRIST_TEMPERATURE_METRIC = "wrist_temperature"
 SKIN_TEMPERATURE_VARIATION = "skin_temperature_variation"
 WATCH_PRODUCT_PREFIX = "Watch"
+PRODUCT_TYPE = RawHealthRecord.raw_json["source"]["product_type"].as_string()
+# Daily rollup metadata: how many watch samples of each type the cleanup deleted for that day.
+DELETED_SAMPLES = "deleted_samples"
 SLEEP_SESSION_GAP = timedelta(minutes=30)
 NIGHT_MARGIN = timedelta(days=1)
 WHOLE_NIGHT_MARGIN = timedelta(days=2)
@@ -370,38 +387,76 @@ def rebuild_wrist_temperature_variation(session: Session, *, user_id: str, start
 
 def rebuild_apple_activity_rollups(session: Session, *, user_id: str, start: date, end: date) -> None:
     zone = timezone_for_profile(get_or_create_profile(session, user_id))
-    range_start = datetime.combine(start, time.min, zone)
-    range_end = datetime.combine(end + timedelta(days=1), time.min, zone)
+
+    def start_of(day: date) -> datetime:
+        return datetime.combine(day, time.min, zone)
+
     records = session.scalars(
         select(RawHealthRecord).where(
             RawHealthRecord.user_id == user_id,
             RawHealthRecord.source_platform == APPLE_HEALTH_PLATFORM,
             RawHealthRecord.data_type.in_(ROLLUP_DATA_TYPES),
-            RawHealthRecord.start_time >= range_start,
-            RawHealthRecord.start_time < range_end,
+            RawHealthRecord.start_time >= start_of(start),
+            RawHealthRecord.start_time < start_of(end + timedelta(days=1)),
         )
     ).all()
     if not records:
         return
     connection = session.get(HealthConnection, records[0].connection_id)
+    records = [record for record in records if recorded_by_watch(record.raw_json or {})]
+    cleaned_days = _days_missing_deleted_samples(session, user_id, start, end, records)
     for metric, mapping in ROLLUP_MAPPINGS.items():
+        kept_days = cleaned_days.get(metric, set())
         usable = [
             high_volume_record(record, metric, mapping)
             for record in records
             if record.data_type in mapping.data_types
-            and recorded_by_watch(record.raw_json or {})
+            and record.civil_date not in kept_days
             and (record.raw_json or {}).get("unit") == mapping.accepted_unit
             and (record.raw_json or {}).get("value") is not None
         ]
-        replace_high_volume_rollups(
-            session,
-            account=connection,
-            metric=metric,
-            records=usable,
-            range_start=range_start,
-            range_end=range_end,
-        )
+        for first, last in consecutive_ranges(set(date_range(start, end)) - kept_days):
+            range_start, range_end = start_of(first), start_of(last + timedelta(days=1))
+            replace_high_volume_rollups(
+                session,
+                account=connection,
+                metric=metric,
+                records=[
+                    record
+                    for record in usable
+                    if range_start <= (record.observed_at or record.start_time) < range_end
+                ],
+                range_start=range_start,
+                range_end=range_end,
+            )
     session.flush()
+
+
+def _days_missing_deleted_samples(
+    session: Session, user_id: str, start: date, end: date, records: list[RawHealthRecord]
+) -> dict[str, set[date]]:
+    """Days by metric whose samples were cleaned up and have not all been uploaded again.
+
+    Their totals can no longer be worked out from what is stored, so the saved ones stay.
+    """
+    stored = Counter((record.civil_date, record.data_type) for record in records)
+    rollups = session.execute(
+        select(
+            MetricDailyRollup.metric, MetricDailyRollup.civil_date, MetricDailyRollup.metadata_json
+        ).where(
+            MetricDailyRollup.user_id == user_id,
+            MetricDailyRollup.metric.in_(ROLLUP_MAPPINGS),
+            # A record keeps the date of the time zone it was stored in, which can be a neighbouring day.
+            MetricDailyRollup.civil_date >= start - timedelta(days=1),
+            MetricDailyRollup.civil_date <= end + timedelta(days=1),
+        )
+    )
+    missing: dict[str, set[date]] = {}
+    for metric, day, metadata in rollups:
+        deleted = metadata.get(DELETED_SAMPLES, {})
+        if any(stored[day, data_type] < count for data_type, count in deleted.items()):
+            missing.setdefault(metric, set()).add(day)
+    return missing
 
 
 def high_volume_record(record: RawHealthRecord, metric: str, mapping: RollupMapping) -> HighVolumeRecord:
