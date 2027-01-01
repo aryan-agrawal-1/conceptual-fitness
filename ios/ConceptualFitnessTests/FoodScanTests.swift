@@ -84,6 +84,65 @@ final class NutritionLabelTests: XCTestCase {
         XCTAssertEqual(read.weight, 100)
     }
 
+    private func changing(_ row: Int, to cells: [(text: String, x: CGFloat)]) -> Table {
+        var table = ukTable
+        table[row] = cells
+        return table
+    }
+
+    func testAClaimAboveTheTableIsNotItsHeader() throws {
+        let claims: Table = [[("A source of protein - 22.8g per 100g", 400)], [("Net weight 450g", 0)]]
+        let read = try XCTUnwrap(label(claims + ukTable))
+        XCTAssertEqual(read.amounts, ukAmounts)
+        XCTAssertEqual(read.serving, 37.5)
+    }
+
+    func testThePacketWeightIsNotAServing() throws {
+        let read = try XCTUnwrap(label([[("450g", 0)], [("Energy", 0), ("362kcal", 300)], [("Fat", 0), ("2.0g", 300)]]))
+        XCTAssertNil(read.serving)
+        XCTAssertNil(read.weight)
+    }
+
+    func testAnAmountThatLostItsDecimalPointIsLeftOut() throws {
+        let sugars = try XCTUnwrap(label(changing(6, to: [("of which sugars", 0), ("42g", 300), ("1.6g", 480)])))
+        XCTAssertNil(sugars.amounts[.sugar])
+        XCTAssertEqual(sugars.amounts.count, ukAmounts.count - 1)
+        let oneColumn = try XCTUnwrap(label([
+            [("Per 100g", 300)], [("Energy", 0), ("394kcal", 300)], [("Fat", 0), ("2.7g", 300)],
+            [("Carbohydrate", 0), ("82.3g", 300)], [("Protein", 0), ("85g", 300)]
+        ]))
+        XCTAssertEqual(oneColumn.amounts, [.calories: 394, .fat: 2.7, .carbs: 82.3])
+    }
+
+    func testAnAmountFromTheServingColumnIsLeftOut() throws {
+        let read = try XCTUnwrap(label(changing(8, to: [("Protein", 0), ("4.5g", 480)])))
+        XCTAssertNil(read.amounts[.protein])
+        XCTAssertEqual(read.amounts[.carbs], 69)
+    }
+
+    func testEnergySetApartFromTheOtherAmounts() throws {
+        var table = changing(1, to: [("Energy", 0), ("1,531kJ", 130), ("362kcal", 230), ("574kJ", 360), ("136kcal", 480)])
+        table.remove(at: 2)
+        XCTAssertEqual(try XCTUnwrap(label(table)).amounts, ukAmounts)
+    }
+
+    func testWhatAnAdultNeedsInADayIsNotInTheFood() throws {
+        var table = changing(1, to: [("Energy", 0), ("1531kJ", 300), ("574kJ", 480), ("8400kJ", 800)])
+        table.insert([("2000kcal", 800)], at: 2)
+        XCTAssertEqual(try XCTUnwrap(label(table)).amounts, ukAmounts)
+        let withoutEnergy = [ukTable[0]] + ukTable[3...] + [[("Reference intake of an average adult (8400kJ/2000kcal)", 0)]]
+        XCTAssertNil(try XCTUnwrap(label(withoutEnergy)).amounts[.calories])
+    }
+
+    func testCaloriesThatDisagreeWithTheKilojoulesAreLeftOut() throws {
+        XCTAssertNil(try XCTUnwrap(label(changing(2, to: [("862kcal", 300), ("136kcal", 480)]))).amounts[.calories])
+    }
+
+    func testTooFewCaloriesAreNoticedWhenSomeAmountsAreMissing() {
+        XCTAssertTrue(NutritionLabel.looksWrong([.calories: 39, .sugar: 80.8], weight: 100))
+        XCTAssertFalse(NutritionLabel.looksWrong([.calories: 362, .sugar: 4.2], weight: 100))
+    }
+
     func testOtherTextIsNotALabel() {
         XCTAssertNil(label([[("Ingredients: Wheat (95%), Sugar, Salt, Protein", 0)], [("Best before 12 2027", 0)]]))
         XCTAssertNil(label([]))
@@ -98,23 +157,30 @@ final class NutritionLabelTests: XCTestCase {
         XCTAssertFalse(NutritionLabel.looksWrong(misread, weight: 100))
     }
 
-    func testAPrintedTableIsReadFromAPicture() async throws {
-        let size = CGSize(width: 1000, height: 560)
+    private func picture(bend: CGFloat = 0) -> UIImage {
+        let size = CGSize(width: 1000, height: 660)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
-        let photo = UIGraphicsImageRenderer(size: size, format: format).image { context in
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
             UIColor.white.setFill()
             context.fill(CGRect(origin: .zero, size: size))
             for (row, cells) in ukTable.enumerated() {
                 for cell in cells {
+                    let x = 40 + cell.x
+                    context.cgContext.saveGState()
+                    context.cgContext.translateBy(x: x, y: 30 + CGFloat(row) * 50 + bend * x * x / 2000)
+                    context.cgContext.rotate(by: atan(bend * x / 1000))
                     (cell.text as NSString).draw(
-                        at: CGPoint(x: 40 + cell.x, y: 30 + CGFloat(row) * 50),
-                        withAttributes: [.font: UIFont.systemFont(ofSize: 26), .foregroundColor: UIColor.black]
+                        at: .zero, withAttributes: [.font: UIFont.systemFont(ofSize: 26), .foregroundColor: UIColor.black]
                     )
+                    context.cgContext.restoreGState()
                 }
             }
         }
-        let read = try await LabelReader.read(photo)
+    }
+
+    func testAPrintedTableIsReadFromAPicture() async throws {
+        let read = try await LabelReader.read(picture())
         XCTAssertEqual(read?.amounts, ukAmounts)
         XCTAssertEqual(read?.serving, 37.5)
     }

@@ -20,26 +20,39 @@ struct NutritionLabel: Hashable {
 
     /// Nil when there is too little to be a nutrition table.
     init?(_ words: [LabelWord]) {
-        let rows = LabelRow.rows(of: words)
+        let all = LabelRow.rows(of: words)
+        let start = all.firstIndex(where: \.listsEnergy).flatMap { energy in all[...energy].lastIndex { $0.per100 != nil } }
+        let rows = all[(start ?? 0)...]
         let per100 = rows.lazy.compactMap(\.per100).first
         let firstNutrient = rows.firstIndex { $0.nutrients.contains { $0.key != nil && !$0.amounts.isEmpty } } ?? 0
-        let weights = rows.enumerated().flatMap { index, row in
-            index < firstNutrient || row.mentionsServing ? row.weights : []
+        let weights = all.enumerated().flatMap { index, row in
+            row.mentionsServing || (row.mentionsWeight && (firstNutrient - 3..<firstNutrient).contains(index)) ? row.weights : []
         }.filter { $0.value != 100 && (1...1000).contains($0.value) }
 
         unit = per100?.unit ?? weights.first?.unit ?? "g"
         serving = weights.first?.value
         weight = per100 == nil ? serving : 100
         listsSalt = rows.contains(where: \.listsSalt) || !rows.flatMap(\.nutrients).contains { $0.key == .sodium && !$0.amounts.isEmpty }
-        amounts = [:]
         // Some tables repeat a word, such as "fat" in a claim on the front, so the first row with an amount counts.
-        for nutrient in rows.flatMap(\.nutrients) {
-            guard let key = nutrient.key, amounts[key] == nil else { continue }
-            amounts[key] = Self.pick(nutrient.amounts, under: per100?.x)
+        var printed: [Nutrient: [LabelRow.Amount]] = [:]
+        var calories: [[LabelRow.Amount]] = []
+        for nutrient in rows.flatMap(\.nutrients) where !nutrient.amounts.isEmpty {
+            if nutrient.key == .calories { calories.append(nutrient.amounts) }
+            if let key = nutrient.key, printed[key] == nil { printed[key] = nutrient.amounts }
         }
-        if amounts[.calories] == nil {
-            amounts[.calories] = Self.pick(rows.flatMap(\.kilojoules), under: per100?.x).map { ($0 / 4.184).rounded() }
+        let kilojoules = rows.lazy.map(\.kilojoules).first { !$0.isEmpty } ?? []
+        let columns = LabelColumns(Array(printed.values) + [kilojoules], under: per100?.x)
+        printed[.calories] = calories.first { columns.amount($0) != nil }
+        amounts = printed.compactMapValues(columns.amount)
+        if let energy = columns.amount(kilojoules) {
+            let converted = (energy / 4.184).rounded()
+            if let calories = amounts[.calories] {
+                if !(3.8...4.6).contains(energy / max(calories, 1)), abs(calories - converted) > 2 { amounts[.calories] = nil }
+            } else if calories.isEmpty {
+                amounts[.calories] = converted
+            }
         }
+        removeLostDecimalPoints(printed, columns)
         let most = weight ?? 1000
         amounts = amounts.filter { nutrient, amount in
             switch nutrient {
@@ -51,19 +64,62 @@ struct NutritionLabel: Hashable {
         guard amounts.count >= 2, amounts.keys.contains(where: { $0 == .calories || Nutrient.macros.contains($0) }) else { return nil }
     }
 
-    /// The amount in the column for 100 g, or in the first column.
-    private static func pick(_ amounts: [LabelRow.Amount], under x: CGFloat?) -> Double? {
-        guard let x else { return amounts.first?.value }
-        return amounts.min { abs($0.x - x) < abs($1.x - x) }?.value
+    private mutating func removeLostDecimalPoints(_ printed: [Nutrient: [LabelRow.Amount]], _ columns: LabelColumns) {
+        if let calories = amounts[.calories], let other = printed[.calories].flatMap(columns.other), other > 0 {
+            let scale = calories / other
+            for (nutrient, amount) in amounts where nutrient != .calories {
+                guard let expected = printed[nutrient].flatMap(columns.other).map({ $0 * scale }) else { continue }
+                let rounding = scale * (nutrient == .sodium ? 40 : 1)
+                if amount > expected * 3, amount - expected > rounding { amounts[nutrient] = nil }
+            }
+        }
+        let weight = weight ?? 100
+        if Self.looksWrong(amounts, weight: weight) {
+            let suspects = [Nutrient.protein, .carbs, .fat, .fiber].filter { nutrient in
+                guard let amount = amounts[nutrient], amount >= 10, amount == amount.rounded() else { return false }
+                var corrected = amounts
+                corrected[nutrient] = amount / 10
+                return !Self.looksWrong(corrected, weight: weight)
+            }
+            for nutrient in suspects { amounts[nutrient] = nil }
+        }
+        if let sugar = amounts[.sugar], let carbs = amounts[.carbs], sugar > carbs { amounts[.sugar] = nil }
     }
 
     /// True when the calories are far from what the protein, carbs, fat and fibre add up to, so something was probably misread.
     static func looksWrong(_ amounts: [Nutrient: Double], weight: Double) -> Bool {
-        guard let calories = amounts[.calories], let protein = amounts[.protein], let carbs = amounts[.carbs],
-              let fat = amounts[.fat] else { return false }
-        let expected = 4 * (protein + carbs) + 9 * fat + 2 * (amounts[.fiber] ?? 0)
-        return abs(calories - expected) > max(weight / 5, calories / 5)
+        guard let calories = amounts[.calories] else { return false }
+        let carbs = amounts[.carbs] ?? amounts[.sugar] ?? 0
+        let expected = 4 * ((amounts[.protein] ?? 0) + carbs) + 9 * (amounts[.fat] ?? 0) + 2 * (amounts[.fiber] ?? 0)
+        let isMissingSome = Nutrient.macros.contains { amounts[$0] == nil }
+        return (isMissingSome ? expected - calories : abs(calories - expected)) > max(weight / 5, calories / 5)
     }
+}
+
+private struct LabelColumns {
+    private let isFirst: Bool
+    private var main: CGFloat?
+    private var second: CGFloat?
+
+    init(_ lines: [[LabelRow.Amount]], under header: CGFloat?) {
+        let pairs = lines.filter { $0.count == 2 }
+        isFirst = pairs.filter { line in header.map { abs(line[0].x - $0) <= abs(line[1].x - $0) } ?? true }.count * 2 >= pairs.count
+        guard !pairs.isEmpty else {
+            main = header
+            return
+        }
+        let first = pairs.map(\.[0].x).sorted()[pairs.count / 2], last = pairs.map(\.[1].x).sorted()[pairs.count / 2]
+        (main, second) = isFirst ? (first, last) : (last, first)
+    }
+
+    func amount(_ line: [LabelRow.Amount]) -> Double? {
+        if line.count == 2 { return line[isFirst ? 0 : 1].value }
+        guard let main, let closest = line.min(by: { abs($0.x - main) < abs($1.x - main) }) else { return line.first?.value }
+        if let second, abs(closest.x - second) < abs(closest.x - main) { return nil }
+        return closest.value
+    }
+
+    func other(_ line: [LabelRow.Amount]) -> Double? { line.count == 2 ? line[isFirst ? 1 : 0].value : nil }
 }
 
 /// One printed line, with its amounts sorted by the nutrient named before them.
@@ -90,7 +146,9 @@ private struct LabelRow {
     private(set) var weights: [Weight] = []
     private(set) var listsSalt = false
     let mentionsServing: Bool
+    let mentionsWeight: Bool
 
+    var listsEnergy: Bool { !kilojoules.isEmpty || nutrients.contains { $0.key == .calories && !$0.amounts.isEmpty } }
     var per100: Weight? { weights.first { $0.value == 100 } }
 
     /// Joins words into lines from left to right, each next to the closest word before it, because packets curve.
@@ -126,10 +184,14 @@ private struct LabelRow {
         }
 
         mentionsServing = text.contains(/serving|portion/)
-        for match in text.matches(of: /(\d+(?:\.\d+)?) ?(g|ml|9)\b/) {
-            // A "g" is often read as a 9, which only "100g" gives away.
-            guard match.2 != "9" || match.0 == "1009", let value = Double(match.1) else { continue }
-            weights.append(Weight(value: value, unit: match.2 == "ml" ? "ml" : "g", x: x(match.1.startIndex..<match.1.endIndex)))
+        mentionsWeight = text.contains(/\bper\b|\b100 ?(g|ml)|\(\d+(\.\d+)? ?(g|ml)\)/)
+        for match in text.matches(of: /(\d+(?:\.\d+)?) ?(g|ml)\b/) {
+            guard let value = Double(match.1) else { continue }
+            weights.append(Weight(value: value, unit: String(match.2), x: x(match.1.startIndex..<match.1.endIndex)))
+        }
+        // A "g" is often read as a 9, which only "100g" gives away.
+        for match in text.matches(of: /\b1009\b/) {
+            weights.append(Weight(value: 100, unit: "g", x: x(match.range)))
         }
 
         let names = text.matches(of: Self.names)
@@ -144,7 +206,8 @@ private struct LabelRow {
             let isSalt = name.0 == "salt"
             let isMilligrams = part.contains(/\(mg\)/) || (name.0 == "sodium" && !part.contains(/\d ?g/))
             let amounts: [Amount] = part.matches(of: Self.amount).compactMap { match in
-                guard var value = Double(match.1), !["%", "kcal", "cal", "kj", "ml"].contains(match.2 ?? "") else { return nil }
+                guard var value = Double(match.1), !part[..<match.range.lowerBound].hasSuffix("per "),
+                      !["%", "kcal", "cal", "kj", "ml"].contains(match.2 ?? "") else { return nil }
                 if match.2 == nil, !isMilligrams, let shorter = Self.withoutMisreadUnit(String(match.1)) { value = shorter }
                 let isMg = match.2 == "mg" || (match.2 == nil && isMilligrams)
                 if key == .sodium {
@@ -209,6 +272,7 @@ private struct LabelRow {
     /// Lowercase without accents, with decimal points and the letters that are often mistaken for digits put right.
     private static func plain(_ word: String) -> String {
         word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .replacing(/([1-9]),(\d{3})(?=kj|$)/) { "\($0.1)\($0.2)" }
             .replacing(/(\d),(\d)/) { "\($0.1).\($0.2)" }
             .replacing(/\bo(\.\d)/) { "0\($0.1)" }
             .replacing(/(\d\.)o/) { "\($0.1)0" }
