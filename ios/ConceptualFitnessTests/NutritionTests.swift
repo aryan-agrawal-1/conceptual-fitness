@@ -604,6 +604,18 @@ final class LogFoodTests: XCTestCase {
         XCTAssertEqual(moment.meal, .snack)
     }
 
+    func testMovingToAnotherDayNeverGoesIntoTheFuture() {
+        let now = at("12:40")
+        var moment = LogMoment(date: day, today: day, timezone: "UTC", now: now)
+        moment.move(to: at("19:00").addingTimeInterval(-86_400), now: now)
+        XCTAssertEqual(clock(moment, now: now), "2026-12-19T19:00")
+        XCTAssertEqual(moment.meal, .dinner)
+        XCTAssertFalse(moment.isToday)
+        moment.move(to: at("08:00").addingTimeInterval(86_400), now: now)
+        XCTAssertTrue(moment.isToday)
+        XCTAssertEqual(clock(moment, now: now), "2026-12-20T12:40")
+    }
+
     func testAPastDayKeepsItsDateAndAllowsLaterTimes() {
         let now = at("12:40")
         var moment = LogMoment(date: "2026-12-18", today: day, timezone: "UTC", now: now)
@@ -666,6 +678,41 @@ final class FoodCatalogueTests: XCTestCase {
             amount.text = bad
             XCTAssertNil(amount.grams, bad)
         }
+    }
+
+    func testACorrectedValueFollowsTheAmount() {
+        var draft = FoundFoodDraft(FoundFood(
+            id: .openFoodFacts(barcode: "1"), name: "Beans", per100: [.calories: 81, .sugar: 10],
+            portions: [FoundFood.Portion(name: "1 serving", grams: 200)]
+        ))
+        XCTAssertEqual(draft.text(.calories), "162")
+        XCTAssertEqual(draft.text(.protein), "")
+        draft.correct(.sugar, "8.6")
+        draft.correct(.protein, "9.4")
+        XCTAssertEqual(draft.text(.sugar), "8.6")
+        draft.amount.text = "2"
+        XCTAssertEqual(draft.text(.sugar), "17.2")
+        XCTAssertEqual(draft.text(.calories), "324")
+        draft.correct(.calories, "lots")
+        XCTAssertNotNil(draft.problem)
+        draft.correct(.calories, "")
+        XCTAssertNil(draft.problem)
+        XCTAssertNil(draft.food.per100[.calories])
+        XCTAssertEqual(draft.value(meal: .lunch)?.amounts[.protein], "18.8")
+    }
+
+    func testPortionsThatLoadLaterKeepCorrections() {
+        let oats = FoundFood(id: .usda(1), name: "Oats", per100: [.calories: 370, .fat: 7])
+        var detailed = oats
+        detailed.portions = [FoundFood.Portion(name: "1 cup", grams: 80)]
+        var draft = FoundFoodDraft(oats)
+        draft.correct(.calories, "400")
+        draft.update(detailed, isTyping: false)
+        XCTAssertEqual(draft.food.portions.count, 1)
+        XCTAssertEqual(draft.text(.calories), "400")
+        var untouched = FoundFoodDraft(oats)
+        untouched.update(detailed, isTyping: false)
+        XCTAssertEqual(untouched.amount.grams, 80)
     }
 
     func testPackagedFoodsAreReadDespiteMessyData() async throws {

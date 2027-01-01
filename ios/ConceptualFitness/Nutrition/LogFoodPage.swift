@@ -17,7 +17,7 @@ struct LogFoodPage: View {
     @State private var moment: LogMoment
     @State private var path: [LogFoodStep] = []
     @State private var history = FoodHistory()
-    /// The version of each food last added here to each meal.
+    /// The version of each food last added here to each meal of each day.
     @State private var extras: [(key: String, food: FoodValue)] = []
     @State private var added: [String: [String]] = [:]
     @State private var showsDayBefore = false
@@ -59,7 +59,7 @@ struct LogFoodPage: View {
                 case .edit(let food):
                     FoodForm(food: food, meal: moment.meal, count: count(food)) { save($0, for: food) }
                 case .found(let food):
-                    FoundFoodPage(food: food, catalogue: store.catalogue, meal: moment.meal) { saveNew($0, origin: $1) }
+                    FoundFoodPage(food: food, catalogue: store.catalogue, moment: $moment, chooseMeal: choose) { saveNew($0, origin: $1) }
                 case .scan:
                     FoodScanPage(catalogue: store.catalogue, open: { path.append(.found($0)) }, check: {
                         path.append(.label($0, name: $1))
@@ -97,15 +97,17 @@ struct LogFoodPage: View {
                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 .layoutPriority(1)
             }
-            MealPicker(selection: moment.meal) { meal in
-                moment.choose(meal, usualMinute: history.usualMinute(for: meal, before: moment.date, timezone: moment.timezone))
-            }
+            MealPicker(selection: moment.meal, choose: choose)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
         .padding(.top, 18)
         .padding(.bottom, 48)
         .background { scene }
+    }
+
+    private func choose(_ meal: Meal) {
+        moment.choose(meal, usualMinute: history.usualMinute(for: meal, before: moment.date, timezone: moment.timezone))
     }
 
     private var total: some View {
@@ -315,7 +317,7 @@ struct LogFoodPage: View {
 
     private func key(_ food: FoodValue) -> String {
         let amounts = Nutrient.allCases.map { food[keyPath: $0.amount].map { "\($0)" } ?? "" }
-        return ([moment.meal.rawValue] + (food.name.map { [$0.lowercased()] } ?? amounts)).joined(separator: "|")
+        return ([moment.date, moment.meal.rawValue] + (food.name.map { [$0.lowercased()] } ?? amounts)).joined(separator: "|")
     }
 
     private func count(_ food: FoodValue) -> Int { added[key(food)]?.count ?? 0 }

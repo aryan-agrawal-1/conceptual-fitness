@@ -31,7 +31,6 @@ struct NutritionLabel: Hashable {
 
         unit = per100?.unit ?? weights.first?.unit ?? "g"
         serving = weights.first?.value
-        weight = per100 == nil ? serving : 100
         listsSalt = rows.contains(where: \.listsSalt) || !rows.flatMap(\.nutrients).contains { $0.key == .sodium && !$0.amounts.isEmpty }
         // Some tables repeat a word, such as "fat" in a claim on the front, so the first row with an amount counts.
         var printed: [Nutrient: [LabelRow.Amount]] = [:]
@@ -41,7 +40,13 @@ struct NutritionLabel: Hashable {
             if let key = nutrient.key, printed[key] == nil { printed[key] = nutrient.amounts }
         }
         let kilojoules = rows.lazy.map(\.kilojoules).first { !$0.isEmpty } ?? []
-        let columns = LabelColumns(Array(printed.values) + [kilojoules], under: per100?.x)
+        // Only a weight beside "per 100g" heads a column. One in a sentence can be anywhere.
+        let header = all.firstIndex { $0.per100 != nil && $0.per100?.x == per100?.x }
+        let servingColumn = header.flatMap { index in
+            all[max(index - 1, 0)...min(index + 1, all.count - 1)].lazy.flatMap(\.weights).first { $0.value == weights.first?.value }
+        }
+        let columns = LabelColumns(Array(printed.values) + [kilojoules], under: per100?.x, serving: serving, at: servingColumn?.x)
+        weight = per100 == nil || columns.isForServing ? serving : 100
         printed[.calories] = calories.first { columns.amount($0) != nil }
         amounts = printed.compactMapValues(columns.amount)
         if let energy = columns.amount(kilojoules) {
@@ -102,16 +107,38 @@ private struct LabelColumns {
     private let isFirst: Bool
     private var main: CGFloat?
     private var second: CGFloat?
+    /// True when the column for 100 g was not read, such as when it curves out of view.
+    private(set) var isForServing = false
 
-    init(_ lines: [[LabelRow.Amount]], under header: CGFloat?) {
+    init(_ lines: [[LabelRow.Amount]], under header: CGFloat?, serving: Double?, at servingHeader: CGFloat?) {
         let pairs = lines.filter { $0.count == 2 }
-        isFirst = pairs.filter { line in header.map { abs(line[0].x - $0) <= abs(line[1].x - $0) } ?? true }.count * 2 >= pairs.count
+        let isNearest = pairs.filter { line in header.map { abs(line[0].x - $0) <= abs(line[1].x - $0) } ?? true }.count * 2 >= pairs.count
+        isFirst = header == nil ? isNearest : Self.firstIsFor100(pairs, serving: serving) ?? isNearest
         guard !pairs.isEmpty else {
             main = header
+            let columns = lines.compactMap(\.first?.x).sorted()
+            if let header, let servingHeader, !columns.isEmpty {
+                let x = columns[columns.count / 2]
+                isForServing = abs(x - servingHeader) < abs(x - header)
+                if isForServing { main = servingHeader }
+            }
             return
         }
         let first = pairs.map(\.[0].x).sorted()[pairs.count / 2], last = pairs.map(\.[1].x).sorted()[pairs.count / 2]
         (main, second) = isFirst ? (first, last) : (last, first)
+    }
+
+    /// The amounts themselves say which column is which, however the packet bends. Nil when they don't say clearly.
+    private static func firstIsFor100(_ pairs: [[LabelRow.Amount]], serving: Double?) -> Bool? {
+        guard let serving, !(80...125).contains(serving) else { return nil }
+        let expected = log(100 / serving)
+        let votes = pairs.compactMap { line -> Bool? in
+            guard line[0].value > 0, line[1].value > 0 else { return nil }
+            let ratio = log(line[0].value / line[1].value)
+            return min(abs(ratio - expected), abs(ratio + expected)) < 0.15 ? abs(ratio - expected) < abs(ratio + expected) : nil
+        }
+        let first = votes.count { $0 }
+        return votes.count >= 2 && first * 2 != votes.count ? first * 2 > votes.count : nil
     }
 
     func amount(_ line: [LabelRow.Amount]) -> Double? {

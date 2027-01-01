@@ -269,40 +269,98 @@ struct FoodAmount: Equatable {
     }
 }
 
+/// A found food while its amount is chosen and its values are corrected.
+struct FoundFoodDraft {
+    private(set) var food: FoundFood
+    var amount: FoodAmount {
+        didSet { if amount != oldValue { typed = [:] } }
+    }
+    /// What was typed for the current amount. It is worked out again when the amount changes.
+    private var typed: [Nutrient: String] = [:]
+    private var corrected: Set<Nutrient> = []
+
+    init(_ food: FoundFood) {
+        self.food = food
+        amount = FoodAmount(for: food)
+    }
+
+    func text(_ nutrient: Nutrient) -> String {
+        if let typed = typed[nutrient] { return typed }
+        guard let grams = amount.grams, let per100 = food.per100[nutrient] else { return "" }
+        let isWhole = nutrient == .calories || nutrient == .sodium
+        let value = per100 * grams / 100
+        return ProfileInput.number(isWhole ? value.rounded() : (value * 10).rounded() / 10)
+    }
+
+    /// Corrects the food itself, so that the value still follows the amount.
+    mutating func correct(_ nutrient: Nutrient, _ text: String) {
+        guard let grams = amount.grams, text != self.text(nutrient) else { return }
+        typed[nutrient] = text
+        let isEmpty = text.trimmingCharacters(in: .whitespaces).isEmpty
+        guard isEmpty || Self.value(text) != nil else { return }
+        food.per100[nutrient] = Self.value(text).map { $0 * 100 / grams }
+        corrected.insert(nutrient)
+    }
+
+    /// Takes in portions that loaded later without undoing what someone already changed.
+    mutating func update(_ detailed: FoundFood, isTyping: Bool) {
+        let isUntouched = amount == FoodAmount(for: food) && corrected.isEmpty && !isTyping
+        var detailed = detailed
+        for nutrient in corrected { detailed.per100[nutrient] = food.per100[nutrient] }
+        food = detailed
+        if isUntouched { amount = FoodAmount(for: detailed) }
+    }
+
+    func value(meal: Meal) -> FoodDraft? { amount.grams.map { FoodDraft(food.value(grams: $0, meal: meal)) } }
+
+    var problem: String? {
+        guard let draft = value(meal: .snack) else {
+            return "Enter an amount above 0, up to \(ProfileInput.number(FoodAmount.mostGrams / 1000)) \(food.unit == "ml" ? "litres" : "kg")."
+        }
+        let wrong = Nutrient.allCases.first { nutrient in
+            typed[nutrient].map { !$0.trimmingCharacters(in: .whitespaces).isEmpty && Self.value($0) == nil } ?? false
+        }
+        return wrong.map { "\($0.title) needs a number from \(FoodDraft.range)." } ?? draft.problem
+    }
+
+    private static func value(_ text: String) -> Double? {
+        ProfileInput.decimal(text).flatMap { (0...FoodDraft.maximum).contains($0) ? $0 : nil }
+    }
+}
+
 struct FoundFoodPage: View {
+    private enum Field: Hashable {
+        case amount
+        case value(Nutrient)
+    }
+
     let catalogue: FoodCatalogue
-    let meal: Meal
+    @Binding var moment: LogMoment
+    let chooseMeal: (Meal) -> Void
     /// Takes the food and its origin, and returns what went wrong, or nil when it was saved.
     let save: (FoodDraft, String) -> String?
     @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var food: FoundFood
-    @State private var amount: FoodAmount
+    @State private var draft: FoundFoodDraft
     @State private var isLoading: Bool
     @State private var loadFailed = false
     @State private var failure: String?
-    @FocusState private var isTyping: Bool
+    @FocusState private var focus: Field?
 
-    init(food: FoundFood, catalogue: FoodCatalogue, meal: Meal, save: @escaping (FoodDraft, String) -> String?) {
+    init(food: FoundFood, catalogue: FoodCatalogue, moment: Binding<LogMoment>, chooseMeal: @escaping (Meal) -> Void,
+         save: @escaping (FoodDraft, String) -> String?) {
         self.catalogue = catalogue
-        self.meal = meal
+        _moment = moment
+        self.chooseMeal = chooseMeal
         self.save = save
-        _food = State(initialValue: food)
-        _amount = State(initialValue: FoodAmount(for: food))
+        _draft = State(initialValue: FoundFoodDraft(food))
         // Scanned foods arrive with everything that is known about them.
         _isLoading = State(initialValue: food.origin == "manual")
     }
 
-    private var draft: FoodDraft? {
-        amount.grams.map { FoodDraft(food.value(grams: $0, meal: meal)) }
-    }
-
-    private var problem: String? {
-        guard let draft else {
-            return "Enter an amount above 0, up to \(ProfileInput.number(FoodAmount.mostGrams / 1000)) \(food.unit == "ml" ? "litres" : "kg")."
-        }
-        return draft.problem
-    }
+    private var food: FoundFood { draft.food }
+    private var amount: FoodAmount { draft.amount }
+    private var problem: String? { draft.problem }
 
     var body: some View {
         ScrollView {
@@ -334,6 +392,7 @@ struct FoundFoodPage: View {
                     .padding(.horizontal, 4)
                 }
                 if !hidesNumbers { nutrients }
+                when
                 if let message = failure ?? problem { Text(message).secondaryInk(.footnote).padding(.horizontal, 4) }
                 credit.secondaryInk(.footnote).padding(.horizontal, 4)
             }
@@ -342,7 +401,7 @@ struct FoundFoodPage: View {
         .scrollDismissesKeyboard(.interactively)
         .background { AppBackground() }
         .safeAreaInset(edge: .bottom) {
-            Button { failure = draft.flatMap { save($0, food.origin) } } label: { PrimaryActionLabel(title: "Add to \(meal.phrase)") }
+            Button { failure = draft.value(meal: moment.meal).flatMap { save($0, food.origin) } } label: { PrimaryActionLabel(title: "Add to \(moment.meal.phrase)") }
                 .buttonStyle(.pressScale)
                 .disabled(problem != nil)
                 .opacity(problem == nil ? 1 : 0.4)
@@ -360,11 +419,8 @@ struct FoundFoodPage: View {
         isLoading = true
         loadFailed = false
         do {
-            let untouched = amount == FoodAmount(for: food)
             let detailed = try await catalogue.details(of: food)
-            let isStillUntouched = untouched && amount == FoodAmount(for: food)
-            food = detailed
-            if isStillUntouched, !isTyping { amount = FoodAmount(for: detailed) }
+            draft.update(detailed, isTyping: focus != nil)
             isLoading = false
         } catch let error where InsightsConnection.isCancellation(error) {
         } catch {
@@ -377,16 +433,16 @@ struct FoundFoodPage: View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
         return layout {
-            TextField("0", text: $amount.text)
+            TextField("0", text: $draft.amount.text)
                 .font(.system(.title, design: .rounded, weight: .bold))
                 .foregroundStyle(HealthTheme.ink)
                 .keyboardType(.decimalPad)
-                .focused($isTyping)
+                .focused($focus, equals: .amount)
                 .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 90, minHeight: 44)
                 .accessibilityLabel(amount.portion == nil ? "Amount in \(spokenUnit)" : "Number of portions")
                 .accessibilityIdentifier("foundFood.amount")
             Menu {
-                Picker("Measure", selection: Binding(get: { amount.portion }, set: { amount.measure(in: $0) })) {
+                Picker("Measure", selection: Binding(get: { amount.portion }, set: { draft.amount.measure(in: $0) })) {
                     ForEach(food.portions, id: \.self) { Text(label($0)).tag(Optional($0)) }
                     Text(food.unit).tag(FoundFood.Portion?.none)
                 }
@@ -419,21 +475,43 @@ struct FoundFoodPage: View {
     }
 
     private var nutrients: some View {
-        let value = food.value(grams: amount.grams ?? 0)
-        return VStack(spacing: 0) {
-            ForEach(Nutrient.allCases) { nutrient in
-                if nutrient != .calories { FitnessDivider(leading: 16) }
-                LabeledContent {
-                    Text(amount.grams == nil ? "–" : nutrient.text(value[keyPath: nutrient.amount]) ?? "Unknown")
-                        .monospacedDigit()
-                        .foregroundStyle(HealthTheme.ink)
-                } label: {
-                    Text(nutrient.title).foregroundStyle(HealthTheme.secondaryInk)
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(spacing: 0) {
+                ForEach(Nutrient.allCases) { nutrient in
+                    if nutrient != .calories { FitnessDivider(leading: 16) }
+                    FoodFieldRow(title: nutrient.title) {
+                        TextField("Unknown", text: Binding(get: { draft.text(nutrient) }, set: { draft.correct(nutrient, $0) }))
+                            .keyboardType(.decimalPad)
+                            .monospacedDigit()
+                            .focused($focus, equals: .value(nutrient))
+                            .accessibilityLabel("\(nutrient.title) in \(nutrient.spokenUnit)")
+                            .accessibilityIdentifier("foundFood.\(nutrient)")
+                        Text(nutrient.unit).secondaryInk(.body).accessibilityHidden(true)
+                    }
                 }
-                .font(nutrient == .calories ? .body.weight(.bold) : .body)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
-                .accessibilityElement(children: .combine)
+            }
+            .panelSurface()
+            .disabled(amount.grams == nil)
+            Text("Tap a value to correct it.").secondaryInk(.footnote).padding(.horizontal, 4)
+        }
+    }
+
+    private var when: some View {
+        VStack(spacing: 0) {
+            FoodFieldRow(title: "Meal") {
+                Picker("Meal", selection: Binding(get: { moment.meal }, set: chooseMeal)) {
+                    ForEach(Meal.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .tint(HealthTheme.ink)
+                .accessibilityIdentifier("foundFood.meal")
+            }
+            FitnessDivider(leading: 16)
+            FoodFieldRow(title: "Time") {
+                DatePicker("Time", selection: Binding(get: { moment.instant() }, set: { moment.move(to: $0) }), in: ...Date())
+                    .labelsHidden()
+                    .environment(\.timeZone, NutritionTime.calendar(moment.timezone).timeZone)
+                    .accessibilityIdentifier("foundFood.time")
             }
         }
         .panelSurface()

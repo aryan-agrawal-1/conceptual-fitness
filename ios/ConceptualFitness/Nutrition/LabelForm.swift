@@ -79,7 +79,6 @@ struct LabelForm: View {
     let next: (FoundFood) -> Void
     @State private var draft: LabelDraft
     @FocusState private var focus: Field?
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(label: NutritionLabel, name: String, next: @escaping (FoundFood) -> Void) {
         self.next = next
@@ -93,14 +92,14 @@ struct LabelForm: View {
                     .secondaryInk(.subheadline)
                     .padding(.horizontal, 4)
                 VStack(spacing: 0) {
-                    row("Name") {
+                    FoodFieldRow(title: "Name") {
                         TextField("What is it?", text: $draft.name)
                             .focused($focus, equals: .name)
                             .accessibilityLabel("Name")
                             .accessibilityIdentifier("label.name")
                     }
                     FitnessDivider(leading: 16)
-                    row("Amounts are for") {
+                    FoodFieldRow(title: "Amounts are for") {
                         number($draft.weight, field: .weight, label: "Weight the amounts are for")
                         Picker("Unit", selection: $draft.unit) {
                             Text("g").tag("g")
@@ -114,7 +113,7 @@ struct LabelForm: View {
                 VStack(spacing: 0) {
                     ForEach(Nutrient.allCases) { nutrient in
                         if nutrient != .calories { FitnessDivider(leading: 16) }
-                        row(draft.title(nutrient)) {
+                        FoodFieldRow(title: draft.title(nutrient)) {
                             number(
                                 Binding(get: { draft.amounts[nutrient] ?? "" }, set: { draft.amounts[nutrient] = $0 }),
                                 field: .amount(nutrient), label: "\(draft.title(nutrient)) in \(draft.spokenUnit(nutrient))"
@@ -155,13 +154,20 @@ struct LabelForm: View {
             .focused($focus, equals: field)
             .accessibilityLabel(label)
     }
+}
 
-    private func row(_ title: String, @ViewBuilder input: () -> some View) -> some View {
+/// A named value that can be changed, which goes under its name at the accessibility text sizes.
+struct FoodFieldRow<Input: View>: View {
+    let title: String
+    @ViewBuilder let input: Input
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
         let isLarge = typeSize.isAccessibilitySize
         let layout = isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
+        layout {
             Text(title).secondaryInk(.body).accessibilityHidden(true)
-            HStack(spacing: 6) { input() }
+            HStack(spacing: 6) { input }
                 .font(.body.weight(.semibold))
                 .foregroundStyle(HealthTheme.ink)
                 .multilineTextAlignment(isLarge ? .leading : .trailing)

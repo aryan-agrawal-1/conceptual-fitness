@@ -76,6 +76,24 @@ final class NutritionLabelTests: XCTestCase {
         XCTAssertEqual(read.unit, "ml")
     }
 
+    func testOnlyTheServingColumnInView() throws {
+        let read = try XCTUnwrap(label([
+            [("Per 100g", 300), ("Per crumpet (55g)", 480)], [("Energy", 0), ("99kcal", 480)],
+            [("Fat", 0), ("0.4g", 480)], [("Carbohydrate", 0), ("19.6g", 480)], [("Protein", 0), ("3.3g", 480)]
+        ]))
+        XCTAssertEqual(read.weight, 55)
+        XCTAssertEqual(read.amounts, [.calories: 99, .fat: 0.4, .carbs: 19.6, .protein: 3.3])
+    }
+
+    func testTheAmountsSayWhichColumnIsWhichWhenTheHeaderIsBent() throws {
+        let read = try XCTUnwrap(label([
+            [("Per 100g", 520), ("Per crumpet (55g)", 600)], [("Energy", 0), ("180kcal", 300), ("99kcal", 480)],
+            [("Carbohydrate", 0), ("35.6g", 300), ("19.6g", 480)], [("Protein", 0), ("6.0g", 300), ("3.3g", 480)]
+        ]))
+        XCTAssertEqual(read.weight, 100)
+        XCTAssertEqual(read.amounts, [.calories: 180, .carbs: 35.6, .protein: 6])
+    }
+
     func testMisreadUnitsArePutRight() throws {
         let read = try XCTUnwrap(label([
             [("per 1009", 300)], [("Energy", 0), ("362kcal", 300)], [("Fat", 0), ("4.29", 300)], [("Protein", 0), ("O.5g", 300)]
