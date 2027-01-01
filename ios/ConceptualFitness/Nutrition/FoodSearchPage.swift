@@ -537,22 +537,44 @@ struct FoundFoodPage<Extra: View>: View {
     private var when: some View {
         VStack(spacing: 0) {
             FoodFieldRow(title: "Meal") {
-                Picker("Meal", selection: Binding(get: { moment.meal }, set: chooseMeal)) {
-                    ForEach(Meal.allCases) { Text($0.title).tag($0) }
+                Menu {
+                    Picker("Meal", selection: Binding(get: { moment.meal }, set: chooseMeal)) {
+                        ForEach(Meal.allCases) { Text($0.title).tag($0) }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(moment.meal.title)
+                        Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .labelsHidden()
-                .tint(HealthTheme.ink)
+                .accessibilityLabel("Meal, \(moment.meal.title)")
                 .accessibilityIdentifier("foundFood.meal")
             }
             FitnessDivider(leading: 16)
             FoodFieldRow(title: "Time") {
-                DatePicker("Time", selection: Binding(get: { moment.instant() }, set: { moment.move(to: $0) }), in: ...max(Date(), moment.instant()))
-                    .labelsHidden()
-                    .environment(\.timeZone, NutritionTime.calendar(moment.timezone).timeZone)
-                    .accessibilityIdentifier("foundFood.time")
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        timePicker("Date", showing: .date)
+                        timePicker("Time", showing: .hourAndMinute)
+                    }
+                } else {
+                    timePicker("Time", showing: [.date, .hourAndMinute])
+                }
             }
         }
         .panelSurface()
+    }
+
+    private func timePicker(_ title: String, showing components: DatePickerComponents) -> some View {
+        DatePicker(
+            title, selection: Binding(get: { moment.instant() }, set: { moment.move(to: $0) }),
+            in: ...max(Date(), moment.instant()), displayedComponents: components
+        )
+        .labelsHidden()
+        .environment(\.timeZone, NutritionTime.calendar(moment.timezone).timeZone)
+        .accessibilityIdentifier("foundFood.\(title.lowercased())")
     }
 
     @ViewBuilder private var credit: some View {
