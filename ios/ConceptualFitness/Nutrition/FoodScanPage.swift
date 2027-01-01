@@ -25,6 +25,7 @@ struct FoodScanPage: View {
     }
 
     private var hasCamera: Bool { camera.access == .ready }
+    private var offersLabel: Bool { hasCamera && (scan.seesLabel || scan.phase != .looking) }
     private var isBusy: Bool { scan.phase == .lookingUp || scan.phase == .reading }
 
     var body: some View {
@@ -136,7 +137,7 @@ struct FoodScanPage: View {
         case .failed: primary("Try again") { scan.retry(open: open) }
         default: EmptyView()
         }
-        if hasCamera, scan.seesLabel || scan.phase != .looking {
+        if offersLabel {
             switch scan.phase {
             case .found, .failed: secondary("Read its label instead", action: readLabel)
             default: primary("Read nutrition label", action: readLabel)
@@ -147,8 +148,8 @@ struct FoodScanPage: View {
     /// Everything else is one tap away, so that the camera keeps the screen.
     private var others: some View {
         Menu {
-            Button("Type the barcode number", systemImage: "number", action: typeNumber)
-            Button("Read a nutrition label", systemImage: "text.viewfinder", action: readLabel)
+            Button("Type the number", systemImage: "number", action: typeNumber)
+            if !offersLabel { Button("Read a label", systemImage: "text.viewfinder", action: readLabel) }
             Button("Search foods", systemImage: "magnifyingglass", action: search)
             Button("Add it yourself", systemImage: "square.and.pencil") { create(scan.name) }
         } label: {
