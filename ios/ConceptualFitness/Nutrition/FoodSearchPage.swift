@@ -363,52 +363,63 @@ struct FoundFoodPage: View {
     private var problem: String? { draft.problem }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(food.name)
-                        .font(.system(.title2, design: .rounded, weight: .bold))
-                        .foregroundStyle(HealthTheme.ink)
-                        .accessibilityAddTraits(.isHeader)
-                    if let brand = food.brand { Text(brand).secondaryInk(.body) }
-                }
-                .padding(.horizontal, 4)
-                amountPanel
-                if isLoading {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("Loading portion sizes").secondaryInk(.footnote)
-                    }
-                    .padding(.horizontal, 4)
-                    .accessibilityElement(children: .combine)
-                } else if loadFailed {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Portion sizes couldn’t load. You can still enter an amount in \(food.unit).").secondaryInk(.footnote)
-                        Button("Retry") { Task { await load() } }
-                            .font(.footnote.weight(.semibold))
+        ScrollViewReader { page in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(food.name)
+                            .font(.system(.title2, design: .rounded, weight: .bold))
                             .foregroundStyle(HealthTheme.ink)
-                            .frame(minHeight: 44)
+                            .accessibilityAddTraits(.isHeader)
+                        if let brand = food.brand { Text(brand).secondaryInk(.body) }
                     }
                     .padding(.horizontal, 4)
+                    amountPanel.id(Field.amount)
+                    if isLoading {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Loading portion sizes").secondaryInk(.footnote)
+                        }
+                        .padding(.horizontal, 4)
+                        .accessibilityElement(children: .combine)
+                    } else if loadFailed {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("Portion sizes couldn’t load. You can still enter an amount in \(food.unit).").secondaryInk(.footnote)
+                            Button("Retry") { Task { await load() } }
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(HealthTheme.ink)
+                                .frame(minHeight: 44)
+                        }
+                        .padding(.horizontal, 4)
+                    }
+                    if !hidesNumbers { nutrients }
+                    when
+                    credit.secondaryInk(.footnote).padding(.horizontal, 4)
                 }
-                if !hidesNumbers { nutrients }
-                when
-                if let message = failure ?? problem { Text(message).secondaryInk(.footnote).padding(.horizontal, 4) }
-                credit.secondaryInk(.footnote).padding(.horizontal, 4)
+                .padding(16)
             }
-            .padding(16)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .background { AppBackground() }
-        .safeAreaInset(edge: .bottom) {
-            Button { failure = draft.value(meal: moment.meal).flatMap { save($0, food.origin) } } label: { PrimaryActionLabel(title: "Add to \(moment.meal.phrase)") }
-                .buttonStyle(.pressScale)
-                .disabled(problem != nil)
-                .opacity(problem == nil ? 1 : 0.4)
+            .scrollDismissesKeyboard(.interactively)
+            .background { AppBackground() }
+            .safeAreaInset(edge: .bottom) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let message = failure ?? problem {
+                        Text(message).secondaryInk(.footnote).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
+                    }
+                    Button { failure = draft.value(meal: moment.meal).flatMap { save($0, food.origin) } } label: {
+                        PrimaryActionLabel(title: "Add to \(moment.meal.phrase)")
+                    }
+                    .buttonStyle(.pressScale)
+                    .disabled(problem != nil)
+                    .opacity(problem == nil ? 1 : 0.4)
+                    .accessibilityIdentifier("foundFood.add")
+                }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 .background(HealthTheme.page)
-                .accessibilityIdentifier("foundFood.add")
+            }
+            .onChange(of: problem) {
+                if let focus { withAnimation(.smooth(duration: 0.25)) { page.scrollTo(focus, anchor: .center) } }
+            }
         }
         .navigationTitle("Add food")
         .navigationBarTitleDisplayMode(.inline)
@@ -488,6 +499,7 @@ struct FoundFoodPage: View {
                             .accessibilityIdentifier("foundFood.\(nutrient)")
                         Text(nutrient.unit).secondaryInk(.body).accessibilityHidden(true)
                     }
+                    .id(Field.value(nutrient))
                 }
             }
             .panelSurface()
