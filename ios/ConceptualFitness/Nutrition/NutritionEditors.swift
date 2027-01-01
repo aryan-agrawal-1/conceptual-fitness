@@ -5,6 +5,7 @@ struct FoodDraft {
     var meal: Meal?
     var loggedAt: Date
     var amounts: [Nutrient: String] = [:]
+    private var exactAmounts: [Nutrient: Double] = [:]
 
     static let maximum = 100_000.0
 
@@ -21,6 +22,7 @@ struct FoodDraft {
         amounts = Nutrient.allCases.reduce(into: [:]) { result, nutrient in
             result[nutrient] = value[keyPath: nutrient.amount].map(ProfileInput.number)
         }
+        exactAmounts = Nutrient.allCases.reduce(into: [:]) { $0[$1] = value[keyPath: $1.amount] }
     }
 
     private var cleanName: String {
@@ -29,6 +31,21 @@ struct FoodDraft {
 
     private func text(_ nutrient: Nutrient) -> String {
         (amounts[nutrient] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func amount(_ nutrient: Nutrient) -> Double? {
+        if let exact = exactAmounts[nutrient], ProfileInput.number(exact) == text(nutrient) { return exact }
+        return ProfileInput.decimal(text(nutrient))
+    }
+
+    func hasSameAmounts(as value: FoodValue) -> Bool {
+        Nutrient.allCases.allSatisfy { amount($0) == value[keyPath: $0.amount] }
+    }
+
+    mutating func takeAmounts(from value: FoodValue) {
+        let other = FoodDraft(value)
+        amounts = other.amounts
+        exactAmounts = other.exactAmounts
     }
 
     var problem: String? {
@@ -60,7 +77,7 @@ struct FoodDraft {
             origin: origin, name: cleanName.isEmpty ? nil : cleanName, meal: meal
         )
         for nutrient in Nutrient.allCases {
-            value[keyPath: nutrient.amount] = ProfileInput.decimal(text(nutrient))
+            value[keyPath: nutrient.amount] = amount(nutrient)
         }
         return value
     }

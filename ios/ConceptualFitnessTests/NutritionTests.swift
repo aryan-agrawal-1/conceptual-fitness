@@ -732,6 +732,19 @@ final class FoodCatalogueTests: XCTestCase {
         XCTAssertNil(doubled?.caloriesKcal)
     }
 
+    func testSavingALoggedFoodKeepsLongDecimals() {
+        var value = FoodValue(entryDate: "2026-12-20", loggedAt: "2026-12-20T08:10:00Z", name: "Beans", meal: .lunch)
+        value.proteinG = 3.123456789
+        value.fatG = 1.0 / 3
+        var draft = FoundFoodDraft(FoundFood(logged: value))
+        XCTAssertEqual(draft.value(meal: .lunch)?.hasSameAmounts(as: value), true)
+        draft.correct(.fat, "2")
+        let saved = draft.value(meal: .lunch)
+        XCTAssertEqual(saved?.hasSameAmounts(as: value), false)
+        XCTAssertEqual(saved?.value(timezone: "UTC").proteinG, 3.123456789)
+        XCTAssertEqual(saved?.value(timezone: "UTC").fatG, 2)
+    }
+
     func testOpeningALoggedFoodKeepsItsTimeWhenTheMealChanges() {
         let value = FoodValue(entryDate: "2026-12-18", loggedAt: "2026-12-18T19:20:00Z", name: "Beans", meal: .lunch)
         var moment = LogMoment(of: value, today: "2026-12-20", timezone: "UTC")

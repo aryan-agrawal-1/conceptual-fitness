@@ -56,7 +56,7 @@ struct LogFoodPage: View {
                 case .newFood(let name):
                     FoodForm(name: name, meal: moment.meal) { saveNew($0) }
                 case .edit(let food):
-                    if let log = addedLogs(food).first, let value = log.value {
+                    if let log = addedLogs(food).last, let value = log.value {
                         LoggedFoodPage(store: store, value: value, count: count(food)) { save($0, for: food) }
                     } else {
                         FoundFoodPage(
@@ -364,18 +364,21 @@ struct LogFoodPage: View {
     }
 
     private func addedLogs(_ food: FoodValue) -> [NutritionLog<FoodValue>] {
-        let ids = added[key(food)] ?? []
-        return store.day(moment.date).food.filter { ids.contains($0.id) }
+        let logs = store.day(moment.date).food
+        return (added[key(food)] ?? []).compactMap { id in logs.first { $0.id == id } }
     }
 
-    /// Changes a food everywhere it was added here. Each one keeps its own time unless another was picked.
+    /// Changes a food everywhere it was added here. Each one keeps its own time and amounts unless they were changed.
     private func save(_ draft: FoodDraft, for food: FoodValue) -> String? {
         let logs = addedLogs(food)
-        let hasNewTime = logs.first?.value.map { JournalCoding.instant($0.loggedAt) != draft.loggedAt } ?? false
+        let opened = logs.last?.value
+        let hasNewTime = opened.map { JournalCoding.instant($0.loggedAt) != draft.loggedAt } ?? false
+        let hasNewAmounts = opened.map { !draft.hasSameAmounts(as: $0) } ?? false
         for log in logs {
             guard let old = log.value else { continue }
             var changed = draft
             if !hasNewTime { changed.loggedAt = JournalCoding.instant(old.loggedAt) }
+            if !hasNewAmounts { changed.takeAmounts(from: old) }
             guard store.saveFood(changed.value(timezone: moment.timezone, origin: old.origin), id: log.id) else {
                 return store.message
             }
