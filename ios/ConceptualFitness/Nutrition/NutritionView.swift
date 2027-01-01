@@ -72,7 +72,7 @@ struct NutritionView: View {
             switch sheet {
             case .newFood: LogFoodPage(store: store, date: date)
             case .food(let log) where log.isImported: FoodDetails(store: store, id: log.id, hidesNumbers: hidesNumbers)
-            case .food(let log): FoodEditor(store: store, log: log)
+            case .food(let log): if let value = log.value { LoggedFoodSheet(store: store, log: log, value: value) }
             case .water: WaterEditor(store: store, date: date)
             case .goals: GoalsEditor(store: store, sex: sex)
             case .calendar: NutritionCalendar(date: date, today: store.today, choose: select)

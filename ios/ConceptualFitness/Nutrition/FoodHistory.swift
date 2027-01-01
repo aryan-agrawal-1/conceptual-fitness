@@ -87,8 +87,8 @@ extension Meal {
 
 /// The meal and time that foods are being logged to. Each follows the other until it is chosen by hand.
 struct LogMoment {
-    let date: String
-    let isToday: Bool
+    private(set) var date: String
+    let today: String
     let timezone: String
     private(set) var meal: Meal
     private var time: Date?
@@ -97,10 +97,24 @@ struct LogMoment {
 
     init(date: String, today: String, timezone: String, now: Date = Date()) {
         self.date = date
-        isToday = date == today
+        self.today = today
         self.timezone = timezone
         meal = Self.usualMeal(at: now, timezone: timezone)
     }
+
+    /// When something was already logged, and the meal it was logged to.
+    init(of value: FoodValue, today: String, timezone: String) {
+        let instant = JournalCoding.instant(value.loggedAt)
+        date = JournalCoding.day(instant, timezone: timezone)
+        self.today = today
+        self.timezone = timezone
+        meal = value.meal ?? Self.usualMeal(at: instant, timezone: timezone)
+        time = instant
+        hasChosenMeal = true
+        hasChosenTime = true
+    }
+
+    var isToday: Bool { date == today }
 
     /// The time to log at: now, unless another was picked. It stays on `date` when the page is open past midnight.
     func instant(now: Date = Date()) -> Date {
@@ -136,6 +150,15 @@ struct LogMoment {
         hasChosenTime = true
         followTime(now: now)
     }
+
+    /// Moves to the day of `instant` as well.
+    mutating func move(to instant: Date, now: Date = Date()) {
+        date = min(JournalCoding.day(instant, timezone: timezone), today)
+        choose(instant, now: now)
+    }
+
+    /// Changes only the meal, for food whose time is already known.
+    mutating func keepTime(for meal: Meal) { self.meal = meal }
 
     mutating func chooseNow(_ now: Date = Date()) {
         time = nil

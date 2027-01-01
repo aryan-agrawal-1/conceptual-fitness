@@ -5,6 +5,8 @@ private enum LogFoodStep: Hashable {
     case newFood(name: String)
     case edit(FoodValue)
     case found(FoundFood)
+    case scan
+    case label(NutritionLabel, name: String)
 }
 
 struct LogFoodPage: View {
@@ -12,10 +14,11 @@ struct LogFoodPage: View {
     @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    private static let fade: CGFloat = 28
     @State private var moment: LogMoment
     @State private var path: [LogFoodStep] = []
     @State private var history = FoodHistory()
-    /// The version of each food last added here to each meal.
+    /// The version of each food last added here to each meal of each day.
     @State private var extras: [(key: String, food: FoodValue)] = []
     @State private var added: [String: [String]] = [:]
     @State private var showsDayBefore = false
@@ -29,20 +32,19 @@ struct LogFoodPage: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                if !typeSize.isAccessibilitySize { header }
-                ScrollView {
-                    if typeSize.isAccessibilitySize { header }
-                    VStack(alignment: .leading, spacing: 20) {
-                        if saveFailed, let message = store.message { Text(message).secondaryInk(.footnote) }
-                        dayBefore
-                        foods
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 16)
+            ScrollView {
+                if typeSize.isAccessibilitySize { header }
+                VStack(alignment: .leading, spacing: 20) {
+                    if saveFailed, let message = store.message { Text(message).secondaryInk(.footnote) }
+                    dayBefore
+                    foods
                 }
-                .safeAreaInset(edge: .bottom) { shortcuts }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
             }
+            .keepsDragsFromTapping()
+            .safeAreaInset(edge: .top, spacing: 0) { if !typeSize.isAccessibilitySize { header } }
+            .safeAreaInset(edge: .bottom) { shortcuts }
             .ignoresSafeArea(.container, edges: .top)
             .background { AppBackground() }
             .toolbar(.hidden, for: .navigationBar)
@@ -53,11 +55,23 @@ struct LogFoodPage: View {
                         if path.last == .search { path.removeLast() }
                     }, create: { path.append(.newFood(name: $0)) }, open: { path.append(.found($0)) })
                 case .newFood(let name):
-                    FoodForm(name: name, meal: moment.meal, save: saveNew)
+                    FoodForm(name: name, meal: moment.meal) { saveNew($0) }
                 case .edit(let food):
-                    FoodForm(food: food, meal: moment.meal, count: count(food)) { save($0, for: food) }
+                    if let log = addedLogs(food).last, let value = log.value {
+                        LoggedFoodPage(store: store, value: value, count: count(food)) { save($0, for: food) }
+                    } else {
+                        FoundFoodPage(
+                            food: FoundFood(logged: food), catalogue: store.catalogue, moment: $moment, chooseMeal: choose
+                        ) { draft, _ in saveNew(draft) }
+                    }
                 case .found(let food):
-                    FoundFoodPage(food: food, catalogue: store.catalogue, meal: moment.meal, save: saveNew)
+                    FoundFoodPage(food: food, catalogue: store.catalogue, moment: $moment, chooseMeal: choose) { saveNew($0, origin: $1) }
+                case .scan:
+                    FoodScanPage(catalogue: store.catalogue, open: { path.append(.found($0)) }, check: {
+                        path.append(.label($0, name: $1))
+                    }, search: { path.append(.search) }, create: { path.append(.newFood(name: $0)) })
+                case .label(let label, let name):
+                    LabelForm(label: label, name: name) { path.append(.found($0)) }
                 }
             }
         }
@@ -89,15 +103,28 @@ struct LogFoodPage: View {
                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 .layoutPriority(1)
             }
-            MealPicker(selection: moment.meal) { meal in
-                moment.choose(meal, usualMinute: history.usualMinute(for: meal, before: moment.date, timezone: moment.timezone))
-            }
+            MealPicker(selection: moment.meal, choose: choose)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
         .padding(.top, 18)
-        .padding(.bottom, 48)
-        .background { scene }
+        .padding(.bottom, Self.fade + 6)
+        .background {
+            // Foods disappear softly under the end of the purple.
+            VStack(spacing: 0) {
+                LinearGradient(colors: Array(NutritionPalette.sky.prefix(2)), startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [NutritionPalette.sky[1], NutritionPalette.sky[1].opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Self.fade)
+            }
+            .background(alignment: .top) {
+                if typeSize.isAccessibilitySize { NutritionPalette.sky[0].frame(height: 800).offset(y: -800) }
+            }
+            .ignoresSafeArea(edges: .top)
+        }
+    }
+
+    private func choose(_ meal: Meal) {
+        moment.choose(meal, usualMinute: history.usualMinute(for: meal, before: moment.date, timezone: moment.timezone))
     }
 
     private var total: some View {
@@ -130,19 +157,6 @@ struct LogFoodPage: View {
         .minimumScaleFactor(0.6)
     }
 
-    private var scene: some View {
-        let pour = NutritionPour(
-            day: store.day(moment.date), goals: store.goals(on: moment.date),
-            fullCalories: store.fullCalories(on: moment.date), hidesNumbers: hidesNumbers
-        )
-        return NutritionPourScene(heights: pour.heights(label: 6, spare: 20), reaches: pour.reaches, floor: 8, hasGarnish: false)
-            .animation(.smooth(duration: 0.6), value: pour)
-            .background { LinearGradient(colors: NutritionPalette.sky, startPoint: .top, endPoint: .bottom) }
-            .clipped()
-            .ignoresSafeArea(edges: .top)
-            .accessibilityHidden(true)
-    }
-
     private var timeButton: some View {
         let clock = NutritionTime.clock(JournalCoding.timestamp(moment.instant()), timezone: moment.timezone)
         return Button { picksTime = true } label: {
@@ -173,7 +187,7 @@ struct LogFoodPage: View {
         if !foods.isEmpty {
             VStack(spacing: 0) {
                 layout {
-                    Button { withAnimation(.smooth(duration: 0.3)) { showsDayBefore.toggle() } } label: {
+                    ScrollSafeButton { withAnimation(.smooth(duration: 0.3)) { showsDayBefore.toggle() } } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(moment.isToday ? "Same as yesterday’s \(meal.phrase)" : "Same as the day before")
@@ -203,7 +217,7 @@ struct LogFoodPage: View {
                             .foregroundStyle(NutritionPalette.accent)
                             .frame(minHeight: 44)
                     } else {
-                        Button { missing.forEach { add($0) } } label: {
+                        ScrollSafeButton { missing.forEach { add($0) } } label: {
                             Text(missing.count < foods.count ? "Add rest" : foods.count == 1 ? "Add" : "Add all")
                                 .font(.system(.subheadline, design: .rounded, weight: .bold))
                                 .foregroundStyle(HealthTheme.inverseInk)
@@ -264,7 +278,7 @@ struct LogFoodPage: View {
     private var shortcuts: some View {
         HStack(spacing: 8) {
             Button { path.append(.search) } label: {
-                Label("Search foods", systemImage: "magnifyingglass")
+                Label(typeSize.isAccessibilitySize ? "Search" : "Search foods", systemImage: "magnifyingglass")
                     .foregroundStyle(HealthTheme.secondaryInk)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -272,7 +286,17 @@ struct LogFoodPage: View {
                     .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                     .panelSurface(cornerRadius: 25)
             }
+            .accessibilityLabel("Search foods")
             .accessibilityIdentifier("logFood.search")
+            Button { path.append(.scan) } label: {
+                Image(systemName: "barcode.viewfinder")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(HealthTheme.ink)
+                    .frame(minWidth: 54, minHeight: 50)
+                    .panelSurface(cornerRadius: 25)
+            }
+            .accessibilityLabel("Scan a barcode or label")
+            .accessibilityIdentifier("logFood.scan")
             Button { path.append(.newFood(name: "")) } label: {
                 Label("New", systemImage: "square.and.pencil")
                     .font(.body.weight(.semibold))
@@ -295,35 +319,37 @@ struct LogFoodPage: View {
 
     // MARK: Saving
 
-    private func key(_ food: FoodValue) -> String {
+    private func key(_ food: FoodValue) -> String { key(food, on: moment.date, meal: moment.meal) }
+
+    private func key(_ food: FoodValue, on date: String, meal: Meal) -> String {
         let amounts = Nutrient.allCases.map { food[keyPath: $0.amount].map { "\($0)" } ?? "" }
-        return ([moment.meal.rawValue] + (food.name.map { [$0.lowercased()] } ?? amounts)).joined(separator: "|")
+        return ([date, meal.rawValue] + (food.name.map { [$0.lowercased()] } ?? amounts)).joined(separator: "|")
     }
 
     private func count(_ food: FoodValue) -> Int { added[key(food)]?.count ?? 0 }
 
     @discardableResult
-    private func add(_ food: FoodValue) -> Bool {
+    private func add(_ food: FoodValue, origin: String = "manual") -> Bool {
         let time = moment.instant()
         var value = food
         value.entryDate = JournalCoding.day(time, timezone: moment.timezone)
         value.loggedAt = JournalCoding.timestamp(time)
-        value.origin = "manual"
+        value.origin = origin
         value.sourceName = nil
         value.meal = moment.meal
         let id = NutritionStore.newID()
         saveFailed = !store.saveFood(value, id: id)
         guard !saveFailed else { return false }
         added[key(food), default: []].append(id)
-        remember(food)
+        remember(food, as: key(food))
         return true
     }
 
-    private func remember(_ food: FoodValue) {
-        if let index = extras.firstIndex(where: { $0.key == key(food) }) {
+    private func remember(_ food: FoodValue, as key: String) {
+        if let index = extras.firstIndex(where: { $0.key == key }) {
             extras[index].food = food
         } else {
-            extras.append((key(food), food))
+            extras.append((key, food))
         }
     }
 
@@ -334,32 +360,40 @@ struct LogFoodPage: View {
         added[key(food)]?.removeLast()
     }
 
-    private func saveNew(_ draft: FoodDraft) -> String? {
-        guard add(draft.value(timezone: moment.timezone)) else { return store.message }
+    private func saveNew(_ draft: FoodDraft, origin: String = "manual") -> String? {
+        guard add(draft.value(timezone: moment.timezone), origin: origin) else { return store.message }
         history = FoodHistory(store.days)
         path = []
         return nil
     }
 
-    /// Adds a food with the amounts typed, or changes it wherever it was already added here.
+    private func addedLogs(_ food: FoodValue) -> [NutritionLog<FoodValue>] {
+        let logs = store.day(moment.date).food
+        return (added[key(food)] ?? []).compactMap { id in logs.first { $0.id == id } }
+    }
+
+    /// Changes a food everywhere it was added here. Each one keeps its own time and amounts unless they were changed.
     private func save(_ draft: FoodDraft, for food: FoodValue) -> String? {
-        let ids = added[key(food)] ?? []
-        guard !ids.isEmpty else { return saveNew(draft) }
-        for log in store.day(moment.date).food where ids.contains(log.id) {
+        let logs = addedLogs(food)
+        let opened = logs.last?.value
+        let hasNewTime = opened.map { JournalCoding.instant($0.loggedAt) != draft.loggedAt } ?? false
+        let hasNewAmounts = opened.map { !draft.hasSameAmounts(as: $0) } ?? false
+        for log in logs {
             guard let old = log.value else { continue }
             var changed = draft
-            changed.meal = old.meal
-            changed.loggedAt = JournalCoding.instant(old.loggedAt)
+            if !hasNewTime { changed.loggedAt = JournalCoding.instant(old.loggedAt) }
+            if !hasNewAmounts { changed.takeAmounts(from: old) }
             guard store.saveFood(changed.value(timezone: moment.timezone, origin: old.origin), id: log.id) else {
                 return store.message
             }
         }
         let value = draft.value(timezone: moment.timezone)
-        if key(value) != key(food) {
-            added[key(food)] = nil
-            added[key(value), default: []] += ids
+        let old = key(food), new = key(value, on: value.entryDate, meal: value.meal ?? moment.meal)
+        if new != old {
+            added[new, default: []] += added.removeValue(forKey: old) ?? []
+            extras.removeAll { $0.key == old }
         }
-        remember(value)
+        remember(value, as: new)
         history = FoodHistory(store.days)
         path = []
         return nil
@@ -477,7 +511,7 @@ struct LogFoodRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Button(action: edit) {
+            ScrollSafeButton(action: edit) {
                 HStack(spacing: 14) {
                     FoodGlass(food: food, hidesNumbers: hidesNumbers)
                     VStack(alignment: .leading, spacing: 1) {
@@ -515,7 +549,7 @@ struct LogFoodRow: View {
     }
 
     private func button(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        ScrollSafeButton(action: action) {
             Image(systemName: symbol)
                 .font(.body.weight(.bold))
                 .frame(width: 44, height: 44)
@@ -557,38 +591,18 @@ private struct FoodForm: View {
     }
 
     let meal: Meal
-    /// How many times an existing food was already added, or nil for a new food.
-    let count: Int?
     /// Returns what went wrong, or nil when the food was saved.
     let save: (FoodDraft) -> String?
     @State private var draft: FoodDraft
     @State private var failure: String?
-    @State private var showsOthers: Bool
+    @State private var showsOthers = false
     @FocusState private var focus: Field?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(name: String, meal: Meal, save: @escaping (FoodDraft) -> String?) {
         self.meal = meal
-        count = nil
         self.save = save
         _draft = State(initialValue: FoodDraft(name: name.prefix(1).uppercased() + name.dropFirst(), meal: meal, loggedAt: Date()))
-        _showsOthers = State(initialValue: false)
-    }
-
-    init(food: FoodValue, meal: Meal, count: Int, save: @escaping (FoodDraft) -> String?) {
-        self.meal = meal
-        self.count = count
-        self.save = save
-        _draft = State(initialValue: FoodDraft(food))
-        _showsOthers = State(initialValue: Nutrient.others.contains { food[keyPath: $0.amount] != nil })
-    }
-
-    private var action: String {
-        switch count ?? 0 {
-        case 0: "Add to \(meal.phrase)"
-        case 1: "Save"
-        case let count: "Save all \(count)"
-        }
     }
 
     var body: some View {
@@ -613,7 +627,7 @@ private struct FoodForm: View {
         .scrollDismissesKeyboard(.interactively)
         .background { AppBackground() }
         .safeAreaInset(edge: .bottom) {
-            Button { failure = save(draft) } label: { PrimaryActionLabel(title: action) }
+            Button { failure = save(draft) } label: { PrimaryActionLabel(title: "Add to \(meal.phrase)") }
                 .buttonStyle(.pressScale)
                 .disabled(draft.problem != nil)
                 .opacity(draft.problem == nil ? 1 : 0.4)
@@ -622,9 +636,9 @@ private struct FoodForm: View {
                 .background(HealthTheme.page)
                 .accessibilityIdentifier("newFood.save")
         }
-        .navigationTitle(count == nil ? "New food" : "Edit food")
+        .navigationTitle("New food")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { if count == nil { focus = .amount(.calories) } }
+        .onAppear { focus = .amount(.calories) }
     }
 
     private var isEmpty: Bool {

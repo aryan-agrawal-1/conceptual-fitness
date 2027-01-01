@@ -11,6 +11,9 @@ struct FoundFood: Hashable, Identifiable {
     enum ID: Hashable {
         case usda(Int)
         case openFoodFacts(barcode: String)
+        case label(UUID)
+        /// Something logged before, whose weight is not known.
+        case logged
     }
 
     let id: ID
@@ -20,20 +23,44 @@ struct FoundFood: Hashable, Identifiable {
     var per100: [Nutrient: Double]
     var portions: [Portion] = []
     var unit = "g"
+    /// How it was found, as the server names it.
+    var origin = "manual"
+    /// False when the amounts are for the whole portion and its weight is unknown.
+    var isWeighed: Bool { id != .logged }
 
     /// Brands are kept in the name so that two makes of the same thing stay apart in the food history.
     var loggedName: String {
-        guard let brand, !name.localizedCaseInsensitiveContains(brand) else { return String(name.prefix(200)) }
+        guard let brand, !name.isEmpty, !name.localizedCaseInsensitiveContains(brand) else { return String(name.prefix(200)) }
         return String("\(name), \(brand)".prefix(200))
+    }
+
+    /// Searches leave out the portions. Foods that were scanned or logged arrive with everything that is known.
+    var lacksDetails: Bool {
+        switch id {
+        case .usda: true
+        case .openFoodFacts: origin == "manual"
+        case .label, .logged: false
+        }
     }
 
     func value(grams: Double, meal: Meal? = nil, at time: Date = Date()) -> FoodValue {
         let stamp = JournalCoding.timestamp(time)
-        var value = FoodValue(entryDate: String(stamp.prefix(10)), loggedAt: stamp, name: loggedName, meal: meal)
+        var value = FoodValue(entryDate: String(stamp.prefix(10)), loggedAt: stamp, origin: origin, name: loggedName, meal: meal)
         for (nutrient, amount) in per100 {
-            value[keyPath: nutrient.amount] = (amount * grams / 10).rounded() / 10
+            // One portion of something logged before keeps exactly the amounts it was logged with.
+            value[keyPath: nutrient.amount] = !isWeighed && grams == 100 ? amount : (amount * grams / 10).rounded() / 10
         }
         return value
+    }
+}
+
+extension FoundFood {
+    init(logged value: FoodValue) {
+        self.init(
+            id: .logged, name: value.name ?? "",
+            per100: Nutrient.allCases.reduce(into: [:]) { $0[$1] = value[keyPath: $1.amount] },
+            portions: [Portion(name: "portion", grams: 100)], origin: value.origin
+        )
     }
 }
 
@@ -85,6 +112,20 @@ struct FoodCatalogue {
         case .openFoodFacts(let barcode):
             try await logged("lookup", .openFoodFacts) {
                 try OpenFoodFacts.product(from: try await loadPublic(OpenFoodFacts.product(barcode)))
+            }
+        case .label, .logged: food
+        }
+    }
+
+    /// The product with a scanned barcode, or nil when it is not listed. It can be listed without any amounts.
+    func product(barcode: String) async throws -> FoundFood? {
+        try await logged("barcode", .openFoodFacts) {
+            do {
+                var food = try OpenFoodFacts.listing(from: try await loadPublic(OpenFoodFacts.product(barcode)))
+                food?.origin = "barcode"
+                return food
+            } catch where InsightsConnection.status(error) == 404 {
+                return nil
             }
         }
     }
