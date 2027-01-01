@@ -192,6 +192,11 @@ enum JournalDay {
         }
     }
 
+    /// Which of the seven-day weeks counted back from today holds a day. Zero is the week ending today.
+    static func weeksAgo(_ day: String, today: String) -> Int {
+        max(0, Int(date(today).timeIntervalSince(date(day)) / 86400) / 7)
+    }
+
     static func title(_ day: String, today: String) -> String {
         if day == today { return "Today" }
         if day == previous(today) { return "Yesterday" }

@@ -190,34 +190,21 @@ struct NutritionHero: View {
     }
 
     private var week: some View {
-        HStack(spacing: 4) {
-            ForEach(JournalDay.week(endingOn: weekEnd)) { item in
-                let isSelected = item.id == date
-                Button { choose(item.id) } label: {
-                    VStack(spacing: 2) {
-                        Text(item.letter).font(.caption2.weight(.medium))
-                        Text(item.number).font(.system(.subheadline, design: .rounded, weight: .bold))
-                        Circle()
-                            .frame(width: 5, height: 5)
-                            .opacity(hasLogs(item.id) ? 1 : 0)
-                    }
-                    .padding(.vertical, 5)
-                    .foregroundStyle(isSelected ? NutritionPalette.selectedDay : .white)
-                    .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(.white.opacity(isSelected ? 1 : 0.2), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(JournalDay.title(item.id, today: today))
-                .accessibilityValue(hasLogs(item.id) ? "Something logged" : "Nothing logged")
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+        WeekStrip(today: today, selected: date, sideInset: Self.sideInset, choose: choose) {
+            hasLogs($0) ? "Something logged" : "Nothing logged"
+        } label: { item, isSelected in
+            VStack(spacing: 2) {
+                Text(item.letter).font(.caption2.weight(.medium))
+                Text(item.number).font(.system(.subheadline, design: .rounded, weight: .bold))
+                Circle()
+                    .frame(width: 5, height: 5)
+                    .opacity(hasLogs(item.id) ? 1 : 0)
             }
+            .padding(.vertical, 5)
+            .foregroundStyle(isSelected ? NutritionPalette.selectedDay : .white)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(.white.opacity(isSelected ? 1 : 0.2), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-    }
-
-    private var weekEnd: String {
-        JournalDay.week(endingOn: today).contains { $0.id == date } ? today : date
     }
 
     private func layers(_ pour: NutritionPour, _ heights: [CGFloat]) -> some View {
