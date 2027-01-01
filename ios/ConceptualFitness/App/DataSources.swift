@@ -58,7 +58,6 @@ extension AuthStore {
 struct DeviceChoiceList: View {
     @Binding var selection: DataSourceDevice?
     var connected: DataSourceDevice?
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(spacing: 12) {
@@ -73,21 +72,7 @@ struct DeviceChoiceList: View {
 
     private func row(_ device: DataSourceDevice) -> some View {
         let selected = selection == device
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
-            : AnyLayout(HStackLayout(spacing: 14))
-        return layout {
-            HStack {
-                Image(systemName: device.systemImage)
-                    .font(.title2)
-                    .frame(minWidth: 36)
-                    .foregroundStyle(.blue)
-                if dynamicTypeSize.isAccessibilitySize {
-                    Spacer(minLength: 0)
-                    checkmark(selected)
-                }
-            }
-            .accessibilityHidden(true)
+        return HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(device.title).font(.headline)
                 Text(device.detail).secondaryNote(.subheadline)
@@ -96,23 +81,17 @@ struct DeviceChoiceList: View {
                     Text("Connected").font(.caption.weight(.semibold)).foregroundStyle(HealthTheme.color(for: .positive).forText)
                 }
             }
-            if !dynamicTypeSize.isAccessibilitySize {
-                Spacer(minLength: 0)
-                checkmark(selected)
-            }
+            Spacer(minLength: 0)
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(selected ? .blue : .secondary)
+                .accessibilityHidden(true)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.background, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(selected ? Color.blue : Color.secondary.opacity(0.25), lineWidth: selected ? 2 : 1))
         .contentShape(RoundedRectangle(cornerRadius: 16))
-    }
-
-    private func checkmark(_ selected: Bool) -> some View {
-        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-            .font(.title3)
-            .foregroundStyle(selected ? .blue : .secondary)
-            .accessibilityHidden(true)
     }
 }
 
@@ -127,7 +106,7 @@ struct DataSourcesView: View {
     @ObservedObject var authStore: AuthStore
     @ObservedObject var coordinator: AppSyncCoordinator
     @State private var selection: DataSourceDevice?
-    @State private var pendingSwitch: DataSourceDevice?
+    @State private var confirmsSwitch = false
     @State private var confirmsDisconnect = false
     @State private var isUpdating = false
     @State private var errorMessage: String?
@@ -160,13 +139,32 @@ struct DataSourcesView: View {
                 } else if let selection {
                     if selection == connection?.connectedDevice {
                         Button("Disconnect \(selection.shortName)", role: .destructive) { confirmsDisconnect = true }
+                            .confirmationDialog(
+                                "Disconnect \(selection.shortName)?",
+                                isPresented: $confirmsDisconnect,
+                                titleVisibility: .visible
+                            ) {
+                                Button("Disconnect \(selection.shortName)", role: .destructive) { Task { await disconnect(selection) } }
+                            } message: {
+                                Text("Imports stop and scores pause until you connect a source. Saved data stays in your account.")
+                            }
                     } else {
                         Button(selection == active ? "Reconnect \(selection.shortName)" : "Connect \(selection.shortName)") {
                             if let connected = connection?.connectedDevice, connected != selection {
-                                pendingSwitch = selection
+                                confirmsSwitch = true
                             } else {
                                 Task { await connect(selection) }
                             }
+                        }
+                        .confirmationDialog(
+                            "Switch to \(selection.shortName)?",
+                            isPresented: $confirmsSwitch,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Switch to \(selection.shortName)") { Task { await connect(selection) } }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            if let active { Text(DeviceSwitchCopy.confirmation(from: active, to: selection)) }
                         }
                     }
                 }
@@ -205,28 +203,6 @@ struct DataSourcesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { if selection == nil { selection = active ?? connection?.device } }
         .task(id: connection) { await checkNutritionAccess() }
-        .confirmationDialog(
-            "Switch to \(pendingSwitch?.shortName ?? "")?",
-            isPresented: Binding(get: { pendingSwitch != nil }, set: { if !$0 { pendingSwitch = nil } }),
-            titleVisibility: .visible,
-            presenting: pendingSwitch
-        ) { device in
-            Button("Switch to \(device.shortName)") { Task { await connect(device) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { device in
-            if let active { Text(DeviceSwitchCopy.confirmation(from: active, to: device)) }
-        }
-        .confirmationDialog(
-            "Disconnect \(active?.shortName ?? "")?",
-            isPresented: $confirmsDisconnect,
-            titleVisibility: .visible
-        ) {
-            if let active {
-                Button("Disconnect \(active.shortName)", role: .destructive) { Task { await disconnect(active) } }
-            }
-        } message: {
-            Text("Imports stop and scores pause until you connect a source. Saved data stays in your account.")
-        }
     }
 
     @MainActor private func connect(_ device: DataSourceDevice) async {

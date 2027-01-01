@@ -18,13 +18,6 @@ enum DataSourceDevice: String, CaseIterable, Identifiable {
         }
     }
 
-    var systemImage: String {
-        switch self {
-        case .appleWatch: "applewatch"
-        case .fitbit: "sensor.tag.radiowaves.forward"
-        }
-    }
-
     var shortName: String {
         switch self {
         case .appleWatch: "Apple Watch"
