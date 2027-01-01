@@ -27,6 +27,7 @@ enum LabelReader {
         return straightened(words.map { $0.levelled(by: tilt) })
     }
 
+    /// Flattens lines that curve around a tub or bottle, by fitting how the slope of words changes across the picture.
     private static func straightened(_ words: [(word: LabelWord, slope: CGFloat)]) -> [LabelWord] {
         let scale = max(words.map(\.word.box.maxX).max() ?? 1, 1)
         func place(_ word: LabelWord) -> SIMD3<Double> { SIMD3(1, word.box.midX / scale, word.box.midY / scale) }

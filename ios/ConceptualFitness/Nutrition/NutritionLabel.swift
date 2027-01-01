@@ -64,6 +64,7 @@ struct NutritionLabel: Hashable {
         guard amounts.count >= 2, amounts.keys.contains(where: { $0 == .calories || Nutrient.macros.contains($0) }) else { return nil }
     }
 
+    /// Leaves out amounts that look ten times too big, such as 3.5 read as 35, going by the other column and the calories.
     private mutating func removeLostDecimalPoints(_ printed: [Nutrient: [LabelRow.Amount]], _ columns: LabelColumns) {
         if let calories = amounts[.calories], let other = printed[.calories].flatMap(columns.other), other > 0 {
             let scale = calories / other
@@ -96,6 +97,7 @@ struct NutritionLabel: Hashable {
     }
 }
 
+/// Which printed column to read when a table also lists amounts per serving.
 private struct LabelColumns {
     private let isFirst: Bool
     private var main: CGFloat?
