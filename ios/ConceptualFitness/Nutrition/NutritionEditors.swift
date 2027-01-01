@@ -234,10 +234,7 @@ struct LoggedFoodSheet: View {
                 dismiss()
                 return nil
             } extra: {
-                if store.duplicate(of: log) != nil {
-                    VStack(alignment: .leading, spacing: 12) { FoodDuplicateSection(store: store, log: log) }
-                        .paddedPanel(16, cornerRadius: 22)
-                }
+                FoodDuplicateSection(store: store, log: log)
                 Button("Delete food", role: .destructive) { confirmsDelete = true }
                     .font(.body.weight(.semibold))
                     .foregroundStyle(HealthTheme.color(for: .risk))
@@ -270,28 +267,79 @@ private struct FoodDuplicateSection: View {
 
     var body: some View {
         if let other = store.duplicate(of: log), let value = other.value {
-            Section {
-                LabeledContent {
-                    if !hidesNumbers { Text(Nutrient.calories.text(value.caloriesKcal) ?? "Calories unknown") }
-                } label: {
-                    Text(value.displayName)
-                    Text("\(source(other)) · \(NutritionTime.clock(value.loggedAt, timezone: store.timezone))")
-                }
-                .accessibilityElement(children: .combine)
-                if other.isImported {
-                    Button("Leave out the one from \(source(other))") { leaveOut(other) }
-                }
-                if log.isImported {
+            if log.isImported {
+                Section {
+                    LabeledContent {
+                        if let energy = energy(value) { Text(energy) }
+                    } label: {
+                        Text(value.displayName)
+                        Text(origin(other, value))
+                    }
+                    .accessibilityElement(children: .combine)
+                    if other.isImported { Button(leaveOutTitle(other)) { leaveOut(other) } }
                     Button("Leave out this one") { leaveOut(log) }
+                    Button("Keep both") { keepBoth(other) }
+                } header: {
+                    Text("Possible duplicate")
+                } footer: {
+                    Text(note)
                 }
-                Button("Keep both") { changeFailed = !store.keepBoth(log, other) }
-            } header: {
-                Text("Possible duplicate")
-            } footer: {
-                Text(changeFailed ? store.message ?? "" : "Both count until you choose. Nothing is deleted.")
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    NutritionSectionTitle(title: "Possible duplicate")
+                    VStack(spacing: 0) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(value.displayName).foregroundStyle(HealthTheme.ink)
+                                Text(origin(other, value)).secondaryInk(.subheadline)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            if let energy = energy(value) { Text(energy).secondaryInk(.body) }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .accessibilityElement(children: .combine)
+                        if other.isImported {
+                            FitnessDivider(leading: 16)
+                            row(leaveOutTitle(other)) { leaveOut(other) }
+                        }
+                        FitnessDivider(leading: 16)
+                        row("Keep both") { keepBoth(other) }
+                    }
+                    .panelSurface()
+                    Text(note).secondaryInk(.footnote).padding(.horizontal, 4)
+                }
             }
         }
     }
+
+    private var note: String { changeFailed ? store.message ?? "" : "Both count until you choose. Nothing is deleted." }
+
+    private func energy(_ value: FoodValue) -> String? {
+        hidesNumbers ? nil : Nutrient.calories.text(value.caloriesKcal) ?? "Calories unknown"
+    }
+
+    private func origin(_ other: NutritionLog<FoodValue>, _ value: FoodValue) -> String {
+        "\(source(other)) · \(NutritionTime.clock(value.loggedAt, timezone: store.timezone))"
+    }
+
+    private func row(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(HealthTheme.ink)
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func leaveOutTitle(_ other: NutritionLog<FoodValue>) -> String { "Leave out the one from \(source(other))" }
+
+    private func keepBoth(_ other: NutritionLog<FoodValue>) { changeFailed = !store.keepBoth(log, other) }
 
     private func source(_ log: NutritionLog<FoodValue>) -> String {
         log.isImported ? log.value?.sourceName ?? "another app" : "Logged here"
