@@ -196,7 +196,7 @@ struct DataSourcesView: View {
             }
 
             if let connected = connection?.connectedDevice {
-                NutritionSavingSection(device: connected, authStore: authStore).id(connected)
+                NutritionSavingSection(device: connected, authStore: authStore, onUpdate: checkNutritionAccess).id(connected)
                 Section("Sync") {
                     LabeledContent("Last synced", value: coordinator.lastSyncAt?.formatted(date: .abbreviated, time: .shortened) ?? "Not synced yet")
                     if let connected = DashboardFormatters.parseBackendDateTime(connection?.connectedAt) {

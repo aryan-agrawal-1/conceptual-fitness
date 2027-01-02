@@ -86,6 +86,7 @@ final class NutritionSaving: ObservableObject {
             // The server needs to know, so that these entries don’t count twice if Google sends them back.
             _ = try await send(true)
             appleHealth.turnOn(userID: userID)
+            await appleHealth.saveWaiting()
         } else {
             appleHealth.turnOff(userID: userID)
             _ = try await send(false)
@@ -105,10 +106,13 @@ final class NutritionSaving: ObservableObject {
 
 struct NutritionSavingSection: View {
     let device: DataSourceDevice
+    /// Apple Health asks to read and save together, so this can change what may be imported too.
+    let onUpdate: () async -> Void
     @StateObject private var saving: NutritionSaving
 
-    init(device: DataSourceDevice, authStore: AuthStore) {
+    init(device: DataSourceDevice, authStore: AuthStore, onUpdate: @escaping () async -> Void) {
         self.device = device
+        self.onUpdate = onUpdate
         _saving = StateObject(wrappedValue: NutritionSaving(authStore: authStore))
     }
 
@@ -118,7 +122,7 @@ struct NutritionSavingSection: View {
         Section {
             Toggle("Save food and water to \(platform)", isOn: Binding(
                 get: { saving.status?.enabled ?? false },
-                set: { enabled in Task { await saving.set(enabled, for: device) } }
+                set: set
             ))
             .disabled(saving.status == nil || saving.isUpdating)
             if saving.isUpdating {
@@ -126,11 +130,11 @@ struct NutritionSavingSection: View {
             } else if let status = saving.status {
                 if status.needsPermission {
                     Text("\(platform) needs your permission to save food and water.").secondaryNote(.subheadline)
-                    Button("Allow saving") { turnOnAgain() }
+                    Button("Allow saving") { set(true) }
                 } else if status.waiting > 0 {
                     Text(status.waiting == 1 ? "1 entry is waiting to save." : "\(status.waiting) entries are waiting to save.")
                         .secondaryNote(.subheadline)
-                    Button("Save now") { turnOnAgain() }
+                    Button("Save now") { set(true) }
                 }
                 if status.refused > 0 {
                     Text(status.refused == 1
@@ -150,5 +154,10 @@ struct NutritionSavingSection: View {
         .task(id: device) { await saving.load(device) }
     }
 
-    private func turnOnAgain() { Task { await saving.set(true, for: device) } }
+    private func set(_ enabled: Bool) {
+        Task {
+            await saving.set(enabled, for: device)
+            await onUpdate()
+        }
+    }
 }

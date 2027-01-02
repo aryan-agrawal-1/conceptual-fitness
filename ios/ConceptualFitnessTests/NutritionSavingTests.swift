@@ -252,6 +252,20 @@ final class NutritionSavingTests: XCTestCase {
         XCTAssertNil(saving.message)
     }
 
+    func testAllowingAppleHealthSavesWhatWasWaiting() async {
+        var snapshot = NutritionSnapshot()
+        health.turnOn(userID: "preview", now: .distantPast)
+        healthStore.denied = AppleHealthFood.saveTypes
+        snapshot.edit(\.water, id: "w", value: WaterValue(entryDate: "2026-12-20", loggedAt: "2026-12-20T12:30:00Z", amountMl: 250))
+        await health.update(snapshot, userID: "preview")
+        XCTAssertEqual(healthStore.saves, 0)
+
+        healthStore.denied = []
+        respond("POST", enabled: true)
+        await NutritionSaving(authStore: store, appleHealth: health) { nil }.set(true, for: .appleWatch)
+        XCTAssertEqual(healthStore.saves, 1)
+    }
+
     func testAppleHealthStaysOffWithoutPermission() async {
         healthStore.denied = AppleHealthFood.saveTypes
         let saving = NutritionSaving(authStore: store, appleHealth: health) { nil }

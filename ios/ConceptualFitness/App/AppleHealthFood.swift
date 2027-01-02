@@ -36,6 +36,7 @@ final class AppleHealthFood {
     private let defaults: UserDefaults
     private let logger = Logger(subsystem: "ConceptualFitness", category: "AppleHealthFood")
     private var latest: NutritionSnapshot?
+    private var lastSeen: (snapshot: NutritionSnapshot, userID: String)?
     private var worker: Task<Void, Never>?
 
     init(store: FoodHealthStore? = nil, defaults: UserDefaults = .standard) {
@@ -75,7 +76,13 @@ final class AppleHealthFood {
 
     func turnOff(userID: String) { defaults.removeObject(forKey: key("savesFoodSince", userID)) }
 
+    /// Saves what was waiting for permission.
+    func saveWaiting() async {
+        if let lastSeen { await update(lastSeen.snapshot, userID: lastSeen.userID) }
+    }
+
     func update(_ snapshot: NutritionSnapshot, userID: String) async {
+        lastSeen = (snapshot, userID)
         guard isOn(userID: userID) else { return }
         latest = snapshot
         if worker == nil {
