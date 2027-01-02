@@ -120,14 +120,22 @@ struct NutritionSavingSection: View {
 
     var body: some View {
         Section {
-            Toggle("Save food and water to \(platform)", isOn: Binding(
-                get: { saving.status?.enabled ?? false },
-                set: set
-            ))
-            .disabled(saving.status == nil || saving.isUpdating)
             if saving.isUpdating {
-                ProgressView("Updating…")
-            } else if let status = saving.status {
+                HStack {
+                    Text("Save food and water to \(platform)")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    ProgressView()
+                        .accessibilityLabel("Updating")
+                }
+            } else {
+                Toggle("Save food and water to \(platform)", isOn: Binding(
+                    get: { saving.status?.enabled ?? false },
+                    set: set
+                ))
+                .disabled(saving.status == nil)
+            }
+            if !saving.isUpdating, let status = saving.status {
                 if status.needsPermission {
                     Text("\(platform) needs your permission to save food and water.").secondaryNote(.subheadline)
                     Button("Allow saving") { set(true) }
