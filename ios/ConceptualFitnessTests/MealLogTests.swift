@@ -97,6 +97,11 @@ final class FoodMentionTests: XCTestCase {
         let sushi = MealMention(foods: [FoodMention(name: "sushi", unit: "plate", grams: 350)]).checked(against: "about 8 pieces of sushi").foods[0]
         XCTAssertEqual([sushi.quantity, sushi.grams], [8, 350])
         XCTAssertEqual(sushi.unit, "piece")
+        XCTAssertEqual(checked("sushi, about 8 pieces, and edamame", "sushi", "edamame").foods.map(\.quantity), [8, 1])
+        let plate = MealMention(foods: [FoodMention(name: "sushi", unit: "piece", grams: 350)]).checked(against: "8 pieces of sushi").foods[0]
+        XCTAssertEqual([plate.quantity, plate.grams], [8, 350])
+        XCTAssertEqual(checked("salmon, 120g, and peas", "salmon", "peas").foods.map { $0.statedGrams() }, [120, nil])
+        XCTAssertNil(checked("salmon, 120g beans", "salmon").foods.first?.statedGrams())
     }
 
     func testAPieceFarFromTheGuessIsNotTrusted() {

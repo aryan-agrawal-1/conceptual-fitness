@@ -62,7 +62,10 @@ struct MealText {
         let text = text.lowercased()
         namesMeal = text.contains(/\b(breakfast|brunch|lunch|dinner|supper|snack)/)
             && !text.contains(/\b(skip\w*|miss\w*|no|without) (breakfast|brunch|lunch|dinner|supper)/)
-        parts = text.split(separator: /[,;\n]\s|\b(?:and|with|then|plus)\b/).map { part in
+        let joined = text.replacing(
+            /[,;]\s+(?=(?:(?:about|around|roughly|maybe) )?\d+(?:[.,]\d+)? ?(?:pieces?|g|grams?|ml)\s*(?:[,;.]|and\b|with\b|$))/, with: " "
+        )
+        parts = joined.split(separator: /[,;\n]\s|\b(?:and|with|then|plus)\b/).map { part in
             let weight = part.firstMatch(
                 of: /(?:(\d+) ?[x×] ?)?(\d+(?:[.,]\d+)?) ?(kg|kilos?|g|grams?|grammes?|ml|millilit(?:re|er)s?|cl|l|lit(?:re|er)s?|fl oz|oz|ounces?|lbs?|pounds?)\b/
             ).flatMap { match -> Weight? in
@@ -138,9 +141,10 @@ extension FoodMention {
         "seven": 7, "eight": 8, "nine": 9, "ten": 10, "dozen": 12
     ]
     private static let sizes: Set<String> = ["small", "medium", "large"]
+    private static let heaviestPiece = 200.0
 
     fileprivate mutating func take(_ count: MealText.Count) {
-        if let unit = count.unit, unit != self.unit {
+        if let unit = count.unit, unit != self.unit || (grams ?? 0) / quantity > Self.heaviestPiece {
             // The guessed weight was for all the pieces together.
             self.unit = unit
         } else {
