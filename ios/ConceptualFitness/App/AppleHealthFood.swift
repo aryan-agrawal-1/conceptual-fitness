@@ -117,8 +117,8 @@ final class AppleHealthFood {
 
     /// A food waits while none of its amounts may be saved.
     private func canSave(_ log: NutritionLog<FoodValue>) -> Bool {
-        let types = amounts(log).map { HKQuantityType($0.nutrient.identifier) }
-        return types.isEmpty || types.contains(where: store.canSave)
+        let amounts = amounts(log)
+        return amounts.isEmpty || amounts.contains { store.canSave($0.type) }
     }
 
     /// An entry that was never downloaded again after a reset is unknown, not deleted.
@@ -142,14 +142,15 @@ final class AppleHealthFood {
         setSaved(edit, for: id, userID)
     }
 
-    private func amounts(_ log: NutritionLog<FoodValue>) -> [(nutrient: AppleHealthType, amount: Double)] {
+    private func amounts(_ log: NutritionLog<FoodValue>) -> [(name: String, type: HKQuantityType, quantity: HKQuantity)] {
         guard let value = log.value else { return [] }
         let amounts = [
             "calories_kcal": value.caloriesKcal, "protein_g": value.proteinG, "carbs_g": value.carbsG,
             "fat_g": value.fatG, "fiber_g": value.fiberG, "sugar_g": value.sugarG, "sodium_mg": value.sodiumMg,
         ]
         return AppleHealthCatalog.nutrients.compactMap { nutrient in
-            (amounts[nutrient.name] ?? nil).map { (nutrient, $0) }
+            guard let amount = amounts[nutrient.name] ?? nil else { return nil }
+            return (nutrient.name, HKQuantityType(nutrient.identifier), HKQuantity(unit: nutrient.unit, doubleValue: amount))
         }
     }
 
@@ -157,12 +158,10 @@ final class AppleHealthFood {
     func food(_ log: NutritionLog<FoodValue>) -> HKObject? {
         guard let value = log.value else { return nil }
         let time = JournalCoding.instant(value.loggedAt)
-        let samples = amounts(log).compactMap { nutrient, amount -> HKSample? in
-            let type = HKQuantityType(nutrient.identifier)
-            guard store.canSave(type) else { return nil }
-            return HKQuantitySample(
-                type: type, quantity: HKQuantity(unit: nutrient.unit, doubleValue: amount), start: time, end: time,
-                metadata: metadata(log, part: nutrient.name)
+        let samples = amounts(log).filter { store.canSave($0.type) }.map { amount in
+            HKQuantitySample(
+                type: amount.type, quantity: amount.quantity, start: time, end: time,
+                metadata: metadata(log, part: amount.name)
             )
         }
         guard !samples.isEmpty else { return nil }
