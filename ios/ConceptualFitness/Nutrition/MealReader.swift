@@ -6,7 +6,7 @@ import OSLog
 @MainActor
 enum MealReader {
     enum Failure: Error {
-        case unavailable, unclearPicture
+        case unavailable, unclearPicture, shopShelf
     }
 
     static let longestText = 600
@@ -34,25 +34,38 @@ enum MealReader {
 
     private static func read(_ photo: MealPhoto) async throws -> MealMention {
         guard #available(iOS 27.0, *), canReadPhotos else { throw Failure.unavailable }
+        let text = await PhotoTextReader.read(photo.image)
+        if text.isShopShelf { throw Failure.shopShelf }
         let look = Prompt {
-            "What does this picture show?"
+            if let hint = text.packagingHint {
+                "What does this picture show? Visible text in the picture: \(hint)"
+            } else {
+                "What does this picture show?"
+            }
             Attachment(photo.image)
         }
         let seen = try await respond(to: look, as: ReadSubject.self, instructions: """
-        You say what a picture shows, whether there is anything to eat or drink in it and whether it is sharp.
+        You say what a picture shows, whether there is a meal or single food item to eat or drink, whether it is a shop shelf, and whether it is sharp.
         """)
+        if seen.isShopDisplay { throw Failure.shopShelf }
         guard seen.showsFood else { return MealMention(foods: []) }
         guard seen.isSharp else { throw Failure.unclearPicture }
         let prompt = Prompt {
-            "List the foods and drinks in this picture of \(seen.subject)."
+            if let hint = text.packagingHint {
+                "List the foods and drinks in this picture of \(seen.subject). Visible text on packaging: \(hint)"
+            } else {
+                "List the foods and drinks in this picture of \(seen.subject)."
+            }
             Attachment(photo.image)
         }
         return try await respond(to: prompt, as: ReadPicture.self, instructions: """
         You list the foods and drinks that can be seen in a picture of a meal, with how much of each there is.
         List only what is clearly there. Leave out empty plates, packaging and decoration.
-        List a cooked dish once, by its own name, and leave out what it is made of. Name each food as it is eaten, such as "cooked rice".
+        List a mixed dish once by its own name at about 350 g, and leave out what it is made of.
+        If you split a plated dish into parts such as pasta and sauce, split the weight between them so the whole plate adds up to about 350 to 500 g, never 350 g for each part.
+        Count individual items such as eggs, sausages or slices carefully. Name each food as it is eaten, such as "cooked rice".
         Judge weights from the size of the plate, cutlery and glasses.
-        """).mention
+        """).mention.checkedForPhoto(subject: seen.subject)
     }
 
     private static func read(_ text: String) async throws -> MealMention {
@@ -115,6 +128,7 @@ enum MealReader {
     static func message(for error: any Error) -> String {
         if case Failure.unavailable = error { return "Apple Intelligence isn’t ready. Try again later." }
         if case Failure.unclearPicture = error { return "That picture is too blurry." }
+        if case Failure.shopShelf = error { return "That looks like a shop shelf. Take a photo of a meal, or scan a barcode." }
         return "That couldn’t be read. Try again."
     }
 
@@ -210,6 +224,8 @@ struct ReadSubject {
     let subject: String
     @Guide(description: "Whether any food or drink can be seen. False for an empty plate or a picture of something else")
     let showsFood: Bool
+    @Guide(description: "True if this is a shop shelf, supermarket aisle, or display of many packaged products rather than a meal or single item")
+    let isShopDisplay: Bool
     @Guide(description: "Whether the picture is sharp enough to recognise what is in it. False for a blurred picture")
     let isSharp: Bool
 }

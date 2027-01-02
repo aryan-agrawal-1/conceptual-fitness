@@ -496,4 +496,35 @@ final class MealLogTests: XCTestCase {
         let scrambledGrams = try XCTUnwrap(scrambled.draft.amount.grams)
         XCTAssertEqual(scrambledGrams, 180)
     }
+
+    func testPhotoPostCheckScalesSplitMainDishAndDeduplicates() {
+        let bolognese = MealMention(foods: [
+            FoodMention(name: "pasta", quantity: 1, unit: "serving", grams: 350),
+            FoodMention(name: "meat sauce", quantity: 1, unit: "serving", grams: 350),
+            FoodMention(name: "pasta", quantity: 1, unit: "serving", grams: 350)
+        ]).checkedForPhoto(subject: "spaghetti bolognese")
+        XCTAssertEqual(bolognese.foods.count, 2)
+        let total = bolognese.foods.compactMap(\.grams).reduce(0, +)
+        XCTAssertEqual(total, 450)
+
+        let breakfast = MealMention(foods: [
+            FoodMention(name: "egg", quantity: 2, unit: "", grams: 100),
+            FoodMention(name: "sausage", quantity: 2, unit: "", grams: 120),
+            FoodMention(name: "toast", quantity: 2, unit: "slice", grams: 72),
+            FoodMention(name: "coffee", quantity: 1, unit: "mug", grams: 250)
+        ]).checkedForPhoto(subject: "breakfast")
+        XCTAssertEqual(breakfast.foods.compactMap(\.grams), [100, 120, 72, 250])
+    }
+
+    func testPhotoTextSummaryDetectsShopShelvesAndExtractsPackagingHints() {
+        let shelf = PhotoTextSummary(lines: [
+            "Cadbury Dairy Milk", "£1.50", "£1.25/100g", "Lindt", "£2.75", "Clubcard Price"
+        ])
+        XCTAssertTrue(shelf.isShopShelf)
+        XCTAssertNil(shelf.packagingHint)
+
+        let bar = PhotoTextSummary(lines: ["Oatly", "Barista Edition", "Oat Drink"])
+        XCTAssertFalse(bar.isShopShelf)
+        XCTAssertEqual(bar.packagingHint, "Oatly, Barista Edition, Oat Drink")
+    }
 }

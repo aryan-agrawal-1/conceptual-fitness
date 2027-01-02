@@ -56,6 +56,44 @@ struct MealMention: Equatable, Sendable {
         }
         return meal
     }
+
+    private static let drinkWords: Set<String> = [
+        "water", "tea", "coffee", "latte", "cappuccino", "americano", "espresso", "juice",
+        "milk", "wine", "beer", "lager", "cider", "soda", "cola", "smoothie", "shake", "drink"
+    ]
+    private static let plateUnits: Set<String> = ["", "serving", "plate", "bowl", "portion"]
+
+    func checkedForPhoto(subject: String = "") -> MealMention {
+        var seen: Set<String> = []
+        var kept: [FoodMention] = []
+        for var food in foods {
+            food.takeAmountFromName()
+            food.calibratePortion()
+            let key = FoodRanking.words(food.name).joined(separator: " ")
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            kept.append(food)
+        }
+        let plateIndices = kept.indices.filter { index in
+            let food = kept[index]
+            let words = Set(FoodRanking.words(food.name))
+            guard words.isDisjoint(with: Self.drinkWords) else { return false }
+            let unit = FoodRanking.words(food.unit).joined(separator: " ")
+            return Self.plateUnits.contains(unit) && (food.grams ?? 0) >= 280
+        }
+        if plateIndices.count >= 2 {
+            let combined = plateIndices.reduce(0.0) { $0 + (kept[$1].grams ?? 0) }
+            if combined > 600 {
+                let target = 450.0
+                let scale = target / combined
+                for index in plateIndices {
+                    if let grams = kept[index].grams {
+                        kept[index].grams = (grams * scale / 5).rounded() * 5
+                    }
+                }
+            }
+        }
+        return MealMention(foods: kept, meal: meal)
+    }
 }
 
 /// The plain facts in a description that need no model.

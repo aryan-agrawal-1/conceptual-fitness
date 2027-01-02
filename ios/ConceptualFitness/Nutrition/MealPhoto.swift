@@ -1,6 +1,7 @@
 import ImageIO
 import SwiftUI
 import UIKit
+import Vision
 
 /// A picture of a meal, kept in memory only until it has been read.
 struct MealPhoto: Sendable {
@@ -63,5 +64,54 @@ struct MealCamera: UIViewControllerRepresentable {
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { done(nil) }
+    }
+}
+
+struct PhotoTextSummary: Equatable, Sendable {
+    let lines: [String]
+
+    private static let pricePattern = /(?:£|\$|€)\s*\d|\b\d{1,3}p\b|\/(?:100g|kg|litre|l)\b|\b(?:clubcard|nectar|rollback|offer|save|each)\b|\b\d\s+for\s+(?:£|\$|€)?\d/
+
+    var isShopShelf: Bool {
+        let lower = lines.map { $0.lowercased() }
+        let priceHits = lower.count { $0.contains(Self.pricePattern) }
+        if priceHits >= 2 { return true }
+        return priceHits >= 1 && lines.count >= 10
+    }
+
+    var packagingHint: String? {
+        guard !isShopShelf else { return nil }
+        let useful = lines.filter { line in
+            let letters = line.count(where: \.isLetter)
+            return letters >= 3 && line.count <= 60 && !line.lowercased().contains(Self.pricePattern)
+        }
+        guard !useful.isEmpty else { return nil }
+        let joined = useful.prefix(8).joined(separator: ", ")
+        return String(joined.prefix(160))
+    }
+}
+
+enum PhotoTextReader {
+    @concurrent static func read(_ image: CGImage) async -> PhotoTextSummary {
+        var request = RecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = [Locale.Language(identifier: "en-GB"), Locale.Language(identifier: "en-US")]
+        request.usesLanguageCorrection = true
+        guard let observations = try? await request.perform(on: image) else {
+            return PhotoTextSummary(lines: [])
+        }
+        var seen: Set<String> = []
+        var lines: [String] = []
+        for observation in observations {
+            guard let candidate = observation.topCandidates(1).first, candidate.confidence >= 0.4 else { continue }
+            let trimmed = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count >= 2 else { continue }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                lines.append(trimmed)
+                if lines.count >= 25 { break }
+            }
+        }
+        return PhotoTextSummary(lines: lines)
     }
 }
