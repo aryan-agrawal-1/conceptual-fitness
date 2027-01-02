@@ -19,9 +19,10 @@ from app.google_health.data_types import (
 
 
 class GoogleHealthAPIError(RuntimeError):
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(self, message: str, status_code: int | None = None, code: str | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.code = code
 
 
 def check_id_token_claims(id_token: str, verified_claims: dict[str, Any]) -> None:
@@ -191,6 +192,9 @@ class GoogleHealthClient:
         except ValueError:
             payload = response.text
         message = "Google Health API request failed"
+        code = None
         if isinstance(payload, dict):
-            message = payload.get("error_description") or payload.get("error") or message
-        raise GoogleHealthAPIError(message, response.status_code)
+            error = payload.get("error")
+            message = payload.get("error_description") or error or message
+            code = error if isinstance(error, str) else None
+        raise GoogleHealthAPIError(message, response.status_code, code)

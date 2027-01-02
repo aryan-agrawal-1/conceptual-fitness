@@ -95,6 +95,11 @@ struct DeviceChoiceList: View {
     }
 }
 
+enum GoogleAccessCopy {
+    static let title = "Google access has ended"
+    static let message = "Allow it again to keep importing from Fitbit. Your saved data stays."
+}
+
 enum DeviceSwitchCopy {
     static func confirmation(from old: DataSourceDevice) -> String {
         let stop = old == .fitbit ? "Fitbit imports will stop and its Google access will be removed." : "Apple Watch imports will stop."
@@ -124,9 +129,13 @@ struct DataSourcesView: View {
                     .listRowBackground(Color.clear)
             }
 
-            if let active, connection?.status == .errored {
+            if connection?.status == .errored {
                 Section {
-                    Label("\(active.shortName) imports stopped", systemImage: "exclamationmark.triangle")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(GoogleAccessCopy.title, systemImage: "exclamationmark.triangle").font(.headline)
+                        Text(GoogleAccessCopy.message).secondaryNote(.subheadline)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
             }
 
@@ -146,7 +155,7 @@ struct DataSourcesView: View {
                                 Text("Scores pause until you connect a source. Saved data stays in your account.")
                             }
                     } else {
-                        Button(selection == active ? "Reconnect \(selection.shortName)" : "Connect \(selection.shortName)") {
+                        Button(selection == active ? "Allow Google access" : "Connect \(selection.shortName)") {
                             if let connected = connection?.connectedDevice, connected != selection {
                                 confirmsSwitch = true
                             } else {
@@ -213,6 +222,7 @@ struct DataSourcesView: View {
         isUpdating = true
         errorMessage = nil
         errorMessage = await authStore.connect(device)
+        if let connection { coordinator.updateConnection(connection) }
         isUpdating = false
         await checkNutritionAccess()
         if errorMessage == nil { await coordinator.syncIfNeeded() }
@@ -243,7 +253,7 @@ struct ConnectSourceCard<Destination: View>: View {
                 .font(.headline)
             Text(message).secondaryNote(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
-            NavigationLink(needsAttention ? "Reconnect" : "Choose a device", destination: destination)
+            NavigationLink(needsAttention ? "Allow access" : "Choose a device", destination: destination)
                 .buttonStyle(.borderedProminent)
                 .tint(HealthTheme.whiteTextFill)
         }
@@ -256,13 +266,9 @@ struct ConnectSourceCard<Destination: View>: View {
 
     private var needsAttention: Bool { connection?.status == .errored }
 
-    private var title: String {
-        if needsAttention, let device = connection?.device { return "\(device.shortName) needs attention" }
-        return "Connect a source"
-    }
+    private var title: String { needsAttention ? GoogleAccessCopy.title : "Connect a source" }
 
     private var message: String {
-        if needsAttention { return "Imports stopped." }
-        return "Scores need an Apple Watch or Fitbit."
+        needsAttention ? GoogleAccessCopy.message : "Scores need an Apple Watch or Fitbit."
     }
 }
