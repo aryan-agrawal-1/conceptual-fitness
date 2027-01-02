@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -32,6 +33,7 @@ from app.models import (
     Workout,
 )
 from app.services import sync as sync_service
+from app.services.google_access import GOOGLE_ACCESS_ENDED, GoogleAccessEndedError
 from app.services.metric_rollups import HighVolumeRecord, replace_high_volume_rollups
 from app.services.sync import (
     SyncResult,
@@ -1316,3 +1318,68 @@ def test_existing_records_are_available_not_falsely_reported_as_zero_history(ses
     assert history["stored_from"] == first_day.isoformat()
     assert history["stored_through"] == date.today().isoformat()
     assert history["status"] != "complete"
+
+
+def token_reply(status: int, error: str) -> httpx.Response:
+    return httpx.Response(status, json={"error": error, "error_description": "Refused"})
+
+
+@pytest.mark.parametrize(
+    ("reply", "status_code", "access_ended"),
+    [
+        pytest.param(token_reply(400, "invalid_grant"), 409, True, id="refused"),
+        pytest.param(token_reply(400, "invalid_client"), 502, False, id="our_mistake"),
+        pytest.param(token_reply(429, "rate_limit_exceeded"), 502, False, id="rate_limit"),
+        pytest.param(httpx.Response(503, text="Unavailable"), 502, False, id="server_error"),
+        pytest.param(httpx.ReadTimeout("slow"), 502, False, id="timeout"),
+    ],
+)
+def test_only_a_refused_token_asks_for_access_again(
+    session, account, api, google_api, reply, status_code, access_ended
+) -> None:
+    def respond(request):
+        google_api.requests.append(request)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    google_api.respond = respond
+
+    response = api.post("/sync/current")
+
+    assert response.status_code == status_code
+    assert (response.json()["detail"] == {"code": GOOGLE_ACCESS_ENDED}) is access_ended
+    session.refresh(account)
+    assert (account.status == ConnectionStatus.errored) is access_ended
+    assert (account.last_error == GOOGLE_ACCESS_ENDED) is access_ended
+    assert account.sync_started_at is None
+    assert api.get("/auth/me").json()["health_connection"]["status"] == account.status.value
+    assert api.get("/sync/current/status").json()["google_access_ended"] is access_ended
+
+
+def test_nothing_calls_google_while_access_is_refused(session, account, api, google_api) -> None:
+    account.status = ConnectionStatus.errored
+    session.commit()
+
+    assert api.post("/sync/current").json()["detail"] == {"code": GOOGLE_ACCESS_ENDED}
+    assert api.post(f"/sync/manual?account_id={account.id}").status_code == 409
+    assert api.post(RETRY_URL).status_code == 409
+    assert sync_tasks.sync_all_connected_accounts()["failed"] == {}
+    assert sync_tasks.historical_backfill(account.id)["succeeded"] == 0
+
+    assert google_api.requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_late_refusal_keeps_access_that_was_allowed_meanwhile(session, account) -> None:
+    class SlowRefusal:
+        async def refresh_access_token(self, refresh_token: str) -> dict[str, str]:
+            account.encrypted_refresh_token = encrypt_secret("new-token")
+            session.commit()
+            raise GoogleHealthAPIError("Refused", 400, "invalid_grant")
+
+    with pytest.raises(GoogleAccessEndedError):
+        await sync_days(session, account, SlowRefusal(), TODAY, TODAY, "steps")
+
+    session.refresh(account)
+    assert account.status == ConnectionStatus.connected

@@ -65,7 +65,7 @@ struct HistoricalBackfillView: View {
                         Button(coordinator.retryingSource == source.id ? "Retrying…" : "Retry \(source.title)") {
                             Task { await coordinator.retryHistory(source: source.id) }
                         }
-                        .disabled(coordinator.retryingSource != nil)
+                        .disabled(coordinator.retryingSource != nil || coordinator.googleAccessEnded)
                         .accessibilityHint("Resumes only this source, preserving completed imports")
                     }
                 }

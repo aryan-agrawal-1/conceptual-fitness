@@ -207,8 +207,8 @@ struct ProfileView: View {
 
     private var deviceLine: String {
         if coordinator.importResumesAt != nil { return "\(sourceTitle) · Importing" }
-        guard session?.healthConnection.status == .connected, let synced = coordinator.lastSyncAt else { return sourceTitle }
-        return "\(sourceTitle) · Synced \(synced.formatted(date: .omitted, time: .shortened))"
+        guard session?.healthConnection.activeDevice != nil, let synced = coordinator.lastSyncAt else { return sourceTitle }
+        return "\(sourceTitle) · \(DashboardFormatters.lastSynced(synced))"
     }
 
     private var statusTitle: String {
