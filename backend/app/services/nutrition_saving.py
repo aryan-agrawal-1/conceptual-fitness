@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import Select, and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from app.core.config import NUTRITION_WRITE_SCOPE
+from app.core.config import NUTRITION_SCOPE, NUTRITION_WRITE_SCOPE, get_settings
 from app.core.security import aware, utcnow
 from app.google_health.client import GoogleHealthAPIError, GoogleHealthClient
 from app.google_health.data_types import DATA_TYPE_SPECS
@@ -24,7 +24,7 @@ from app.models import ConnectionStatus, FoodLog, SavedNutrition, HealthConnecti
 from app.services.google_access import google_access_token
 from app.services.nutrition_storage import IMPORTED, KINDS, NutritionRow
 from app.services.oauth import GOOGLE_HEALTH_PROVIDER
-from app.services.source_sync import account_timezone, filter_for_range, written_by_this_app
+from app.services.source_sync import account_timezone, filter_for_range
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +189,10 @@ async def _delete_unconfirmed(
     session: Session, connection: HealthConnection, client: GoogleHealthClient, token: str,
     data_type: str, started_at: datetime,
 ) -> None:
+    if NUTRITION_SCOPE not in connection.granted_scopes:
+        return
     spec = DATA_TYPE_SPECS[data_type]
+    client_id = get_settings().google_health_client_id
     known_ids = {
         name.rsplit("/", 1)[-1]
         for name in session.scalars(
@@ -203,17 +206,26 @@ async def _delete_unconfirmed(
         data_type, token, page_size=spec.page_size,
         filter_expr=filter_for_range(spec.filter_time_path, local - timedelta(days=1), local + timedelta(days=1)),
     )
-    async for points, _ in pages:
-        for point in points:
-            interval = (point.get(spec.payload_key) or {}).get("interval") or {}
-            name = point.get("name") or point.get("dataPointName")
-            if (
-                name and name.rsplit("/", 1)[-1] not in known_ids
-                and written_by_this_app(point)
-                and interval.get("startTime")
-                and datetime.fromisoformat(interval["startTime"]) == started_at
-            ):
-                await client.delete_data_point(data_type, token, name)
+    matches = []
+    try:
+        async for points, _ in pages:
+            for point in points:
+                interval = (point.get(spec.payload_key) or {}).get("interval") or {}
+                name = point.get("name") or point.get("dataPointName")
+                application = (point.get("dataSource") or {}).get("application") or {}
+                if (
+                    name and name.rsplit("/", 1)[-1] not in known_ids
+                    and client_id and application.get("googleWebClientId") == client_id
+                    and interval.get("startTime")
+                    and datetime.fromisoformat(interval["startTime"]) == started_at
+                ):
+                    matches.append(name)
+    except GoogleHealthAPIError as exc:
+        if exc.status_code == 403:
+            return
+        raise
+    for name in matches:
+        await client.delete_data_point(data_type, token, name)
 
 
 def _point(log: NutritionRow, started_at: datetime, zone: Any) -> dict[str, Any]:

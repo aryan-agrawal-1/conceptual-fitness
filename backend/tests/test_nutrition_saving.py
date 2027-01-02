@@ -7,7 +7,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from app.core.config import GOOGLE_HEALTH_SCOPES, NUTRITION_WRITE_SCOPE
+from app.core.config import GOOGLE_HEALTH_SCOPES, NUTRITION_SCOPE, NUTRITION_WRITE_SCOPE
 from app.core.security import encrypt_secret, utcnow
 from app.google_health.client import GoogleHealthAPIError
 from app.models import ConnectionStatus, FoodLog, HealthConnection, SavedNutrition
@@ -345,5 +345,41 @@ async def test_switching_from_apple_health_with_saving_on_does_not_enable_google
     completion = await complete_google_oauth(session, code="code", state=state_from(url), client=fake_google)
     connected = session.get(HealthConnection, completion.connection_id)
     assert connected.nutrition_saving_since is None
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_retry_without_read_scope_keeps_write_permission(
+    session, client, connection, google
+):
+    connection.granted_scopes = [s for s in connection.granted_scopes if s != NUTRITION_SCOPE]
+    session.commit()
+    sync(client, food=[food(name="Soup", logged_at=NOON, calories_kcal=200)])
+    google.loses_reply = True
+    with pytest.raises(GoogleHealthAPIError):
+        await save_waiting_nutrition(session, connection)
+
+    google.replies = [httpx.Response(403, json={"error": {"status": "PERMISSION_DENIED"}})]
+    connection.granted_scopes = [*GOOGLE_HEALTH_SCOPES, NUTRITION_WRITE_SCOPE]
+    session.commit()
+    assert await save_waiting_nutrition(session, connection) == 1
+    session.refresh(connection)
+    assert NUTRITION_WRITE_SCOPE in connection.granted_scopes
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_retry_ignores_healthkit_points(session, client, connection, google):
+    sync(client, food=[food(name="Soup", logged_at=NOON, calories_kcal=200)])
+    google.loses_reply = True
+    with pytest.raises(GoogleHealthAPIError):
+        await save_waiting_nutrition(session, connection)
+
+    healthkit_name = "users/123/dataTypes/nutrition-log/dataPoints/hk-1"
+    google.points[healthkit_name] = {
+        "name": healthkit_name,
+        "dataSource": {"platform": "HEALTH_KIT", "application": {"packageName": "com.example.conceptualfitness"}},
+        "nutritionLog": {"interval": {"startTime": NOON}, "foodDisplayName": "Soup", "energy": {"kcal": 200}},
+    }
+    assert await save_waiting_nutrition(session, connection) == 1
+    assert healthkit_name in google.points
 
 
