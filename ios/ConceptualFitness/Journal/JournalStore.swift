@@ -21,6 +21,8 @@ final class JournalStore: ObservableObject {
     @Published private(set) var hasSettled = false
     @Published private(set) var message: String?
     @Published private(set) var storageBlocked = false
+    /// Goes up when an answer, such as a fever, changed a health score.
+    @Published private(set) var scoresRevision = 0
     private let authStore: AuthStore
     private let fileURL: URL
     private let logger = Logger(subsystem: "ConceptualFitness", category: "Journal")
@@ -216,6 +218,7 @@ final class JournalStore: ObservableObject {
                         guard redateFutureChanges(in: push) || syncAgain else { throw error }
                         continue
                     }
+                    if receipt.scoresChanged == true { scoresRevision += 1 }
                     guard await persist(applying: { $0.merge(receipt.acknowledgements) }) else { return }
                     try await pullChanges()
                 }

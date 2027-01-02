@@ -1048,6 +1048,7 @@ final class FakeJournalServer {
     var extraPageFields: [String: Any] = [:]
     var duringUpload: (() -> Void)?
     var rejectsFutureChanges = false
+    var changesScores = false
     var rejectedUploads = 0
 
     var paths: [String] { requests.compactMap { $0.url?.path } }
@@ -1078,7 +1079,9 @@ final class FakeJournalServer {
         let completions = (body["completions"] as? [[String: Any]] ?? []).map { $0.merging(["kind": "completion"]) { $1 } }
         let changes = entries + settings + completions
         guard rejectsFutureChanges else {
-            return try JSONSerialization.data(withJSONObject: ["acknowledgements": changes])
+            return try JSONSerialization.data(withJSONObject: [
+                "acknowledgements": changes, "scores_changed": changesScores
+            ])
         }
         let accepted = changes.filter { change in
             ["edited_at", "first_completed_at"].compactMap { change[$0] as? String }
@@ -1150,6 +1153,20 @@ final class JournalStoreTests: XCTestCase {
         change["kind"] = "entry"
         change["revision"] = revision
         return change
+    }
+
+    func testAnAnswerThatChangesScoresIsAnnouncedOnce() async {
+        let store = await syncedStore()
+        XCTAssertTrue(store.save(answer()))
+        await store.synchronize()
+        XCTAssertEqual(store.scoresRevision, 0)
+
+        server.changesScores = true
+        XCTAssertTrue(store.save(answer(value: false)))
+        await store.synchronize()
+        XCTAssertEqual(store.scoresRevision, 1)
+        await store.synchronize()
+        XCTAssertEqual(store.scoresRevision, 1)
     }
 
     func testNewerRemoteEditWinsAndOlderRemoteEditLoses() async throws {

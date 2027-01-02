@@ -9,9 +9,10 @@ import pytest
 from app.services.behaviour_analysis import analyse
 from app.services.behaviour_map import BEHAVIOUR_MAP_V1, PHYSIOLOGY
 from app.services.behaviour_series import (
-    Answer, MainSleep, UserData, WorkoutDay, exposure_for, hours_before_bed, turned_off_inputs,
+    Answer, MainSleep, UserData, WorkoutDay, exposure_for, hours_before_bed,
 )
 from app.services.behaviour_stats import FitUnavailable, gls_ar1, ols, shrink
+from app.services.journal_answers import turned_off_inputs
 from app.services.journal_catalogue import STATISTICAL_BEHAVIOURS
 from tests.health_data import moment
 

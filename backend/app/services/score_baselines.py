@@ -185,11 +185,16 @@ def _baseline_observations(
     exclusions: list[dict[str, Any]] = []
     observations: list[BaselineObservation] = []
     for day in _days_before(baseline_date, window_days):
+        sick = data.illness.excludes_from_baseline(day, baseline_date)
         if (
             metric in DAY_TYPE_METRICS
             and _day_type(day) != _day_type(baseline_date)
+            and not sick
             and _baseline_context_exclusion(data, day, metric) is None
         ):
+            continue
+        if sick:
+            exclusions.append({"date": day.isoformat(), "reason": "illness"})
             continue
         observation, exclusion = _baseline_observation(data, day, metric, hrv_type)
         if observation is not None:

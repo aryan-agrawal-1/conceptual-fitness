@@ -16,8 +16,8 @@ from app.services.behaviour_experiments import (
 )
 from app.services.behaviour_presentation import FINDING_STATES, present
 from app.services.behaviour_safety import GENERAL_NOTE
-from app.services.behaviour_series import hidden_inputs
 from app.services.health_dates import get_or_create_profile, local_date_for_profile
+from app.services.journal_answers import hidden_inputs
 
 
 logger = logging.getLogger(__name__)

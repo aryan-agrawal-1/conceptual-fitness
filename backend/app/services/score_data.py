@@ -30,6 +30,7 @@ from app.models import (
 )
 from app.services.health_dates import local_week_start
 from app.services.hrv import APPLE_HEALTH_PLATFORM, HRV_METRIC, RMSSD, SDNN, hrv_source_approved
+from app.services.illness import IllnessLog, load_illness
 
 
 BASELINE_VERSION = "baseline_v2"
@@ -90,6 +91,7 @@ class ScoreData:
         self.summaries: dict[date, Any] = {}
         self.earlier_hrv_type: str | None = None
         self.contexts: dict[date, list[DailyContext]] = defaultdict(list)
+        self.illness = IllnessLog()
         self.sleeps: dict[date, list[Any]] = defaultdict(list)
         self.first_sleep_day: date | None = None
         self.sleep_burden: tuple[date, float, float] | None = None
@@ -118,6 +120,7 @@ class ScoreData:
             self.load_earlier_hrv_type(history_start)
             self.load_earlier_sleeps(history_start)
             self.load_recent_baselines(start)
+            self.illness = load_illness(self.session, self.profile, history_start)
         self.load_summaries(history_start, end)
         self.load_contexts(history_start, end)
         self.load_sleeps(history_start, end)
