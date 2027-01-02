@@ -45,6 +45,15 @@ struct MealMention: Equatable, Sendable {
         for (count, index) in said.counts(of: meal.foods.map(\.name)) where meal.foods[index].statedGrams() == nil || count.unit == nil {
             meal.foods[index].take(count)
         }
+        for index in meal.foods.indices where meal.foods[index].statedGrams() == nil {
+            if said.isMilkInHotDrink(meal.foods[index].name) {
+                meal.foods[index].quantity = 1
+                meal.foods[index].unit = "splash"
+                meal.foods[index].grams = DefaultPortions.gramsEach(for: meal.foods[index].name, unit: "splash")
+            } else {
+                meal.foods[index].calibratePortion()
+            }
+        }
         return meal
     }
 }
@@ -64,8 +73,18 @@ struct MealText {
         var gramsEach: Double?
     }
 
-    private static let unitGrams: [String: Double] = ["cup": 200, "glass": 250, "tablespoon": 15, "teaspoon": 5, "handful": 30]
-    private static let counts: [String: Double] = ["a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6]
+    private static let unitGrams: [String: Double] = [
+        "cup": 200, "mug": 250, "glass": 250, "tablespoon": 15, "teaspoon": 5, "handful": 30,
+        "splash": 30, "pat": 10, "scoop": 30, "bar": 50, "bowl": 300, "plate": 300
+    ]
+    private static let unitAliases: [String: String] = [
+        "dash": "splash", "drop": "splash", "drizzle": "splash", "knob": "pat",
+        "tin": "can", "packet": "bag", "tbsp": "tablespoon", "tsp": "teaspoon"
+    ]
+    private static let counts: [String: Double] = [
+        "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+        "seven": 7, "eight": 8, "nine": 9, "ten": 10
+    ]
 
     private struct Part {
         let text: String
@@ -74,11 +93,13 @@ struct MealText {
         let count: Count?
     }
 
+    private let rawText: String
     private let parts: [Part]
     let namesMeal: Bool
 
     init(_ text: String) {
         let text = text.lowercased()
+        rawText = text
         namesMeal = text.contains(/\b(breakfast|brunch|lunch|dinner|supper|snack)/)
             && !text.contains(/\b(skip\w*|miss\w*|no|without) (breakfast|brunch|lunch|dinner|supper)/)
         let joined = text.replacing(
@@ -103,12 +124,24 @@ struct MealText {
         if let match = part.firstMatch(of: /\b(\d+) pieces?\b/), let pieces = Double(match.1), pieces > 0 {
             return Count(quantity: pieces, unit: "piece")
         }
-        if let match = part.firstMatch(of: /\b(half )?(a|one|two|three|four|five|six|\d+(?:\.\d+)?) (cup|glass|tablespoon|teaspoon|handful)(?:e?s)?\b/),
-           let number = counts[String(match.2)] ?? Double(match.2), number > 0 {
-            let unit = String(match.3)
+        if let match = part.firstMatch(
+            of: /\b(half )?(a|an|one|two|three|four|five|six|seven|eight|nine|ten|\d+(?:\.\d+)?) (cup|mug|glass|tablespoon|tbsp|teaspoon|tsp|handful|splash|dash|drop|drizzle|pat|knob|bowl|plate|slice|can|tin|bottle|bag|packet|bar|scoop|rasher|patty|fillet)(?:e?s)?\b/
+        ), let number = counts[String(match.2)] ?? Double(match.2), number > 0 {
+            let rawUnit = String(match.3)
+            let unit = unitAliases[rawUnit] ?? rawUnit
             return Count(quantity: match.1 == nil ? number : number / 2, unit: unit, gramsEach: unitGrams[unit])
         }
         return nil
+    }
+
+    func isMilkInHotDrink(_ foodName: String) -> Bool {
+        let words = Set(FoodRanking.words(foodName))
+        guard !words.isDisjoint(with: ["milk", "cream"]) else { return false }
+        guard words.isSubset(of: ["milk", "cream", "oat", "soy", "soya", "almond", "coconut", "whole", "semi", "skimmed", "skim", "full", "fat", "low", "reduced", "single", "double", "heavy", "half", "and", "dairy", "cow", "splash", "dash", "drop"]) else {
+            return false
+        }
+        guard rawText.contains(/\b(tea|coffee|espresso|americano|chai|matcha|earl grey)\b/) else { return false }
+        return !rawText.contains(/\b(glass|cup|mug|pint|bottle|carton|bowl)\s+of\s+(?:(?:whole|semi|skimmed|skim|oat|soy|soya|almond|coconut|full|low|reduced|fat|single|double|heavy|cold|warm|hot|fresh)[\s-]+){0,3}(?:milk|cream)\b/)
     }
 
     private static let wordsWithoutFood: Set<String> = [
@@ -184,13 +217,26 @@ extension FoodMention {
 
     fileprivate mutating func take(_ count: MealText.Count) {
         if let unit = count.unit, unit != self.unit || (grams ?? 0) / quantity > Self.heaviestPiece {
-            // The guessed weight was for all the pieces together.
             self.unit = unit
-            if let each = count.gramsEach { grams = each * count.quantity }
+            if let each = DefaultPortions.gramsEach(for: name, unit: unit) ?? count.gramsEach {
+                grams = each * count.quantity
+            }
         } else {
             grams = grams.map { $0 / quantity * count.quantity }
         }
         quantity = count.quantity
+    }
+
+    fileprivate mutating func calibratePortion() {
+        guard let expected = DefaultPortions.gramsEach(for: name, unit: unit) else { return }
+        guard let current = grams, current > 0 else {
+            grams = expected * quantity
+            return
+        }
+        let currentEach = current / max(quantity, 0.01)
+        if max(currentEach / expected, expected / currentEach) >= 1.3 {
+            grams = expected * quantity
+        }
     }
 
     fileprivate mutating func takeAmountFromName() {
@@ -251,6 +297,11 @@ extension FoodMention {
             amount.text = ProfileInput.number(quantity)
             return (amount, true)
         }
+        if case .logged = food.id, let portion = food.portions.first {
+            amount.portion = portion
+            amount.text = ProfileInput.number(quantity)
+            return (amount, !isVague)
+        }
         if let portion = portion(in: food) {
             // A portion can already be several, as in "10 fries".
             let size = Self.count(in: portion.name)
@@ -265,6 +316,10 @@ extension FoodMention {
         }
         if let grams, grams > 0 {
             weigh(grams)
+            return (amount, true)
+        }
+        if let fallback = DefaultPortions.gramsEach(for: name, unit: unit) {
+            weigh(fallback * quantity)
             return (amount, true)
         }
         return (amount, true)
@@ -303,5 +358,59 @@ extension FoodMention {
             [FoundFood.Portion(name: unit.isEmpty ? "1 portion" : "1 \(unit)", grams: grams)]
         } ?? []
         return FoundFood(id: .estimate(UUID()), name: title, per100: per100, portions: portions, origin: origin)
+    }
+}
+
+enum DefaultPortions {
+    static func gramsEach(for foodName: String, unit: String) -> Double? {
+        let words = Set(FoodRanking.words(foodName))
+        let unit = FoodRanking.words(unit).first ?? ""
+        switch unit {
+        case "splash", "dash", "drop", "drizzle":
+            if !words.isDisjoint(with: ["oil", "syrup", "honey", "sauce", "dressing", "vinegar", "ketchup", "mayo", "mayonnaise"]) {
+                return 15
+            }
+            return 30
+        case "pat", "knob":
+            return 10
+        case "slice":
+            if words.contains("pizza") { return 110 }
+            if !words.isDisjoint(with: ["bread", "toast", "sourdough", "baguette", "rye"]) { return 36 }
+            if !words.isDisjoint(with: ["cheese", "cheddar", "mozzarella", "swiss", "ham", "turkey", "salami", "bacon"]) { return 25 }
+            if !words.isDisjoint(with: ["cake", "pie", "tart", "cheesecake", "brownie"]) { return 85 }
+            return nil
+        case "plate":
+            if words.contains("egg") { return 180 }
+            if words.contains("salad") { return 150 }
+            return 300
+        case "bowl":
+            if !words.isDisjoint(with: ["porridge", "oatmeal", "oat"]) { return 250 }
+            if !words.isDisjoint(with: ["cereal", "granola", "muesli", "cornflake", "bran"]) { return 45 }
+            if words.contains("salad") { return 150 }
+            if !words.isDisjoint(with: ["yogurt", "yoghurt", "fruit", "berry"]) { return 180 }
+            if words.contains("rice") { return 200 }
+            return 300
+        case "can", "tin":
+            if words.contains("bean") { return 400 }
+            if !words.isDisjoint(with: ["tuna", "sardine", "mackerel", "salmon"]) { return 140 }
+            if words.contains("soup") { return 400 }
+            return 330
+        case "mug":
+            return 250
+        case "scoop":
+            if !words.isDisjoint(with: ["protein", "whey", "casein", "collagen", "powder"]) { return 30 }
+            if !words.isDisjoint(with: ["ice", "gelato", "sorbet"]) { return 65 }
+            return 30
+        case "bar":
+            return 50
+        case "rasher":
+            return 25
+        case "fillet":
+            return 140
+        case "patty":
+            return 115
+        default:
+            return nil
+        }
     }
 }

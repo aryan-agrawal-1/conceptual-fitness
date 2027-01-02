@@ -166,7 +166,7 @@ private struct AllFoodsSection: View {
 
     private var credits: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Everyday foods are from USDA FoodData Central.")
+            Text("Everyday foods are from USDA FoodData Central and UK CoFID (Open Government Licence).")
             OpenFoodFactsCredit(source: "Packaged foods are from", link: OpenFoodFacts.website)
         }
     }
@@ -227,7 +227,7 @@ private struct FoundFoodRow: View {
 
     private var kind: String {
         switch food.id {
-        case .usda: "Everyday"
+        case .usda, .cofid: "Everyday"
         case .openFoodFacts: food.brand ?? "Packaged"
         case .label: "From a label"
         case .estimate: "Estimate"
@@ -607,6 +607,7 @@ struct FoundFoodPage<Extra: View>: View {
     @ViewBuilder private var credit: some View {
         switch food.id {
         case .usda: Text("From USDA FoodData Central")
+        case .cofid: Text("From UK CoFID (Open Government Licence)")
         case .estimate: EstimateLabel()
         case .label, .logged: EmptyView()
         case .openFoodFacts(let barcode): OpenFoodFactsCredit(link: OpenFoodFacts.productPage(barcode))

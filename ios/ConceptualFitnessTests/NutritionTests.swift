@@ -637,7 +637,7 @@ final class FoodCatalogueTests: XCTestCase {
             return Data(waiting.removeFirst().utf8)
         }
         let connection = InsightsConnection(authStore: .signedOut, cache: nil, currentUserID: { "test" }, perform: reply)
-        return FoodCatalogue(connection: connection, loadPublic: reply)
+        return FoodCatalogue(connection: connection, local: nil, loadPublic: reply)
     }
 
     private func items(_ request: URLRequest) -> [String: String] {
