@@ -84,6 +84,8 @@ final class FoodMentionTests: XCTestCase {
         XCTAssertEqual(meal.map { $0.statedGrams() }, [150, nil, 1.5 * 28.35])
         XCTAssertEqual(checked("Oatly barista 200ml", "Oatly barista").foods.first?.statedGrams(), 200)
         XCTAssertEqual(checked("2 x 30g ham slices", "ham").foods.first?.statedGrams(), 60)
+        let invented = MealMention(foods: [FoodMention(name: "milk", quantity: 1, unit: "ml", grams: 1)]).checked(against: "milk")
+        XCTAssertNil(invented.foods.first?.statedGrams())
         XCTAssertNil(checked("3 grapes", "grapes").foods.first?.statedGrams())
     }
 }

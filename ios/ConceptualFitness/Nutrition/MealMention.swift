@@ -18,6 +18,12 @@ struct MealMention: Equatable, Sendable {
     func checked(against text: String) -> MealMention {
         let said = MealText(text)
         var meal = MealMention(foods: foods.filter { said.mentions($0.name) }, meal: said.namesMeal ? meal : nil)
+        // A weight that nobody said is no more than a guess.
+        for index in meal.foods.indices where ["g", "ml", "oz"].contains(meal.foods[index].unit) {
+            meal.foods[index].quantity = 1
+            meal.foods[index].unit = "serving"
+            meal.foods[index].grams = nil
+        }
         for (weight, index) in said.weights(of: meal.foods.map(\.name)) {
             meal.foods[index].quantity = weight.quantity
             meal.foods[index].unit = weight.unit
