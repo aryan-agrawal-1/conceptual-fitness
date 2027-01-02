@@ -10,11 +10,12 @@ import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import DailyScore, DailySummary, JournalEntry, JournalPreference, SleepSession, Workout
+from app.models import DailyScore, DailySummary, JournalEntry, SleepSession, Workout
 from app.services.behaviour_map import BehaviourMap, InputDefinition, Pair
 from app.services.health_dates import date_range, get_or_create_profile, timezone_for_profile
 from app.services.hrv import hrv_value_of_type
-from app.services.journal_catalogue import CATALOGUE_V1, SENSITIVE_CATEGORIES
+from app.services.illness import is_sick_day
+from app.services.journal_answers import answer_value, hidden_inputs
 from app.services.score_data import READINESS_SCORE_VERSION, STRAIN_LOAD_VERSION
 from app.services.strain_scores import _is_strength_workout
 
@@ -81,33 +82,6 @@ class Exposure:
     exposed: dict[date, bool]
     recorded_at: dict[date, datetime]
     coding: str
-
-
-def turned_off_inputs(preferences: dict[str, bool]) -> frozenset[str]:
-    off = set()
-    for behaviour in CATALOGUE_V1.behaviours:
-        if behaviour.category_id not in SENSITIVE_CATEGORIES:
-            continue
-        if (preferences.get(f"opt_in:{behaviour.category_id}") is False
-                or preferences.get(f"pin:{behaviour.id}") is False):
-            off.add(behaviour.id)
-    return frozenset(off)
-
-
-def hidden_inputs(session: Session, user_id: str) -> frozenset[str]:
-    return turned_off_inputs({row.key: row.value for row in session.scalars(
-        select(JournalPreference).where(JournalPreference.user_id == user_id)
-    )})
-
-
-def answer_value(normalized: dict | None) -> float | None:
-    answer = (normalized or {}).get("canonical_answer")
-    if not answer or answer.get("type") == "text":
-        return None
-    value = answer.get("value")
-    if isinstance(value, bool):
-        return 1.0 if value else 0.0
-    return float(value) if isinstance(value, (int, float)) else None
 
 
 def load_user_data(session: Session, user_id: str, start: date, end: date) -> UserData:
@@ -384,14 +358,8 @@ def outcome_for(data: UserData, pair: Pair, day: date, lag: int, recorded_at: da
 def sick_days(data: UserData, map_definition: BehaviourMap) -> set[date]:
     if set(map_definition.sick_inputs) & data.turned_off:
         return set()
-    sick = set()
-    for day in data.days():
-        fever = answered_yes(data, day, "fever")
-        unwell = answered_yes(data, day, "feeling_unwell")
-        after_substance = any(answered_yes(data, day - timedelta(days=1), item)
-                              for item in map_definition.substance_inputs)
-        if fever or (unwell and not after_substance):
-            sick.add(day)
+    sick = {day for day in data.days()
+            if is_sick_day(lambda logged, item: answered_yes(data, logged, item), day)}
     return sick | {day - timedelta(days=1) for day in sick if day - timedelta(days=1) not in sick}
 
 

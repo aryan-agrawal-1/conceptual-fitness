@@ -350,7 +350,11 @@ The modifier is:
 | Respiratory and temperature groups | 12 | none |
 | Both groups plus impaired autonomic recovery | 18 | 60 |
 
-An explicit illness tag or oxygen saturation below 90% caps Readiness at 40 and produces cautious health language rather than a diagnosis.
+Logged illness or oxygen saturation below 90% caps Readiness at 40 and produces cautious health language rather than a diagnosis.
+
+A day counts as ill when the journal says fever or feeling unwell. Feeling unwell the day after alcohol, nicotine, cannabis or another substance does not count unless a fever was logged too. Patterns uses the same rule. Wearable alerts never mark a day as ill.
+
+The daily check-in asks about yesterday, so an illness logged for yesterday also caps today until feeling unwell or fever is answered for today. An illness logged later than that caps only the days it was logged for.
 
 After the load and anomaly penalties are subtracted, the lowest sleep or anomaly cap is applied and the result is rounded.
 
@@ -399,13 +403,15 @@ Functions: `_baseline_context_exclusion`, `_detect_timezone_shift_context`
 
 Certain days are excluded from baseline learning because they are not good examples of normal:
 
-- illness
-- travel
+- illness, and the day before the first ill day
+- travel, when added as a tag
 - automatic timezone shift
 - sensor anomaly
 - device change
 - non-wear
 - overload or overreaching
+
+A baseline only leaves out illness that had been logged by its own date. Logging an illness late changes the baselines from that day on, so the scores in between stay as they were. Journal travel answers do not exclude a day, because they also cover short trips. Time zone changes are detected automatically.
 
 Altitude is also excluded for oxygen saturation, respiratory rate, and resting heart rate. Temperature is not adjusted for the menstrual cycle.
 

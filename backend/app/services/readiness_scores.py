@@ -88,6 +88,12 @@ IMPAIRED_ANOMALY_EFFECTS = (
     (10.0, 75.0, "persistent_anomaly_with_impaired_autonomic_recovery"),
     (18.0, 60.0, "multiple_persistent_anomalies_with_impaired_autonomic_recovery"),
 )
+ILLNESS_CAP_MESSAGES = {
+    "explicit_illness": "You logged feeling ill, so readiness is limited to 40.",
+    "illness_logged_yesterday": (
+        "You logged feeling ill yesterday, so readiness is limited to 40 until you log how you feel today."
+    ),
+}
 RESPIRATORY_SIGNALS = (
     ("respiratory_rate", "high", "respiratory_rate_elevated"),
     ("oxygen_saturation", "low", "oxygen_saturation_low"),
@@ -448,7 +454,7 @@ def _anomaly_component(
     summary = data.summaries.get(day)
     oxygen = summary.oxygen_saturation if summary else None
     severe_oxygen = oxygen is not None and oxygen < 90
-    explicit_illness = any(
+    explicit_illness = data.illness.caps_readiness(day) or any(
         context.context_type == "illness" for context in data.contexts.get(day, [])
     )
     anomalies = [*respiratory["signals"], *temperature["signals"]]
@@ -456,6 +462,8 @@ def _anomaly_component(
         anomalies.append("autonomic_recovery_impaired")
     if explicit_illness:
         cap, cap_reason = 40.0, "explicit_illness"
+        if data.illness.carries_over_to(day):
+            cap_reason = "illness_logged_yesterday"
         anomalies.append("illness_tag")
     if severe_oxygen:
         cap, cap_reason = 40.0, "severe_oxygen_warning"
@@ -558,9 +566,11 @@ def _readiness_reasons(
 ) -> list[dict[str, Any]]:
     reasons = []
     if caps:
-        reasons.append(
-            _reason("readiness_cap", "high", "A severe recovery signal capped readiness.")
+        message = next(
+            (ILLNESS_CAP_MESSAGES[cap["reason"]] for cap in caps if cap["reason"] in ILLNESS_CAP_MESSAGES),
+            "A severe recovery signal capped readiness.",
         )
+        reasons.append(_reason("readiness_cap", "high", message))
     if components["illness_anomaly_context"]["penalty"] > 0:
         reasons.append(
             _reason(

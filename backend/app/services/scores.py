@@ -8,12 +8,13 @@ from sqlalchemy.orm import Session
 
 from app.models import DailyScore, User
 from app.services.health_dates import date_range, get_or_create_profile, local_date_for_profile, local_week_start
+from app.services.illness import IllnessLog, readiness_days_affected
 from app.services.readiness_scores import _upsert_readiness_score
 from app.services.score_baselines import (
     _detect_timezone_shift_context,
     _upsert_daily_baselines,
 )
-from app.services.score_data import SCORE_VERSIONS, ScoreData
+from app.services.score_data import BASELINE_WINDOW, SCORE_VERSIONS, ScoreData
 from app.services.sleep_scores import _upsert_sleep_score
 from app.services.strain_scores import _upsert_strain_score, _upsert_strain_target
 from app.services.summaries import rebuild_daily_summaries
@@ -103,3 +104,42 @@ def rebuild_after_health_edit(session: Session, *, user_id: str, days: set[date]
                 session, user_id=user_id, start=day, end=day, include_dependents=True,
             )
             rebuilt_through = result.end
+
+
+def rebuild_after_illness_change(
+    session: Session,
+    *,
+    user_id: str,
+    before: IllnessLog,
+    after: IllnessLog,
+    changed_days: set[date],
+) -> bool:
+    """Applies or lifts the readiness cap on the days it changed for, and updates today's baselines.
+
+    Other past days keep their scores. Older days are left alone because their baselines may be gone.
+    """
+    session.flush()
+    profile = get_or_create_profile(session, user_id)
+    today = local_date_for_profile(profile)
+    capped_differently = {
+        day for day in readiness_days_affected(changed_days) | {today}
+        if before.caps_readiness(day) != after.caps_readiness(day)
+    }
+    scored_days = set(session.scalars(select(DailyScore.score_date).where(
+        DailyScore.user_id == user_id,
+        DailyScore.score_type == "readiness",
+        DailyScore.algorithm_version == SCORE_VERSIONS["readiness"],
+        DailyScore.score_date.between(today - BASELINE_WINDOW, today),
+    )))
+    past_days = sorted((capped_differently & scored_days) - {today})
+    for day in past_days:
+        data = ScoreData(session, profile, day)
+        data.load_through(day)
+        _upsert_readiness_score(data, day)
+        data.write_results()
+    rebuilds_today = today in scored_days and (
+        today in capped_differently or before.logged_on.keys() != after.logged_on.keys()
+    )
+    if rebuilds_today:
+        rebuild_derived_scores(session, user_id=user_id, start=today, end=today)
+    return bool(past_days) or rebuilds_today
