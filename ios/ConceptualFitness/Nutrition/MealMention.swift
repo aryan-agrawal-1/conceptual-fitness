@@ -60,7 +60,12 @@ struct MealText {
     struct Count: Equatable {
         let quantity: Double
         var unit: String?
+        /// The usual weight of one, for units that hold about the same of most foods.
+        var gramsEach: Double?
     }
+
+    private static let unitGrams: [String: Double] = ["cup": 200, "glass": 250, "tablespoon": 15, "teaspoon": 5, "handful": 30]
+    private static let counts: [String: Double] = ["a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6]
 
     private struct Part {
         let text: String
@@ -97,6 +102,11 @@ struct MealText {
         if part.contains(/\bcouple\b/) { return Count(quantity: 2) }
         if let match = part.firstMatch(of: /\b(\d+) pieces?\b/), let pieces = Double(match.1), pieces > 0 {
             return Count(quantity: pieces, unit: "piece")
+        }
+        if let match = part.firstMatch(of: /\b(half )?(a|one|two|three|four|five|six|\d+(?:\.\d+)?) (cup|glass|tablespoon|teaspoon|handful)(?:e?s)?\b/),
+           let number = counts[String(match.2)] ?? Double(match.2), number > 0 {
+            let unit = String(match.3)
+            return Count(quantity: match.1 == nil ? number : number / 2, unit: unit, gramsEach: unitGrams[unit])
         }
         return nil
     }
@@ -176,6 +186,7 @@ extension FoodMention {
         if let unit = count.unit, unit != self.unit || (grams ?? 0) / quantity > Self.heaviestPiece {
             // The guessed weight was for all the pieces together.
             self.unit = unit
+            if let each = count.gramsEach { grams = each * count.quantity }
         } else {
             grams = grams.map { $0 / quantity * count.quantity }
         }
