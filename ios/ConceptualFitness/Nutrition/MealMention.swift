@@ -10,6 +10,19 @@ struct FoodMention: Equatable, Sendable {
     var grams: Double?
 }
 
+enum MealInput: Sendable {
+    case text(String)
+    case photo(MealPhoto)
+
+    /// How the server names foods that came from it.
+    var origin: String {
+        switch self {
+        case .text: "text"
+        case .photo: "photo"
+        }
+    }
+}
+
 struct MealMention: Equatable, Sendable {
     var foods: [FoodMention]
     var meal: Meal?
@@ -42,6 +55,44 @@ struct MealMention: Equatable, Sendable {
             }
         }
         return meal
+    }
+
+    private static let drinkWords: Set<String> = [
+        "water", "tea", "coffee", "latte", "cappuccino", "americano", "espresso", "juice",
+        "milk", "wine", "beer", "lager", "cider", "soda", "cola", "smoothie", "shake", "drink"
+    ]
+    private static let plateUnits: Set<String> = ["", "serving", "plate", "bowl", "portion"]
+
+    func checkedForPhoto(subject: String = "") -> MealMention {
+        var seen: Set<String> = []
+        var kept: [FoodMention] = []
+        for var food in foods {
+            food.takeAmountFromName()
+            food.calibratePortion()
+            let key = FoodRanking.words(food.name).joined(separator: " ")
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            kept.append(food)
+        }
+        let plateIndices = kept.indices.filter { index in
+            let food = kept[index]
+            let words = Set(FoodRanking.words(food.name))
+            guard words.isDisjoint(with: Self.drinkWords) else { return false }
+            let unit = FoodRanking.words(food.unit).joined(separator: " ")
+            return Self.plateUnits.contains(unit) && (food.grams ?? 0) >= 280
+        }
+        if plateIndices.count >= 2 {
+            let combined = plateIndices.reduce(0.0) { $0 + (kept[$1].grams ?? 0) }
+            if combined > 600 {
+                let target = 450.0
+                let scale = target / combined
+                for index in plateIndices {
+                    if let grams = kept[index].grams {
+                        kept[index].grams = (grams * scale / 5).rounded() * 5
+                    }
+                }
+            }
+        }
+        return MealMention(foods: kept, meal: meal)
     }
 }
 
@@ -338,13 +389,13 @@ extension FoodMention {
     }
 
     /// The food with amounts nobody measured, or none when they could not be estimated.
-    func estimated(per100: [Nutrient: Double]) -> FoundFood {
+    func estimated(per100: [Nutrient: Double], origin: String = "estimate") -> FoundFood {
         let isWeight = statedGrams() != nil
         let each = grams.flatMap { quantity > 0 && $0 > 0 ? $0 / quantity : nil }
         let portions = isWeight ? [] : each.map { grams in
             [FoundFood.Portion(name: unit.isEmpty ? "1 portion" : "1 \(unit)", grams: grams)]
         } ?? []
-        return FoundFood(id: .estimate(UUID()), name: title, per100: per100, portions: portions, origin: "estimate")
+        return FoundFood(id: .estimate(UUID()), name: title, per100: per100, portions: portions, origin: origin)
     }
 }
 

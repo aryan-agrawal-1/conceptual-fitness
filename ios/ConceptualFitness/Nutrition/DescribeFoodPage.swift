@@ -1,3 +1,5 @@
+import AVFoundation
+import PhotosUI
 import SwiftUI
 
 /// Says that nobody measured these amounts.
@@ -14,7 +16,7 @@ struct EstimateLabel: View {
     }
 }
 
-/// Describe a meal, check the foods that were found, and add them all at once.
+/// Describe or photograph a meal, check the foods that were found, and add them all at once.
 struct DescribeFoodPage: View {
     private enum Field: Hashable {
         case description
@@ -34,6 +36,13 @@ struct DescribeFoodPage: View {
     @State private var readText = ""
     @State private var editing: MealItem?
     @State private var failure: String?
+    private let canReadPhotos = MealReader.canReadPhotos
+    @State private var showsCamera = false
+    @State private var isCameraOff = false
+    @State private var picked: PhotosPickerItem?
+    /// Shown while it is read, and dropped straight after.
+    @State private var photo: MealPhoto?
+    @Environment(\.openURL) private var openURL
     @FocusState private var focus: Field?
     @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -61,8 +70,16 @@ struct DescribeFoodPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     input
+                    if canReadPhotos, log.phase != .reading, description.isEmpty, log.items.isEmpty { photoButtons }
                     switch log.phase {
                     case .reading:
+                        if let photo {
+                            Image(decorative: photo.image, scale: 1)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: .infinity, maxHeight: 260)
+                                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        }
                         HStack(spacing: 10) {
                             ProgressView()
                             Text("Finding your foods").secondaryInk(.body)
@@ -72,11 +89,13 @@ struct DescribeFoodPage: View {
                     case .failed(let message):
                         VStack(alignment: .leading, spacing: 4) {
                             Text(message).secondaryInk(.subheadline)
+                            if canReadPhotos, readText.isEmpty { link("Describe it instead") { focus = .description } }
                             link("Search instead", action: search)
                         }
                         .paddedPanel(16, cornerRadius: 22)
+                        .id("result")
                     case .done where showsItems:
-                        foods.id("foods")
+                        foods.id("result")
                     case .waiting, .done:
                         EmptyView()
                     }
@@ -85,7 +104,8 @@ struct DescribeFoodPage: View {
             }
             .onChange(of: log.phase) { _, phase in
                 // At large text sizes the description fills the screen.
-                if phase == .done, typeSize.isAccessibilitySize { withAnimation { page.scrollTo("foods", anchor: .top) } }
+                guard typeSize.isAccessibilitySize, phase != .waiting, phase != .reading else { return }
+                withAnimation { page.scrollTo("result", anchor: .top) }
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -94,9 +114,26 @@ struct DescribeFoodPage: View {
         .navigationTitle("Describe food")
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(!log.items.isEmpty)
-        .onAppear { if log.phase == .waiting { focus = .description } }
-        .onDisappear { if editing == nil { log.stop() } }
-        .onChange(of: log.phase) { _, phase in announce(phase) }
+        .onAppear { if log.phase == .waiting, !canReadPhotos { focus = .description } }
+        .onDisappear { if editing == nil, !showsCamera { log.stop() } }
+        .onChange(of: log.phase) { _, phase in
+            if phase != .reading { photo = nil }
+            announce(phase)
+        }
+        .onChange(of: picked) { if let picked { load(picked) } }
+        .fullScreenCover(isPresented: $showsCamera) {
+            MealCamera { picture in
+                showsCamera = false
+                if let picture { read(MealPhoto(picture)) }
+            }
+            .ignoresSafeArea()
+        }
+        .alert("Camera access is off.", isPresented: $isCameraOff) {
+            Button("Open iOS Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .sheet(item: $editing) { item in
             NavigationStack {
                 FoundFoodPage(draft: item.draft, catalogue: catalogue, moment: moment) { draft in
@@ -125,6 +162,53 @@ struct DescribeFoodPage: View {
         failure = nil
         readText = description
         log.find(text, found: chooseMeal)
+    }
+
+    private func openCamera() {
+        focus = nil
+        Task {
+            if await AVCaptureDevice.requestAccess(for: .video) { showsCamera = true } else { isCameraOff = true }
+        }
+    }
+
+    private func load(_ item: PhotosPickerItem) {
+        picked = nil
+        Task {
+            let data = try? await item.loadTransferable(type: Data.self)
+            read(data.flatMap(MealPhoto.init(data:)))
+        }
+    }
+
+    private func read(_ new: MealPhoto?) {
+        focus = nil
+        readText = ""
+        failure = new == nil ? "That picture couldn’t be opened." : nil
+        guard let new else { return }
+        photo = new
+        log.find(new)
+    }
+
+    private var photoButtons: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if MealCamera.isAvailable {
+                Button(action: openCamera) { photoLabel("Take a photo", symbol: "camera") }
+                    .accessibilityIdentifier("describe.camera")
+            }
+            PhotosPicker(selection: $picked, matching: .images) { photoLabel("Choose a photo", symbol: "photo") }
+                .accessibilityIdentifier("describe.library")
+            if let failure { Text(failure).secondaryInk(.footnote).padding(.horizontal, 4) }
+        }
+        .buttonStyle(.pressScale)
+    }
+
+    private func photoLabel(_ title: String, symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(HealthTheme.ink)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+            .panelSurface(cornerRadius: 16)
     }
 
     private var input: some View {
@@ -189,7 +273,7 @@ struct DescribeFoodPage: View {
             if log.lookupFailed {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Food search isn’t working right now, so some amounts are estimates.").secondaryInk(.subheadline)
-                    link("Retry", action: find)
+                    link("Retry", action: log.retryLookup)
                 }
                 .paddedPanel(16, cornerRadius: 22)
             }

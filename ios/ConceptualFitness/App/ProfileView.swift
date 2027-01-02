@@ -249,7 +249,7 @@ private struct ProfilePrivacyView: View {
             Section("Food search and scanning") {
                 Text("Everyday foods are looked up on this iPhone. Packaged food searches and scanned barcodes go from this device straight to Open Food Facts, which can see your IP address.")
                 Text("Pictures of nutrition labels are read on this iPhone and never kept or sent anywhere.")
-                Text("Descriptions of meals are read by Apple Intelligence on this iPhone. Only unmatched food names are searched on Open Food Facts.")
+                Text("Descriptions and pictures of meals are read by Apple Intelligence on this iPhone. Pictures are never kept or sent anywhere. Only unmatched food names are searched on Open Food Facts.")
             }
             Section("Location") {
                 Text("Your location is used for local weather.")

@@ -5,6 +5,8 @@ import OSLog
 struct MealItem: Identifiable {
     let id = UUID()
     let mention: FoodMention
+    /// How the meal was logged, which a food keeps when its match changes.
+    let origin: String
     var draft: FoundFoodDraft
     /// The listed food its amounts come from, or nil when they are an estimate.
     var match: FoundFood?
@@ -17,6 +19,7 @@ struct MealItem: Identifiable {
 
     init(_ mention: FoodMention, match: FoundFood, others: [FoundFood] = [], origin: String) {
         self.mention = mention
+        self.origin = origin
         self.others = others
         var food = match
         food.origin = origin
@@ -29,8 +32,9 @@ struct MealItem: Identifiable {
         measure()
     }
 
-    init(_ mention: FoodMention, estimate: FoundFood, others: [FoundFood] = []) {
+    init(_ mention: FoodMention, estimate: FoundFood, others: [FoundFood] = [], origin: String) {
         self.mention = mention
+        self.origin = origin
         self.others = others
         draft = FoundFoodDraft(estimate)
         measure()
@@ -39,8 +43,8 @@ struct MealItem: Identifiable {
     private mutating func measure() {
         let (amount, isGuess) = mention.amount(of: draft.food)
         draft.amount = amount
-        // The portion of an estimate is only as good as its guessed weight.
-        guessedAmount = isGuess ? amount : nil
+        // Nobody weighs a picture.
+        guessedAmount = isGuess || origin == "photo" ? amount : nil
     }
 }
 
@@ -61,7 +65,7 @@ struct MealFinder {
     }
 
     static let mostOthers = 5
-    let read: @MainActor (String) async throws -> MealMention
+    let read: @MainActor (MealInput) async throws -> MealMention
     /// Amounts per 100 g of a food.
     let estimate: @MainActor (FoodMention) async throws -> [Nutrient: Double]
     var decompose: @MainActor (FoodMention) async throws -> [IngredientEstimate] = { _ in [] }
@@ -72,10 +76,10 @@ struct MealFinder {
 
     /// Asks once more about any part the model passed over.
     private func readAll(_ text: String) async throws -> MealMention {
-        var meal = try await read(text).checked(against: text)
+        var meal = try await read(.text(text)).checked(against: text)
         guard !meal.foods.isEmpty, let missed = MealText(text).missed(by: meal.foods.map(\.name)) else { return meal }
         do {
-            meal.foods += try await read(missed).checked(against: missed).foods
+            meal.foods += try await read(.text(missed)).checked(against: missed).foods
         } catch {
             // The foods that were read are still worth showing.
             try Task.checkCancellation()
@@ -83,8 +87,15 @@ struct MealFinder {
         return meal
     }
 
-    func find(_ text: String) async throws -> Found {
-        let meal = try await readAll(text)
+    func find(_ input: MealInput) async throws -> Found {
+        let meal = switch input {
+        case .text(let text): try await readAll(text)
+        case .photo: try await read(input)
+        }
+        return try await lookUp(meal, origin: input.origin)
+    }
+
+    private func lookUp(_ meal: MealMention, origin: String) async throws -> Found {
         let matches = await withTaskGroup(of: (Int, Matches).self) { group in
             for (index, mention) in meal.foods.enumerated() {
                 group.addTask { @MainActor in (index, await self.matches(for: mention)) }
@@ -96,10 +107,10 @@ struct MealFinder {
             try Task.checkCancellation()
             let matches = matches[index] ?? Matches()
             if let best = matches.foods.first {
-                found.items.append(MealItem(mention, match: best, others: Array(matches.foods.dropFirst()), origin: "text"))
+                found.items.append(MealItem(mention, match: best, others: Array(matches.foods.dropFirst()), origin: origin))
             } else {
                 found.lookupFailed = found.lookupFailed || matches.failed
-                found.items.append(await estimated(mention))
+                found.items.append(await estimated(mention, origin: origin))
             }
         }
         Self.logger.info("""
@@ -109,14 +120,27 @@ struct MealFinder {
         return found
     }
 
+    /// Searches again for foods that were only estimated.
+    func retry(_ items: [MealItem]) async throws -> Found {
+        let estimates = items.filter(\.isEstimate)
+        guard let origin = estimates.first?.origin else { return Found(items: items) }
+        var found = try await lookUp(MealMention(foods: estimates.map(\.mention)), origin: origin)
+        var new = found.items[...]
+        found.items = items.map { item in
+            guard item.isEstimate, let retried = new.popFirst(), !retried.isEstimate else { return item }
+            return retried
+        }
+        return found
+    }
+
     /// Uses another listed food for the same amount, or an estimate when `match` is nil.
     func replace(_ item: MealItem, with match: FoundFood?) async -> MealItem {
         let others = [item.match].compactMap { $0 } + item.others.filter { $0.id != match?.id }
-        guard let match else { return await estimated(item.mention, others: others) }
-        return MealItem(item.mention, match: await detailed(match), others: others, origin: "text")
+        guard let match else { return await estimated(item.mention, others: others, origin: item.origin) }
+        return MealItem(item.mention, match: await detailed(match), others: others, origin: item.origin)
     }
 
-    private func estimated(_ mention: FoodMention, others: [FoundFood] = []) async -> MealItem {
+    private func estimated(_ mention: FoodMention, others: [FoundFood] = [], origin: String) async -> MealItem {
         var per100: [Nutrient: Double] = [:]
         if let composed = await decomposedPer100(for: mention) {
             per100 = composed
@@ -128,7 +152,9 @@ struct MealFinder {
                 Self.logger.error("Food estimate failed; reason=\(MealReader.reason(error), privacy: .public)")
             }
         }
-        return MealItem(mention, estimate: mention.estimated(per100: per100), others: others)
+        // A picture stays the origin, because everything from it is an estimate.
+        let food = mention.estimated(per100: per100, origin: origin == "photo" ? origin : "estimate")
+        return MealItem(mention, estimate: food, others: others, origin: origin)
     }
 
     private func decomposedPer100(for mention: FoodMention) async -> [Nutrient: Double]? {
@@ -247,14 +273,31 @@ final class MealLog: ObservableObject {
     /// `found` is told the meal when the description names one.
     func find(_ text: String, found: @escaping (Meal) -> Void = { _ in }) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, phase != .reading else { return }
+        guard !text.isEmpty else { return }
+        find(.text(text), found: found)
+    }
+
+    func find(_ photo: MealPhoto) { find(.photo(photo)) { _ in } }
+
+    private func find(_ input: MealInput, found: @escaping (Meal) -> Void) {
+        guard phase != .reading else { return }
         clear()
+        run(found: found) { [finder] in try await finder.find(input) }
+    }
+
+    /// Searches again without reading the meal again, so corrections to other foods stay.
+    func retryLookup() {
+        guard phase == .done, changing == nil else { return }
+        run { [finder, items] in try await finder.retry(items) }
+    }
+
+    private func run(found: @escaping (Meal) -> Void = { _ in }, _ find: @escaping @MainActor () async throws -> MealFinder.Found) {
         phase = .reading
-        work = Task { [weak self, finder] in
+        work = Task { [weak self] in
             do {
-                let result = try await finder.find(text)
+                let result = try await find()
                 guard !Task.isCancelled, let self else { return }
-                guard !result.items.isEmpty else { return self.phase = .failed("No foods were found in that.") }
+                guard !result.items.isEmpty else { return self.phase = .failed("No foods were found.") }
                 self.items = result.items
                 self.lookupFailed = result.lookupFailed
                 self.phase = .done
@@ -269,7 +312,7 @@ final class MealLog: ObservableObject {
     /// Stops unfinished work. Foods that were already found stay.
     func stop() {
         work?.cancel()
-        if phase == .reading { phase = .waiting }
+        if phase == .reading { phase = items.isEmpty ? .waiting : .done }
     }
 
     func clear() {

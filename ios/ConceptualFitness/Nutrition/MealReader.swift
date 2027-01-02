@@ -2,11 +2,11 @@ import Foundation
 import FoundationModels
 import OSLog
 
-/// Reads descriptions of meals with the Apple Intelligence model on this device. Nothing is sent anywhere.
+/// Reads descriptions and pictures of meals with the Apple Intelligence model on this device. Nothing is sent anywhere.
 @MainActor
 enum MealReader {
     enum Failure: Error {
-        case unavailable
+        case unavailable, unclearPicture, shopShelf
     }
 
     static let longestText = 600
@@ -18,9 +18,59 @@ enum MealReader {
         return SystemLanguageModel.default.isAvailable && SystemLanguageModel.default.supportsLocale()
     }
 
-    static func read(_ text: String) async throws -> MealMention {
+    /// Pictures need the model that came with iOS 27.
+    static var canReadPhotos: Bool {
+        guard #available(iOS 27.0, *) else { return false }
+        return isAvailable && SystemLanguageModel.default.capabilities.contains(.vision)
+    }
+
+    static func read(_ input: MealInput) async throws -> MealMention {
+        switch input {
+        case .text(let text): try await read(text)
+        // A picture does not say which meal it was.
+        case .photo(let photo): MealMention(foods: try await read(photo).foods)
+        }
+    }
+
+    private static func read(_ photo: MealPhoto) async throws -> MealMention {
+        guard #available(iOS 27.0, *), canReadPhotos else { throw Failure.unavailable }
+        let text = await PhotoTextReader.read(photo.image)
+        if text.isShopShelf { throw Failure.shopShelf }
+        let look = Prompt {
+            if let hint = text.packagingHint {
+                "What does this picture show? Visible text in the picture: \(hint)"
+            } else {
+                "What does this picture show?"
+            }
+            Attachment(photo.image)
+        }
+        let seen = try await respond(to: look, as: ReadSubject.self, instructions: """
+        You say what a picture shows, whether there is a meal or single food item to eat or drink, whether it is a shop shelf, and whether it is sharp.
+        """)
+        if seen.isShopDisplay { throw Failure.shopShelf }
+        guard seen.showsFood else { return MealMention(foods: []) }
+        guard seen.isSharp else { throw Failure.unclearPicture }
+        let prompt = Prompt {
+            if let hint = text.packagingHint {
+                "List the foods and drinks in this picture of \(seen.subject). Visible text on packaging: \(hint)"
+            } else {
+                "List the foods and drinks in this picture of \(seen.subject)."
+            }
+            Attachment(photo.image)
+        }
+        return try await respond(to: prompt, as: ReadPicture.self, instructions: """
+        You list the foods and drinks that can be seen in a picture of a meal, with how much of each there is.
+        List only what is clearly there. Leave out empty plates, packaging and decoration.
+        List a mixed dish once by its own name at about 350 g, and leave out what it is made of.
+        If you split a plated dish into parts such as pasta and sauce, split the weight between them so the whole plate adds up to about 350 to 500 g, never 350 g for each part.
+        Count individual items such as eggs, sausages or slices carefully. Name each food as it is eaten, such as "cooked rice".
+        Judge weights from the size of the plate, cutlery and glasses.
+        """).mention.checkedForPhoto(subject: seen.subject)
+    }
+
+    private static func read(_ text: String) async throws -> MealMention {
         guard #available(iOS 26.0, *) else { throw Failure.unavailable }
-        return try await respond(to: "Description: \(text.prefix(longestText))", as: ReadMeal.self, instructions: """
+        return try await respond(to: Prompt("Description: \(text.prefix(longestText))"), as: ReadMeal.self, instructions: """
         You list the foods and drinks that someone says they had. Copy each name from the description, with its brand.
         List each one once, and leave out what they did not have. Never add a food that is not in the description.
         The list is empty only when no food or drink is mentioned.
@@ -30,7 +80,7 @@ enum MealReader {
 
     static func ingredients(of food: FoodMention) async throws -> [IngredientEstimate] {
         guard #available(iOS 26.0, *) else { throw Failure.unavailable }
-        return try await respond(to: "Dish: \(food.name)", as: ReadIngredients.self, instructions: """
+        return try await respond(to: Prompt("Dish: \(food.name)"), as: ReadIngredients.self, instructions: """
         Break a dish into 2 to 5 simple everyday ingredients with approximate cooked weights in grams for one normal serving.
         Use plain ingredient names such as "chicken breast", "tomato sauce", "cooked white rice", "butter", "cream", "bread", "cheese".
         Leave the list empty if it is already a single simple ingredient or not a food.
@@ -39,7 +89,7 @@ enum MealReader {
 
     static func estimate(_ food: FoodMention) async throws -> [Nutrient: Double] {
         guard #available(iOS 26.0, *) else { throw Failure.unavailable }
-        return try await respond(to: "Food: \(food.name)", as: ReadNutrition.self, instructions: """
+        return try await respond(to: Prompt("Food: \(food.name)"), as: ReadNutrition.self, instructions: """
         You estimate what 100 g of a food holds as it is eaten. Most cooked dishes and drinks are mostly water.
         Typical values for 100 g:
         Fried bacon: water 30, protein 34, carbs 1, fat 35, alcohol 0
@@ -58,7 +108,7 @@ enum MealReader {
 
     /// Tries twice, because the first request after the model loads can fail.
     @available(iOS 26.0, *)
-    private static func respond<Reply: Generable>(to prompt: String, as reply: Reply.Type, instructions: String) async throws -> Reply {
+    private static func respond<Reply: Generable>(to prompt: Prompt, as reply: Reply.Type, instructions: String) async throws -> Reply {
         guard SystemLanguageModel.default.isAvailable else { throw Failure.unavailable }
         func ask() async throws -> Reply {
             let session = LanguageModelSession(instructions: instructions)
@@ -77,7 +127,9 @@ enum MealReader {
 
     static func message(for error: any Error) -> String {
         if case Failure.unavailable = error { return "Apple Intelligence isn’t ready. Try again later." }
-        return "That couldn’t be read. Try again, or use other words."
+        if case Failure.unclearPicture = error { return "That picture is too blurry." }
+        if case Failure.shopShelf = error { return "That looks like a shop shelf. Take a photo of a meal, or scan a barcode." }
+        return "That couldn’t be read. Try again."
     }
 
     /// The kind of error only, because its details can quote the description.
@@ -163,6 +215,47 @@ struct ReadNutrition {
         let calories = 4 * protein + 4 * carbs + 9 * fat + 7 * alcohol
         return [.calories: calories, .protein: protein, .carbs: carbs, .fat: fat].mapValues { $0 * scale }
     }
+}
+
+@available(iOS 26.0, *)
+@Generable
+struct ReadSubject {
+    @Guide(description: "What the picture shows, in a few words. The name of the dish when it has one")
+    let subject: String
+    @Guide(description: "Whether any food or drink can be seen. False for an empty plate or a picture of something else")
+    let showsFood: Bool
+    @Guide(description: "True if this is a shop shelf, supermarket aisle, or display of many packaged products rather than a meal or single item")
+    let isShopDisplay: Bool
+    @Guide(description: "Whether the picture is sharp enough to recognise what is in it. False for a blurred picture")
+    let isSharp: Bool
+}
+
+@available(iOS 26.0, *)
+@Generable
+struct ReadPicture {
+    @Guide(description: "Each food and drink in the picture", .maximumCount(15))
+    let foods: [ReadPictureFood]
+
+    var mention: MealMention { MealMention(foods: foods.compactMap(\.mention)) }
+}
+
+@available(iOS 26.0, *)
+@Generable
+struct ReadPictureFood {
+    @Guide(description: "The food or dish, without numbers, sizes or units")
+    let name: String
+    @Guide(description: "How many of the unit can be seen, such as 2 for two sausages")
+    let quantity: Double
+    @Guide(description: "What the quantity counts. whole when foods are only counted", .anyOf(ReadFood.units))
+    let unit: String
+    @Guide(description: """
+    The typical weight in grams of one unit. An egg is 50, a sausage 60, a rasher of bacon 25, a slice of bread 35, half a tomato 50, a biscuit 15, \
+    a piece of sushi 30, a piece of fruit 130, a burger 220, a main dish such as a curry or pasta with its sauce 350, a piece of meat or fish 150, \
+    cooked rice 180, a side dish or vegetables 100, chips 150, a bag of crisps 30, grated cheese 15, a cup of coffee 200, a glass 250
+    """)
+    let gramsEach: Double
+
+    var mention: FoodMention? { ReadFood(name: name, quantity: quantity, unit: unit, gramsEach: gramsEach).mention }
 }
 
 struct IngredientEstimate: Equatable, Sendable {

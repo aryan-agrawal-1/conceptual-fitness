@@ -38,7 +38,7 @@
 	<key>NSHealthShareUsageDescription</key>
 	<string>Conceptual Fitness reads your Apple Watch sleep, heart, activity and workout data from Apple Health to calculate your Sleep, Readiness and Strain scores. It also reads the food and water you log in other apps.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Conceptual Fitness uses the camera to scan food barcodes and read nutrition labels. Pictures of labels are read on this iPhone and never kept.</string>
+	<string>Conceptual Fitness uses the camera to scan food barcodes, read nutrition labels and take pictures of meals. Pictures are read on this iPhone and never kept.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Conceptual Fitness uses Face ID to confirm sensitive account actions such as exporting data or scheduling account deletion.</string>
 	<key>UIApplicationSceneManifest</key>
