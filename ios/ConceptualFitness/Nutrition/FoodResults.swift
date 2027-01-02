@@ -127,6 +127,7 @@ private extension FoundFood {
     var listing: String {
         switch id {
         case .usda(let id): "usda \(id)"
+        case .cofid(let code): "cofid \(code)"
         case .label(let id): "label \(id)"
         case .estimate(let id): "estimate \(id)"
         case .logged: loggedName
@@ -139,20 +140,37 @@ private extension FoundFood {
 struct FoodRanking {
     /// Lower is better: exactly the food, then kinds of it, then foods that only contain it.
     private enum Match: Int {
-        case exact, kind, contains, loose
+        case exact, head, kind, contains, loose
     }
 
     /// Words that USDA adds to the plainest version of a food.
     private static let plainWords: Set<String> = ["raw", "nfs"]
+    private static let descriptorWords: Set<String> = [
+        "raw", "nfs", "ns", "as", "to", "cooked", "baked", "boiled", "roasted", "steamed", "grilled", "brewed",
+        "plain", "whole", "regular", "fresh", "or", "and", "in", "from", "restaurant", "retail", "homemade",
+        "canned", "not", "specified", "method", "cooking", "fat", "added", "salted", "unsalted", "white"
+    ]
+    private static let derivedWords: Set<String> = [
+        "milk", "cake", "salad", "soup", "sauce", "powder", "flour", "oil", "topping", "mix",
+        "substitute", "drink", "juice", "bar", "cracker", "cookie", "pie", "pudding", "split", "paste",
+        "broth", "stock", "flavor", "seasoning", "gravy", "dressing", "dip", "leaves", "seed", "dessert",
+        "candy", "jam", "jelly", "syrup", "lunchmeat", "loaf", "spread", "bread"
+    ]
     private let query: Set<String>
 
     init(_ query: String) {
         self.query = Set(Self.words(query))
     }
 
+    func everyday(_ foods: [FoundFood]) -> [FoundFood] {
+        sorted(foods) { food in
+            match(food).rawValue * 1000 + derivedPenalty(food) + extraWords(food)
+        }
+    }
+
     /// Takes turns between the sources, starting with the better match, or the everyday food when they are equal.
     func merge(everyday: [FoundFood], packaged: [FoundFood]) -> [FoundFood] {
-        let everyday = sorted(everyday) { match($0).rawValue * 1000 + extraWords($0) }
+        let everyday = self.everyday(everyday)
         let packaged = sorted(packaged) { match($0).rawValue }
         var turns = [everyday, packaged]
         if let first = everyday.first, let other = packaged.first, match(other).rawValue < match(first).rawValue { turns.reverse() }
@@ -174,7 +192,14 @@ struct FoodRanking {
             return query.isSubset(of: name + Self.words(food.brand ?? "")) ? .contains : .loose
         }
         if Set(name).subtracting(query).isSubset(of: Self.plainWords) { return .exact }
+        let head = Set(Self.words(String(food.name.split(separator: ",", maxSplits: 1).first ?? "")))
+        if !head.isEmpty, head.isSubset(of: query) { return .head }
         return name.first.map(query.contains) == true ? .kind : .contains
+    }
+
+    private func derivedPenalty(_ food: FoundFood) -> Int {
+        let extra = Set(Self.words(food.name)).subtracting(query)
+        return extra.isDisjoint(with: Self.derivedWords) ? 0 : 500
     }
 
     /// Raw foods count as two words shorter, so "Chicken, breast, skinless, raw" comes before "Chicken breast, rotisserie".
@@ -186,7 +211,7 @@ struct FoodRanking {
     /// Foods that have every word, with meat that is raw and grains that are dry after what is ready to eat.
     func readyToEat(_ foods: [FoundFood]) -> [FoundFood] {
         sorted(fitting(foods)) { food in
-            (isUncooked(food) ? 100_000 : 0) + match(food).rawValue * 1000 + plainness(food)
+            (isUncooked(food) ? 100_000 : 0) + match(food).rawValue * 1000 + derivedPenalty(food) + plainness(food)
         }
     }
 
@@ -209,8 +234,12 @@ struct FoodRanking {
     /// Lower is plainer. The USDA marks its typical version of a food, and says "with" when something is added.
     private func plainness(_ food: FoundFood) -> Int {
         let name = food.name.lowercased()
-        if name.contains(/\bnfs\b|\bns as to\b/) { return 0 }
-        return max(1, extraWords(food) + (name.contains(/\bwith\b/) && !query.contains("with") ? 2 : 0))
+        let portionBonus = food.portions.isEmpty ? 4 : 0
+        if name.contains(/\bnfs\b|\bns as to\b/) { return portionBonus }
+        let extra = Set(Self.words(food.name)).subtracting(query)
+        let heavy = extra.subtracting(Self.descriptorWords).count * 10
+        let withPenalty = name.contains(/\bwith\b/) && !query.contains("with") ? 20 : 0
+        return max(1, heavy + extra.count + withPenalty + portionBonus)
     }
 
     /// Raw fruit and vegetables have little protein, and are eaten that way.
@@ -222,14 +251,26 @@ struct FoodRanking {
 
     private static let uncookedWords: Set<String> = ["raw", "dry", "uncooked", "unprepared"]
     static let preparationWords: Set<String> = ["cooked", "fresh", "homemade", "plain", "hot", "cold", "a", "of", "with", "and", "the"]
+    private static let modifierWords: Set<String> = preparationWords.union([
+        "toasted", "grilled", "baked", "fried", "roasted", "steamed", "poached", "boiled", "smoked",
+        "sliced", "diced", "chopped", "grated", "shredded", "melted", "mashed", "organic", "local",
+        "creamy", "spicy", "crispy", "crunchy", "warm", "iced", "chilled", "large", "medium", "small",
+        "extra", "lean", "ripe", "sweet", "salted", "unsalted", "light", "skinless", "boneless",
+        "marinated", "seasoned", "buttered", "canned", "tinned", "frozen", "dried", "instant"
+    ])
 
     /// What the USDA calls foods that have another name in Britain.
     private static let usdaNames: [(name: String, usda: String)] = [
         ("toast", "bread toasted"), ("crisps", "potato chips"), ("porridge", "oatmeal"), ("lager", "beer"),
-        ("jacket potato", "baked potato"), ("flat white", "coffee latte"), ("latte", "coffee latte"), ("prawns", "shrimp"),
-        ("prawn", "shrimp"), ("aubergine", "eggplant"), ("courgette", "zucchini"), ("beetroot", "beets"), ("rocket", "arugula"),
-        ("sweetcorn", "corn"), ("yoghurt", "yogurt"), ("wholemeal", "whole wheat"), ("mince", "ground beef"),
-        ("semi skimmed milk", "milk reduced fat"), ("skimmed milk", "milk skim"), ("fizzy drink", "soft drink")
+        ("jacket potato", "baked potato"), ("flat white", "coffee latte"), ("latte", "coffee latte"),
+        ("black coffee", "coffee brewed"), ("americano", "coffee brewed"), ("espresso", "coffee espresso"),
+        ("cappuccino", "coffee cappuccino"), ("black tea", "tea brewed"), ("green tea", "tea green"),
+        ("spag bol", "spaghetti bolognese"), ("fish fingers", "fish sticks"),
+        ("prawns", "shrimp"), ("prawn", "shrimp"), ("aubergine", "eggplant"), ("courgette", "zucchini"),
+        ("beetroot", "beets"), ("rocket", "arugula"), ("sweetcorn", "corn"), ("yoghurt", "yogurt"),
+        ("wholemeal", "whole wheat"), ("mince", "ground beef"), ("whole milk", "milk whole"),
+        ("full fat milk", "milk whole"), ("semi skimmed milk", "milk reduced fat"), ("skimmed milk", "milk skim"),
+        ("fizzy drink", "soft drink")
     ]
 
     static func usdaName(_ name: String, isUK: Bool = Locale.current.region?.identifier == "GB") -> String {
@@ -248,6 +289,13 @@ struct FoodRanking {
         let all = name.split(whereSeparator: \.isWhitespace)
         let kept = all.filter { !preparationWords.contains($0.lowercased()) }
         return kept.count == all.count ? "" : kept.joined(separator: " ")
+    }
+
+    static func withoutModifiers(_ name: String) -> String {
+        let all = name.split(whereSeparator: \.isWhitespace)
+        let kept = all.filter { !modifierWords.contains($0.lowercased()) }
+        guard kept.count < all.count, !kept.isEmpty else { return "" }
+        return kept.joined(separator: " ")
     }
 
     /// Plain words without accents, in the singular as far as spelling allows.
