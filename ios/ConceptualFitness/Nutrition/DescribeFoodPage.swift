@@ -203,6 +203,7 @@ struct DescribeFoodPage: View {
             .font(.body.weight(.semibold))
             .foregroundStyle(HealthTheme.ink)
             .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             .panelSurface(cornerRadius: 16)
     }
