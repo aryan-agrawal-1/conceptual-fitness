@@ -18,6 +18,7 @@ struct MealMention: Equatable, Sendable {
     func checked(against text: String) -> MealMention {
         let said = MealText(text)
         var meal = MealMention(foods: foods.filter { said.mentions($0.name) }, meal: said.namesMeal ? meal : nil)
+        for index in meal.foods.indices { meal.foods[index].takeAmountFromName() }
         // A weight that nobody said is no more than a guess.
         for index in meal.foods.indices where ["g", "ml", "oz"].contains(meal.foods[index].unit) {
             meal.foods[index].quantity = 1
@@ -107,6 +108,30 @@ struct MealText {
 }
 
 extension FoodMention {
+    private static let numbers: [String: Double] = [
+        "a": 1, "an": 1, "of": 1, "half": 0.5, "one": 1, "two": 2, "couple": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+        "seven": 7, "eight": 8, "nine": 9, "ten": 10, "dozen": 12
+    ]
+    private static let sizes: Set<String> = ["small", "medium", "large"]
+
+    fileprivate mutating func takeAmountFromName() {
+        var words = name.split(whereSeparator: \.isWhitespace).map(String.init)
+        var amount: Double?
+        while words.count > 1, words[1].lowercased() != "fat",
+              let number = Self.numbers[words[0].lowercased()] ?? Double(words[0]), number > 0 {
+            amount = (amount ?? 1) * number
+            words.removeFirst()
+        }
+        if words.count > 1, Self.sizes.contains(words[0].lowercased()), ["", "piece"].contains(unit) {
+            unit = words.removeFirst().lowercased()
+        }
+        name = words.joined(separator: " ")
+        if let amount, quantity == 1 {
+            quantity = amount
+            grams = grams.map { $0 * amount }
+        }
+    }
+
     /// Units that are always the same weight. Millilitres count as grams, as they do for drinks measured by weight.
     private static let weights: [String: Double] = [
         "g": 1, "gram": 1, "gramme": 1, "kg": 1000, "kilo": 1000, "kilogram": 1000, "mg": 0.001,

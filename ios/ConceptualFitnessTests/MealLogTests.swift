@@ -79,6 +79,17 @@ final class FoodMentionTests: XCTestCase {
         XCTAssertEqual(checked("spag bol", "spaghetti bolognese").foods.count, 1)
     }
 
+    func testAnAmountLeftInTheNameIsCounted() {
+        let meal = checked("two eggs, half an avocado, a couple of figs, medium fries and half fat milk",
+                           "two eggs", "half an avocado", "a couple of figs", "medium fries", "half fat milk").foods
+        XCTAssertEqual(meal.map(\.name), ["eggs", "avocado", "figs", "fries", "half fat milk"])
+        XCTAssertEqual(meal.map(\.quantity), [2, 0.5, 2, 1, 1])
+        XCTAssertEqual(meal.map(\.grams), [300, 75, 300, 150, 150])
+        XCTAssertEqual(meal.map(\.unit), ["", "", "", "medium", ""])
+        let counted = MealMention(foods: [FoodMention(name: "two eggs", quantity: 2, grams: 100)]).checked(against: "two eggs").foods
+        XCTAssertEqual(counted, [FoodMention(name: "eggs", quantity: 2, grams: 100)])
+    }
+
     func testWeightsComeFromTheDescription() {
         let meal = checked("150g grilled chicken breast, rice and 1.5 oz cheese", "grilled chicken breast", "rice", "cheese").foods
         XCTAssertEqual(meal.map { $0.statedGrams() }, [150, nil, 1.5 * 28.35])
