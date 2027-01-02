@@ -33,12 +33,14 @@ enum MealReader {
         return try await respond(to: "Food: \(food.name)", as: ReadNutrition.self, instructions: """
         You estimate what 100 g of a food holds as it is eaten. Most cooked dishes and drinks are mostly water.
         Typical values for 100 g:
+        Fried bacon: water 30, protein 34, carbs 1, fat 35, alcohol 0
+        Bread: water 38, protein 9, carbs 48, fat 3, alcohol 0
         Beef stew: water 77, protein 8, carbs 7, fat 5, alcohol 0
         Milk: water 89, protein 3, carbs 5, fat 3, alcohol 0
         Macaroni cheese: water 66, protein 7, carbs 19, fat 7, alcohol 0
         Pizza: water 45, protein 11, carbs 33, fat 10, alcohol 0
-        Fried bacon: water 30, protein 34, carbs 1, fat 35, alcohol 0
         Green salad: water 94, protein 1, carbs 3, fat 0, alcohol 0
+        Apple juice: water 88, protein 0, carbs 11, fat 0, alcohol 0
         Wine: water 87, protein 0, carbs 3, fat 0, alcohol 10
         """).per100
     }
