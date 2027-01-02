@@ -208,6 +208,24 @@ class WaterLog(NutritionLog, Base):
     amount_ml: Mapped[float | None]
 
 
+class SavedNutrition(Base):
+    """A food or water log from the app that is also in the health platform it was connected to.
+
+    `name` is the point in Google Health. The phone saves to Apple Health by itself, so nothing else is known then.
+    `creating_at` is the time of an entry that Google was asked to save without confirming it yet.
+    """
+
+    __tablename__ = "saved_nutrition"
+
+    connection_id: Mapped[str] = cascading_key("health_connections.id", primary_key=True)
+    log_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8), primary_key=True)
+    name: Mapped[str | None] = mapped_column(String(255))
+    creating_at: Mapped[datetime | None]
+    saved_revision: Mapped[int | None]
+    refused: Mapped[bool] = mapped_column(default=False)
+
+
 class NutritionGoal(Base):
     """The daily goals from `start_date` until the next row starts. All empty means no goals.
 
@@ -309,6 +327,9 @@ class HealthConnection(Base):
     last_sync_at: Mapped[datetime | None]
     sync_started_at: Mapped[datetime | None]
     last_error: Mapped[str | None] = mapped_column(Text)
+    # Food and water logged in the app from this moment on are also saved to this platform. Empty means off.
+    nutrition_saving_since: Mapped[datetime | None]
+    nutrition_saving_active_at: Mapped[datetime | None]
     created_at: Mapped[CreatedAt]
     updated_at: Mapped[UpdatedAt]
 

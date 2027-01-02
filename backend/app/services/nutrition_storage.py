@@ -7,6 +7,9 @@ The same food or drink can be imported through two connections, because Google H
 Apple Health. Both logs are kept, and all but the last one imported are marked as copies and left out
 of totals. The mark is permanent, so deleting the counted log never brings a copy back.
 
+What is logged in the app can be saved to Google Health or Apple Health, and may come back through the other one.
+It is then a copy of the log in the app, which always stays the counted one and never takes values from it.
+
 An imported log is never edited. What a person changes is a correction kept beside it, so later imports still
 update everything they did not change. A correction can also leave the log out of totals, or confirm that it
 counts although it looks like a duplicate. It is its own last-write-wins register, and follows the entry when
@@ -29,10 +32,21 @@ from sqlalchemy.orm import Session, aliased
 
 from app.core.security import aware, utcnow
 from app.journal import JournalModel
-from app.models import DailySummary, FoodLog, NutritionGoal, NutritionState, WaterLog, new_uuid
+from app.models import (
+    ConnectionStatus,
+    DailySummary,
+    FoodLog,
+    HealthConnection,
+    NutritionGoal,
+    NutritionState,
+    SavedNutrition,
+    WaterLog,
+    new_uuid,
+)
 from app.services.journal_storage import CLOCK_TOLERANCE, JournalMutation, lock_account, oldest_first, wins
 
 IMPORTED = "imported"
+APPLE_HEALTH = "apple_health"
 MAX_AMOUNT = 100_000
 COPY_WINDOW = timedelta(minutes=1)
 COPY_AMOUNT_TOLERANCE = 1
@@ -283,6 +297,7 @@ def apply_sync(session: Session, user_id: str, payload: NutritionSync) -> dict:
                     edited_at=mutation.edited_at, mutation_id=mutation.mutation_id,
                 )
                 session.flush()
+                _note_saved_on_the_phone(session, row)
             acknowledgements.append(log_payload(row))
     for model, corrections in ((FoodLog, payload.food_corrections), (WaterLog, payload.water_corrections)):
         for correction in oldest_first(corrections):
@@ -308,6 +323,22 @@ def apply_sync(session: Session, user_id: str, payload: NutritionSync) -> dict:
         acknowledgements.append(goal_payload(row))
     session.commit()
     return dict(acknowledgements=acknowledgements, held_back=held_back)
+
+
+def _note_saved_on_the_phone(session: Session, row: NutritionRow) -> None:
+    connection = session.scalar(
+        select(HealthConnection).where(
+            HealthConnection.user_id == row.user_id,
+            HealthConnection.provider == APPLE_HEALTH,
+            HealthConnection.status == ConnectionStatus.connected,
+            HealthConnection.nutrition_saving_since <= row.edited_at,
+        )
+    )
+    if connection is not None and not row.deleted:
+        session.merge(SavedNutrition(
+            connection_id=connection.id, log_id=row.id, kind=KINDS[type(row)], saved_revision=row.revision,
+            refused=False,
+        ))
 
 
 def _correct(
@@ -385,10 +416,14 @@ def _count_instead_of_copies(session: Session, state: NutritionState, row: Nutri
     elif row.deleted or _copies(session, row, row.id):
         return
     else:
-        counted_id = _same_entry_from_another_connection(session, row)
+        counted_id = _same_entry_from_elsewhere(session, row)
     if counted_id is None:
         return
     counted = session.get(type(row), (row.user_id, counted_id))
+    if counted.origin != IMPORTED:
+        row.copy_of = counted_id
+        session.flush()
+        return
     others = [counted, *(copy for copy in _copies(session, row, counted_id) if copy.id != row.id)]
     row.copy_of = None
     corrected = max([row, *others], key=_correction_order)
@@ -409,7 +444,7 @@ def _copies(session: Session, row: NutritionRow, counted_id: str) -> Sequence[Nu
     ).all()
 
 
-def _same_entry_from_another_connection(session: Session, row: NutritionRow) -> str | None:
+def _same_entry_from_elsewhere(session: Session, row: NutritionRow) -> str | None:
     model = type(row)
     copy = aliased(model)
     logged_at, day = aware(row.logged_at), timedelta(days=1)
@@ -418,13 +453,24 @@ def _same_entry_from_another_connection(session: Session, row: NutritionRow) -> 
         .where(copy.user_id == row.user_id, copy.copy_of == model.id, copy.connection_id == row.connection_id)
         .exists()
     )
+    was_saved_elsewhere = (
+        select(SavedNutrition.log_id)
+        .join(HealthConnection, HealthConnection.id == SavedNutrition.connection_id)
+        .where(
+            HealthConnection.user_id == row.user_id, SavedNutrition.log_id == model.id,
+            SavedNutrition.kind == KINDS[model], SavedNutrition.connection_id != row.connection_id,
+        )
+        .exists()
+    )
     candidates = session.scalars(
         select(model).where(
             model.user_id == row.user_id,
-            model.origin == IMPORTED,
+            or_(
+                and_(model.origin == IMPORTED, model.connection_id != row.connection_id),
+                and_(model.origin != IMPORTED, was_saved_elsewhere),
+            ),
             model.deleted.is_(False),
             model.copy_of.is_(None),
-            model.connection_id != row.connection_id,
             model.entry_date.between(row.entry_date - day, row.entry_date + day),
             ~has_copy_from_this_connection,
         ).order_by(model.id)
@@ -439,10 +485,13 @@ def _same_entry_from_another_connection(session: Session, row: NutritionRow) -> 
 def _is_same_entry(row: NutritionRow, other: NutritionRow) -> bool:
     if isinstance(row, WaterLog):
         return abs(row.amount_ml - other.amount_ml) <= COPY_AMOUNT_TOLERANCE
-    if _plain_name(row.name) != _plain_name(other.name):
+    same_name = _plain_name(row.name) == _plain_name(other.name) or (
+        other.origin != IMPORTED and other.name is None and _plain_name(row.name) == "food"
+    )
+    if not same_name:
         return False
     if row.calories_kcal is None or other.calories_kcal is None:
-        return row.name is not None and row.calories_kcal == other.calories_kcal
+        return other.name is not None and row.calories_kcal == other.calories_kcal
     return abs(row.calories_kcal - other.calories_kcal) <= COPY_AMOUNT_TOLERANCE
 
 
@@ -455,7 +504,9 @@ def completed_fields(model: type[NutritionRow]) -> dict[str, ColumnElement]:
     if model is WaterLog:
         return {}
     copy = aliased(FoodLog)
-    is_copy = and_(copy.user_id == FoodLog.user_id, copy.copy_of == FoodLog.id)
+    is_copy = and_(
+        copy.user_id == FoodLog.user_id, copy.copy_of == FoodLog.id, FoodLog.origin == IMPORTED
+    )
     # An edited amount makes the copy's nutrients out of date, but not its meal.
     has_same_amount = or_(
         func.abs(copy.calories_kcal - FoodLog.calories_kcal) <= COPY_AMOUNT_TOLERANCE,

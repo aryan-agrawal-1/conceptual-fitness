@@ -125,6 +125,7 @@ struct AppShellView: View {
         .onChange(of: profileStore.revision) { _, _ in syncCoordinator.scoresDidChange() }
         .onChange(of: journalStore.scoresRevision) { _, _ in syncCoordinator.scoresDidChange() }
         .onChange(of: session.healthConnection) { _, connection in syncCoordinator.updateConnection(connection) }
+        .onReceive(nutritionStore.$snapshot) { saveToAppleHealth($0) }
         .task { await syncCoordinator.monitorHistory() }
         #if DEBUG
         .task { await ScreenTour.run { await show($0, client: appClient) } }
@@ -139,7 +140,13 @@ struct AppShellView: View {
             }
             Task { await syncCoordinator.refresh() }
             Task { await nutritionStore.synchronize() }
+            saveToAppleHealth(nutritionStore.snapshot)
         }
+    }
+
+    private func saveToAppleHealth(_ snapshot: NutritionSnapshot) {
+        guard session.healthConnection.connectedDevice == .appleWatch else { return }
+        Task { await AppleHealthFood.shared.update(snapshot, userID: session.user.id) }
     }
 
     private func tab(

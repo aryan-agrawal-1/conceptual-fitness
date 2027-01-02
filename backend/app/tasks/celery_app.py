@@ -12,7 +12,9 @@ celery_app = Celery(
     "personal_health",
     broker=settings.redis_url,
     backend=settings.redis_url,
-    include=["app.tasks.account_deletion", "app.tasks.behaviour_analysis", "app.tasks.sync"],
+    include=[
+        "app.tasks.account_deletion", "app.tasks.behaviour_analysis", "app.tasks.nutrition_saving", "app.tasks.sync",
+    ],
 )
 
 celery_app.conf.timezone = settings.celery_timezone

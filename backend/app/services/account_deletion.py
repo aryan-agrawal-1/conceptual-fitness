@@ -45,6 +45,7 @@ def schedule_account_deletion(
         account.status = ConnectionStatus.disconnected
         account.disconnected_at = requested_at
         account.sync_started_at = None
+        account.nutrition_saving_since = None
 
     session.commit()
     session.refresh(user)

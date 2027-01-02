@@ -56,6 +56,7 @@ def disconnect(request: Request, session: DbSession, user: CurrentUser) -> dict[
         raise HTTPException(status_code=404, detail="Apple Health connection not found")
     connection.status = ConnectionStatus.disconnected
     connection.disconnected_at = utcnow()
+    connection.nutrition_saving_since = None
     session.add(connection)
     session.commit()
     return {}

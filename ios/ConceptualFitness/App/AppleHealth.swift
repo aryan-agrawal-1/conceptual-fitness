@@ -612,6 +612,8 @@ struct AppleHealthAccessModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.healthDataAccessRequest(
             store: AppleHealthSync.shared.store,
+            // Asking to read on its own would make Apple Health forget that saving was allowed.
+            shareTypes: AppleHealthFood.shared.hasPermission ? AppleHealthFood.saveTypes : [],
             readTypes: AppleHealthCatalog.readTypes,
             trigger: prompt.trigger
         ) { result in

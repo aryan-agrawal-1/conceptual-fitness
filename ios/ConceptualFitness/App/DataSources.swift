@@ -16,7 +16,10 @@ extension AuthStore {
         switch device {
         case .fitbit:
             let message = await connectFitbit()
-            if connectedSession?.healthConnection.activeDevice == .fitbit { AppleHealthSync.shared.disable() }
+            if let session = connectedSession, session.healthConnection.activeDevice == .fitbit {
+                AppleHealthSync.shared.disable()
+                AppleHealthFood.shared.turnOff(userID: session.user.id)
+            }
             return message
         case .appleWatch:
             return await connectAppleWatch()
@@ -43,7 +46,10 @@ extension AuthStore {
     }
 
     func disconnect(_ device: DataSourceDevice) async -> String? {
-        if device == .appleWatch { AppleHealthSync.shared.disable() }
+        if device == .appleWatch {
+            AppleHealthSync.shared.disable()
+            if let userID = connectedSession?.user.id { AppleHealthFood.shared.turnOff(userID: userID) }
+        }
         do {
             let body: [String: Bool] = device == .fitbit ? ["revoke": true] : [:]
             let _: EmptyResponse = try await authenticatedJSON(path: device.disconnectPath, method: "POST", body: body)
@@ -189,7 +195,8 @@ struct DataSourcesView: View {
                 }
             }
 
-            if connection?.connectedDevice != nil {
+            if let connected = connection?.connectedDevice {
+                NutritionSavingSection(device: connected, authStore: authStore, onUpdate: checkNutritionAccess).id(connected)
                 Section("Sync") {
                     LabeledContent("Last synced", value: coordinator.lastSyncAt?.formatted(date: .abbreviated, time: .shortened) ?? "Not synced yet")
                     if let connected = DashboardFormatters.parseBackendDateTime(connection?.connectedAt) {

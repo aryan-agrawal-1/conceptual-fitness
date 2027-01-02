@@ -17,7 +17,7 @@ from app.apple.client import AppleAuthError
 from app.core.config import NUTRITION_SCOPE, get_settings
 from app.core.security import utcnow
 from app.google_health.client import GoogleHealthAPIError, GoogleHealthClient
-from app.models import ConnectionStatus, SignInIdentity, User
+from app.models import ConnectionStatus, HealthConnection, SignInIdentity, User
 from app.services.apple_sign_in import (
     complete_apple_sign_in,
     create_apple_nonce,
@@ -60,6 +60,12 @@ from app.services.sensitive_actions import (
     authorize_sensitive_action_challenge,
     create_sensitive_action_challenge,
 )
+from app.services.nutrition_saving import (
+    NutritionSavingStatus,
+    lacks_write_permission,
+    nutrition_saving_status,
+)
+from app.tasks.nutrition_saving import enqueue_nutrition_saving
 from app.tasks.sync import enqueue_initial_backfill
 
 
@@ -238,6 +244,7 @@ async def google_oauth_callback(
         completion = await complete_google_oauth(session, code=code, state=state)
         if completion.purpose == CONNECT_HEALTH:
             queued = enqueue_initial_backfill(completion.connection_id)
+            enqueue_nutrition_saving(session, completion.user_id)
             return _deep_link_redirect(status="health_connected_queued" if queued else "health_connected")
         outcome = _sign_in_outcome(session, completion)
     except (OAuthConfigurationError, OAuthStateError, GoogleHealthAPIError) as exc:
@@ -436,6 +443,7 @@ def start_google_health_connection_url(
     session: DbSession,
     user: CurrentUser,
     device_id: str = Query(..., min_length=16),
+    save_nutrition: bool = Query(default=False),
 ) -> dict[str, str]:
     enforce_rate_limit(request, AUTH_START_LIMIT, client_ip(request), device_id)
     url = _authorization_url(
@@ -443,8 +451,41 @@ def start_google_health_connection_url(
         device_id=device_id,
         purpose=CONNECT_HEALTH,
         user_id=user.id,
+        save_nutrition=save_nutrition,
     )
     return {"authorization_url": url}
+
+
+class NutritionSavingUpdate(BaseModel):
+    enabled: bool
+
+
+def _active_connection(session: DbSession, user_id: str) -> HealthConnection:
+    connection = latest_health_connection(session, user_id)
+    if connection is None or connection.status == ConnectionStatus.disconnected:
+        raise HTTPException(status_code=404, detail="Health connection not found")
+    return connection
+
+
+@connections_router.get("/nutrition-saving")
+def get_nutrition_saving(session: DbSession, user: CurrentUser) -> NutritionSavingStatus:
+    return nutrition_saving_status(session, _active_connection(session, user.id))
+
+
+@connections_router.post("/nutrition-saving")
+def set_nutrition_saving(
+    payload: NutritionSavingUpdate, session: DbSession, user: CurrentUser
+) -> NutritionSavingStatus:
+    """Turning it on again also retries what is still waiting."""
+    connection = _active_connection(session, user.id)
+    if payload.enabled and lacks_write_permission(connection):
+        raise HTTPException(status_code=409, detail={"code": "google_permission_needed"})
+    connection.nutrition_saving_since = (
+        connection.nutrition_saving_since or utcnow() if payload.enabled else None
+    )
+    session.commit()
+    enqueue_nutrition_saving(session, user.id)
+    return nutrition_saving_status(session, connection)
 
 
 @connections_router.post("/google-health/disconnect")
@@ -462,12 +503,13 @@ async def disconnect_google_health(
     connection.status = ConnectionStatus.disconnected
     connection.disconnected_at = utcnow()
     connection.encrypted_refresh_token = None
+    connection.nutrition_saving_since = None
     session.add(connection)
     session.commit()
     return {"status": "disconnected", "account_id": connection.id}
 
 
-def _authorization_url(session: DbSession, **options: str | None) -> str:
+def _authorization_url(session: DbSession, **options: str | bool | None) -> str:
     try:
         return create_authorization_url(session, **options)
     except (OAuthConfigurationError, DeviceKeyError) as exc:
