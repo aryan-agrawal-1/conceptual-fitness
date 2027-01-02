@@ -149,7 +149,11 @@ struct NutritionSavingSection: View {
                 Text(message).foregroundStyle(Color.red.forText)
             }
         } footer: {
-            Text("Saves what you log here from now on. Turning it off keeps what’s already saved.")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Saves what you log here from now on. Turning it off keeps what’s already saved.")
+                // Apple Health shows the reading switches off again, and never tells the app when they stay off.
+                if device == .appleWatch { Text("When Apple Health asks, turn on reading too, or food imports stop.") }
+            }
         }
         .task(id: device) { await saving.load(device) }
     }
