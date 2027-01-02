@@ -196,8 +196,14 @@ struct FoodRanking {
     func packaged(_ foods: [FoundFood], needsBrand: Bool = false) -> [FoundFood] {
         var listings: Set<String> = []
         return sorted(fitting(foods).filter { food in
-            !query.isDisjoint(with: Self.words(food.brand ?? "")) || (!needsBrand && match(food).rawValue <= Match.kind.rawValue)
+            if needsBrand { return namesBrand(of: food) }
+            return !query.isDisjoint(with: Self.words(food.brand ?? "")) || match(food).rawValue <= Match.kind.rawValue
         }) { match($0).rawValue }.filter { listings.insert($0.listing).inserted }
+    }
+
+    private func namesBrand(of food: FoundFood) -> Bool {
+        let brands = (food.brand ?? "").split(separator: ",").map { Set(Self.words(String($0))) }.filter { !$0.isEmpty }
+        return brands.contains { $0.isSubset(of: query) || !$0.subtracting(Self.words(food.name)).isDisjoint(with: query) }
     }
 
     /// Lower is plainer. The USDA marks its typical version of a food, and says "with" when something is added.

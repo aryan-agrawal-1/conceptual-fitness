@@ -158,6 +158,11 @@ final class MealRankingTests: XCTestCase {
         let rice = FoundFood(id: .openFoodFacts(barcode: "3"), name: "Rice", brand: "Acme", per100: [:])
         XCTAssertEqual(FoodRanking("rice").packaged([rice]), [rice])
         XCTAssertEqual(FoodRanking("rice").packaged([rice], needsBrand: true), [])
+        let riceBrand = FoundFood(id: .openFoodFacts(barcode: "9"), name: "Rice", brand: "Al Waza Rice", per100: [:])
+        XCTAssertEqual(FoodRanking("rice").packaged([riceBrand], needsBrand: true), [])
+        XCTAssertEqual(FoodRanking("al waza rice").packaged([riceBrand], needsBrand: true), [riceBrand])
+        let cola = FoundFood(id: .openFoodFacts(barcode: "10"), name: "Coca-Cola", brand: "Coca-Cola, Coke", per100: [:])
+        XCTAssertEqual(FoodRanking("coca cola").packaged([cola], needsBrand: true), [cola])
     }
 
     func testWordsAboutPreparationAreLeftOutOnce() {
