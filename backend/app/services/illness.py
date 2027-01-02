@@ -1,7 +1,7 @@
 """Days the user logged as ill in the journal, and what they change in the scores."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
@@ -48,8 +48,10 @@ class IllnessLog:
         """The check-in asks about yesterday, so an illness lasts into today until today is answered."""
         return day not in self.answered and self._known(day - ONE_DAY, by=day)
 
-    def caps_readiness(self, day: date) -> bool:
-        return self.is_sick(day) or self.carries_over_to(day)
+    def cap_reason(self, day: date) -> str | None:
+        if self.carries_over_to(day):
+            return "illness_logged_yesterday"
+        return "explicit_illness" if self.is_sick(day) else None
 
     def excludes_from_baseline(self, day: date, baseline_day: date) -> bool:
         """Leaves out sick days and the day before the first one."""
@@ -86,8 +88,3 @@ def load_illness(session: Session, profile: UserProfile, start: date) -> Illness
         },
         answered=answered,
     )
-
-
-def readiness_days_affected(days: Iterable[date]) -> set[date]:
-    """A substance can change whether the next day counts as sick, and a sick day can cap the day after it."""
-    return {day + offset * ONE_DAY for day in days for offset in range(3)}

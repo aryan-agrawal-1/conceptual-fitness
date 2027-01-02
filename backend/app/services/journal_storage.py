@@ -223,8 +223,7 @@ def apply_sync(session: Session, user_id: str, payload: JournalSync) -> dict:
     if state is None:
         state = JournalState(user_id=user_id, revision=0, analysis_revision=0)
         session.add(state)
-    sick_day_entries = {item.journal_date for item in payload.entries if item.behaviour_id in SICK_DAY_INPUTS}
-    may_change_illness = bool(sick_day_entries) or any(
+    may_change_illness = any(item.behaviour_id in SICK_DAY_INPUTS for item in payload.entries) or any(
         item.key in ILLNESS_PREFERENCES for item in payload.preferences
     )
     profile = get_or_create_profile(session, user_id)
@@ -288,7 +287,7 @@ def apply_sync(session: Session, user_id: str, payload: JournalSync) -> dict:
     session.flush()
     scores_changed = illness_before is not None and rebuild_after_illness_change(
         session, user_id=user_id, before=illness_before,
-        after=load_illness(session, profile, illness_from), changed_days=sick_day_entries,
+        after=load_illness(session, profile, illness_from),
     )
     result = dict(acknowledgements=acknowledgements, scores_changed=scores_changed, held_back=received - payload.size,
                   **metadata(session, user_id))

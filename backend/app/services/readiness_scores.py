@@ -454,16 +454,16 @@ def _anomaly_component(
     summary = data.summaries.get(day)
     oxygen = summary.oxygen_saturation if summary else None
     severe_oxygen = oxygen is not None and oxygen < 90
-    explicit_illness = data.illness.caps_readiness(day) or any(
+    illness_reason = data.illness.cap_reason(day)
+    if illness_reason is None and any(
         context.context_type == "illness" for context in data.contexts.get(day, [])
-    )
+    ):
+        illness_reason = "explicit_illness"
     anomalies = [*respiratory["signals"], *temperature["signals"]]
     if impaired_autonomic:
         anomalies.append("autonomic_recovery_impaired")
-    if explicit_illness:
-        cap, cap_reason = 40.0, "explicit_illness"
-        if data.illness.carries_over_to(day):
-            cap_reason = "illness_logged_yesterday"
+    if illness_reason:
+        cap, cap_reason = 40.0, illness_reason
         anomalies.append("illness_tag")
     if severe_oxygen:
         cap, cap_reason = 40.0, "severe_oxygen_warning"

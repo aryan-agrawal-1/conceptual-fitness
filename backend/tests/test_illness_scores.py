@@ -190,6 +190,26 @@ def test_removing_or_turning_off_the_answer_lifts_the_cap(log, readiness, baseli
     assert readiness(0).value == normal
 
 
+def test_turning_symptoms_off_and_on_updates_past_ill_days(log, readiness) -> None:
+    normal = readiness(1).value
+    log((1, "fever", True))
+    log(preferences={"opt_in:symptoms": False})
+    assert readiness(1).value == normal
+    log(preferences={"opt_in:symptoms": True})
+    assert readiness(1).value == 40
+
+
+def test_answering_a_past_day_replaces_the_carried_over_reason(session, user, log, readiness) -> None:
+    session.add(entry(user, days_ago(2), "fever", True))
+    session.commit()
+    rebuild_derived_scores(session, user_id=user.id, start=days_ago(2), end=days_ago(0))
+    session.commit()
+    assert "until you log how you feel today" in readiness(1).reasons[0]["message"]
+
+    log((1, "fever", True))
+    assert readiness(1).reasons[0]["message"] == "You logged feeling ill, so readiness is limited to 40."
+
+
 def test_other_answers_do_not_touch_scores(log, readiness) -> None:
     before = readiness()
     result = log((0, "feeling_unwell", False), (0, "travel", True), (1, "fever", False), (1, "alcohol", True))

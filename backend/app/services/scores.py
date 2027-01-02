@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models import DailyScore, User
 from app.services.health_dates import date_range, get_or_create_profile, local_date_for_profile, local_week_start
-from app.services.illness import IllnessLog, readiness_days_affected
+from app.services.illness import ONE_DAY, IllnessLog
 from app.services.readiness_scores import _upsert_readiness_score
 from app.services.score_baselines import (
     _detect_timezone_shift_context,
@@ -112,7 +112,6 @@ def rebuild_after_illness_change(
     user_id: str,
     before: IllnessLog,
     after: IllnessLog,
-    changed_days: set[date],
 ) -> bool:
     """Applies or lifts the readiness cap on the days it changed for, and updates today's baselines.
 
@@ -122,8 +121,9 @@ def rebuild_after_illness_change(
     profile = get_or_create_profile(session, user_id)
     today = local_date_for_profile(profile)
     capped_differently = {
-        day for day in readiness_days_affected(changed_days) | {today}
-        if before.caps_readiness(day) != after.caps_readiness(day)
+        day for sick_day in before.logged_on.keys() | after.logged_on.keys()
+        for day in (sick_day, sick_day + ONE_DAY)
+        if before.cap_reason(day) != after.cap_reason(day)
     }
     scored_days = set(session.scalars(select(DailyScore.score_date).where(
         DailyScore.user_id == user_id,
