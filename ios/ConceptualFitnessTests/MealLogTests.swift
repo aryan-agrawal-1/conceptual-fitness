@@ -63,10 +63,28 @@ final class FoodMentionTests: XCTestCase {
         XCTAssertEqual(weighed.portions, [])
     }
 
+    private func checked(_ text: String, _ names: String..., meal: Meal? = nil) -> MealMention {
+        MealMention(foods: names.map { FoodMention(name: $0, grams: 150) }, meal: meal).checked(against: text)
+    }
+
     func testAMealIsKeptOnlyWhenItIsNamed() {
-        let read = MealMention(foods: [], meal: .lunch)
-        XCTAssertEqual(read.trustingMeal(in: "Soup for Lunch").meal, .lunch)
-        XCTAssertNil(read.trustingMeal(in: "Soup").meal)
+        XCTAssertEqual(checked("Soup for Lunch", meal: .lunch).meal, .lunch)
+        XCTAssertNil(checked("Soup", meal: .lunch).meal)
+        XCTAssertNil(checked("Skipped breakfast, just a black coffee", meal: .breakfast).meal)
+    }
+
+    func testInventedFoodsAreDropped() {
+        XCTAssertEqual(checked("nothing today", "cooked rice", "apple").foods, [])
+        XCTAssertEqual(checked("a protien shake and 2 bannanas", "protein shake", "banana", "cooked rice").foods.map(\.name), ["protein shake", "banana"])
+        XCTAssertEqual(checked("spag bol", "spaghetti bolognese").foods.count, 1)
+    }
+
+    func testWeightsComeFromTheDescription() {
+        let meal = checked("150g grilled chicken breast, rice and 1.5 oz cheese", "grilled chicken breast", "rice", "cheese").foods
+        XCTAssertEqual(meal.map { $0.statedGrams() }, [150, nil, 1.5 * 28.35])
+        XCTAssertEqual(checked("Oatly barista 200ml", "Oatly barista").foods.first?.statedGrams(), 200)
+        XCTAssertEqual(checked("2 x 30g ham slices", "ham").foods.first?.statedGrams(), 60)
+        XCTAssertNil(checked("3 grapes", "grapes").foods.first?.statedGrams())
     }
 }
 
@@ -78,6 +96,31 @@ final class MealRankingTests: XCTestCase {
         XCTAssertEqual(best("banana", usda(1, "Banana, baked", protein: 1), usda(2, "Bananas, raw", protein: 1)), "Bananas, raw")
         XCTAssertEqual(best("raw salmon", usda(1, "Salmon, raw", protein: 20)), "Salmon, raw")
         XCTAssertNil(best("chicken curry", usda(1, "Chicken breast, baked")))
+    }
+
+    func testTheTypicalVersionComesFirst() {
+        func best(_ query: String, _ foods: String...) -> String? {
+            FoodRanking(query).readyToEat(foods.enumerated().map { usda($0, $1) }).first?.name
+        }
+        XCTAssertEqual(best("eggs", "Egg, Benedict", "Egg, whole, cooked, NS as to cooking method"), "Egg, whole, cooked, NS as to cooking method")
+        XCTAssertEqual(best("grilled chicken breast", "Chicken breast, grilled with sauce, skin eaten", "Chicken breast, grilled without sauce, skin not eaten"),
+                       "Chicken breast, grilled without sauce, skin not eaten")
+    }
+
+    func testBritishNamesAreSearchedAsTheUSDANamesThem() {
+        for (name, usda) in [("crisps", "potato chips"), ("white toast", "white bread toasted"), ("Flat white", "coffee latte"),
+                             ("French toast", "French toast"), ("banana", "banana")] {
+            XCTAssertEqual(FoodRanking.usdaName(name, isUK: true), usda)
+        }
+        XCTAssertEqual(FoodRanking.usdaName("chips", isUK: false), "chips")
+        XCTAssertEqual(FoodRanking.usdaName("chips", isUK: true), "french fries")
+    }
+
+    func testPackagedFoodsNeedTheirNameOrBrandToBeNamed() {
+        let barista = FoundFood(id: .openFoodFacts(barcode: "1"), name: "Barista edition", brand: "Oatly", per100: [:])
+        let bar = FoundFood(id: .openFoodFacts(barcode: "2"), name: "Chocolate barista bar", brand: "Acme", per100: [:])
+        XCTAssertEqual(FoodRanking("oatly barista").packaged([barista]), [barista])
+        XCTAssertEqual(FoodRanking("barista").packaged([bar]), [])
     }
 
     func testWordsAboutPreparationAreLeftOutOnce() {
@@ -117,7 +160,7 @@ final class MealLogTests: XCTestCase {
 
     func testListedFoodsUseTheirAmountsAndTheRestAreEstimated() async throws {
         let foods = [FoodMention(name: "boiled egg", quantity: 2), FoodMention(name: "moonberry stew", unit: "bowl", grams: 300)]
-        let found = try await finder(foods, listed: ["usda boiled egg": [usda(1, "Egg, boiled", calories: 155)]]).find("x")
+        let found = try await finder(foods, listed: ["usda boiled egg": [usda(1, "Egg, boiled", calories: 155)]]).find("eggs and stew")
         XCTAssertEqual(found.items.map(\.isEstimate), [false, true])
         XCTAssertFalse(found.lookupFailed)
         let values = found.items.compactMap { $0.draft.value(meal: .lunch)?.value(timezone: "UTC", origin: $0.draft.food.origin) }
@@ -129,21 +172,21 @@ final class MealLogTests: XCTestCase {
         XCTAssertEqual(estimates, ["moonberry stew"])
     }
 
-    func testBrandsAreLookedUpAsPackagedFoods() async throws {
+    func testFoodsTheUSDADoesNotListAreLookedUpAsPackaged() async throws {
         let oat = FoundFood(id: .openFoodFacts(barcode: "1"), name: "Oat drink", brand: "Oatly", per100: [.calories: 46])
-        let found = try await finder([FoodMention(name: "oat drink", brand: "Oatly")], listed: ["open_food_facts Oatly oat drink": [oat]]).find("x")
-        XCTAssertEqual(searches, ["open_food_facts Oatly oat drink"])
-        XCTAssertEqual(found.items.first?.draft.food.loggedName, "Oat drink, Oatly")
+        let found = try await finder([FoodMention(name: "Oatly oat drink")], listed: ["open_food_facts Oatly oat drink": [oat]]).find("x Oatly")
+        XCTAssertEqual(searches, ["usda Oatly oat drink", "open_food_facts Oatly oat drink"])
+        XCTAssertEqual(found.items.first?.match, oat)
     }
 
     func testFoodsAreEstimatedWhenNothingCanBeSearched() async throws {
-        let found = try await finder([FoodMention(name: "toast", grams: 30)], searchError: URLError(.notConnectedToInternet)).find("x")
+        let found = try await finder([FoodMention(name: "toast", grams: 30)], searchError: URLError(.notConnectedToInternet)).find("toast")
         XCTAssertTrue(found.lookupFailed)
         XCTAssertEqual(found.items.map(\.isEstimate), [true])
     }
 
     func testAFailedEstimateLeavesAmountsUnknown() async throws {
-        let item = try await finder([FoodMention(name: "pho", grams: 400)], estimateError: MealReader.Failure.unavailable).find("x").items.first
+        let item = try await finder([FoodMention(name: "pho", grams: 400)], estimateError: MealReader.Failure.unavailable).find("pho").items.first
         XCTAssertEqual(item?.draft.text(.calories), "")
         XCTAssertNil(item?.draft.problem)
     }
@@ -191,7 +234,7 @@ final class MealLogTests: XCTestCase {
 
     func testAGuessedAmountIsNoLongerAGuessOnceChanged() async throws {
         let rice = usda(1, "Rice, cooked")
-        var item = try await finder([FoodMention(name: "rice", unit: "bowl", grams: 200)], listed: ["usda rice": [rice]]).find("x").items[0]
+        var item = try await finder([FoodMention(name: "rice", unit: "bowl", grams: 200)], listed: ["usda rice": [rice]]).find("rice").items[0]
         XCTAssertTrue(item.isAmountGuessed)
         item.draft.amount.text = "250"
         XCTAssertFalse(item.isAmountGuessed)

@@ -3,7 +3,6 @@ import Foundation
 /// A food someone said they had, before it is looked up.
 struct FoodMention: Equatable, Sendable {
     var name: String
-    var brand: String?
     var quantity = 1.0
     /// What the quantity counts, such as "slice" or "g". Empty when whole foods are counted.
     var unit = ""
@@ -15,10 +14,89 @@ struct MealMention: Equatable, Sendable {
     var foods: [FoodMention]
     var meal: Meal?
 
-    /// Keeps a meal only when the description names one, because the model likes to fill it in.
-    func trustingMeal(in text: String) -> MealMention {
-        let namesMeal = text.lowercased().contains(/\b(breakfast|brunch|lunch|dinner|supper|tea ?time|snack)/)
-        return namesMeal ? self : MealMention(foods: foods)
+    /// Checks what the model read against the description, because it can invent foods, lose weights and guess the meal.
+    func checked(against text: String) -> MealMention {
+        let said = MealText(text)
+        var meal = MealMention(foods: foods.filter { said.mentions($0.name) }, meal: said.namesMeal ? meal : nil)
+        for (weight, index) in said.weights(of: meal.foods.map(\.name)) {
+            meal.foods[index].quantity = weight.quantity
+            meal.foods[index].unit = weight.unit
+        }
+        return meal
+    }
+}
+
+/// The plain facts in a description that need no model.
+struct MealText {
+    struct Weight: Equatable {
+        let quantity: Double
+        let unit: String
+    }
+
+    private struct Part {
+        let words: [String]
+        let weight: Weight?
+    }
+
+    private let parts: [Part]
+    let namesMeal: Bool
+
+    init(_ text: String) {
+        let text = text.lowercased()
+        namesMeal = text.contains(/\b(breakfast|brunch|lunch|dinner|supper|snack)/)
+            && !text.contains(/\b(skip\w*|miss\w*|no|without) (breakfast|brunch|lunch|dinner|supper)/)
+        parts = text.split(separator: /[,;\n]\s|\b(?:and|with|then|plus)\b/).map { part in
+            let weight = part.firstMatch(
+                of: /(?:(\d+) ?[x×] ?)?(\d+(?:[.,]\d+)?) ?(kg|kilos?|g|grams?|grammes?|ml|millilit(?:re|er)s?|cl|l|lit(?:re|er)s?|fl oz|oz|ounces?|lbs?|pounds?)\b/
+            ).flatMap { match -> Weight? in
+                guard let size = Double(match.2.replacing(",", with: ".")), size > 0 else { return nil }
+                return Weight(quantity: size * (match.1.flatMap { Double($0) } ?? 1), unit: String(match.3))
+            }
+            return Part(words: FoodRanking.words(String(part)), weight: weight)
+        }
+    }
+
+    func mentions(_ food: String) -> Bool { parts.contains { matches(food, in: $0) > 0 } }
+
+    /// Each weight goes to the food that is named next to it.
+    func weights(of foods: [String]) -> [(weight: Weight, food: Int)] {
+        var left = Set(foods.indices)
+        return parts.compactMap { part in
+            guard let weight = part.weight,
+                  let best = left.sorted().max(by: { matches(foods[$0], in: part) < matches(foods[$1], in: part) }),
+                  matches(foods[best], in: part) > 0
+            else { return nil }
+            left.remove(best)
+            return (weight, best)
+        }
+    }
+
+    private func matches(_ food: String, in part: Part) -> Int {
+        Set(FoodRanking.words(food)).subtracting(FoodRanking.preparationWords).count { word in
+            part.words.contains { Self.isSame($0, word) }
+        }
+    }
+
+    /// Allows for typing mistakes, and for short forms such as "spag".
+    private static func isSame(_ first: String, _ second: String) -> Bool {
+        if first == second { return true }
+        guard min(first.count, second.count) >= 4 else { return false }
+        return first.hasPrefix(second) || second.hasPrefix(first)
+            || (min(first.count, second.count) >= 5 && distance(Array(first), Array(second)) <= 2)
+    }
+
+    private static func distance(_ first: [Character], _ second: [Character]) -> Int {
+        var row = Array(0...second.count)
+        for (i, a) in first.enumerated() {
+            var corner = row[0]
+            row[0] = i + 1
+            for (j, b) in second.enumerated() {
+                let above = row[j + 1]
+                row[j + 1] = min(above + 1, row[j] + 1, corner + (a == b ? 0 : 1))
+                corner = above
+            }
+        }
+        return row[second.count]
     }
 }
 
@@ -102,6 +180,6 @@ extension FoodMention {
         let portions = isWeight ? [] : each.map { grams in
             [FoundFood.Portion(name: unit.isEmpty ? "1 whole" : "1 \(unit)", grams: grams)]
         } ?? []
-        return FoundFood(id: .estimate(UUID()), name: title, brand: brand, per100: per100, portions: portions, origin: "estimate")
+        return FoundFood(id: .estimate(UUID()), name: title, per100: per100, portions: portions, origin: "estimate")
     }
 }

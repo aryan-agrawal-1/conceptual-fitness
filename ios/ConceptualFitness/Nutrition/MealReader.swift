@@ -3,6 +3,7 @@ import FoundationModels
 import OSLog
 
 /// Reads descriptions of meals with the Apple Intelligence model on this device. Nothing is sent anywhere.
+@MainActor
 enum MealReader {
     enum Failure: Error {
         case unavailable
@@ -20,19 +21,24 @@ enum MealReader {
     static func read(_ text: String) async throws -> MealMention {
         guard #available(iOS 26.0, *) else { throw Failure.unavailable }
         return try await respond(to: "Description: \(text.prefix(longestText))", as: ReadMeal.self, instructions: """
-        You list the foods and drinks in a description of a meal. List each one once and never add any that were not mentioned.
-        Keep a dish together as one food. Split foods that are only served together, such as eggs on toast.
-        Name each food as it was eaten, so rice is "cooked rice" and an apple is "apple".
+        You list the foods and drinks that someone says they had. Use the words of the description, and keep brand names.
+        List each one once. Never add a food that is not in the description. The list is empty when no food is mentioned.
+        Keep a dish together as one food. Split foods that are only served together.
         """).mention
     }
 
     static func estimate(_ food: FoodMention) async throws -> [Nutrient: Double] {
         guard #available(iOS 26.0, *) else { throw Failure.unavailable }
-        let name = [food.brand, food.name].compactMap(\.self).joined(separator: " ")
-        return try await respond(
-            to: "Food: \(name)", as: ReadNutrition.self,
-            instructions: "You estimate the typical nutrition of 100 g of a food as it is eaten."
-        ).per100
+        return try await respond(to: "Food: \(food.name)", as: ReadNutrition.self, instructions: """
+        You estimate what 100 g of a food holds as it is eaten. Most cooked dishes and drinks are mostly water.
+        Typical values for 100 g:
+        Beef stew: water 77, protein 8, carbs 7, fat 5, alcohol 0
+        Milk: water 89, protein 3, carbs 5, fat 3, alcohol 0
+        Macaroni cheese: water 66, protein 7, carbs 19, fat 7, alcohol 0
+        Pizza: water 45, protein 11, carbs 33, fat 10, alcohol 0
+        Green salad: water 94, protein 1, carbs 3, fat 0, alcohol 0
+        Wine: water 87, protein 0, carbs 3, fat 0, alcohol 10
+        """).per100
     }
 
     /// Tries twice, because the first request after the model loads can fail.
@@ -87,26 +93,32 @@ struct ReadMeal {
 @available(iOS 26.0, *)
 @Generable
 struct ReadFood {
-    @Guide(description: "The food in a few plain words, without its amount or brand")
+    @Guide(description: "The food in the words of the description, without its amount")
     let name: String
-    @Guide(description: "The brand or restaurant, only if it was mentioned")
-    let brand: String?
     @Guide(description: "How many of the unit, such as 2 for two slices or 0.5 for half a cup. 1 when no amount is given")
     let quantity: Double
-    @Guide(description: "What the quantity counts, in the singular, such as slice, cup, tablespoon, bowl, g or ml. Empty for whole foods, such as 2 eggs")
+    @Guide(description: "What the quantity counts. whole when foods are only counted", .anyOf(ReadFood.units))
     let unit: String
-    @Guide(description: "The typical weight in grams of the whole quantity together")
-    let totalGrams: Double
+    @Guide(description: """
+    The typical weight in grams of one unit. An egg is 50, a slice of bread 35, a biscuit 15, butter for one slice 7, a burger 220, \
+    a bag of crisps 30, a mug or glass 250, a side dish 100, a bowl or plate 350
+    """)
+    let gramsEach: Double
+
+    static let units = [
+        "whole", "piece", "slice", "small", "medium", "large", "cup", "tablespoon", "teaspoon", "handful", "glass", "pint", "can",
+        "bottle", "bag", "bowl", "plate", "serving", "scoop", "g", "ml", "oz"
+    ]
 
     /// Nil without a name. Amounts that make no sense are dropped rather than logged.
     var mention: FoodMention? {
-        func clean(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let name = clean(name), brand = brand.map(clean) ?? ""
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return nil }
+        let quantity = quantity > 0 && quantity <= FoodAmount.mostGrams ? quantity : 1
+        let grams = quantity * gramsEach
         return FoodMention(
-            name: name, brand: brand.isEmpty || ["none", "null"].contains(brand.lowercased()) ? nil : brand,
-            quantity: quantity > 0 && quantity <= FoodAmount.mostGrams ? quantity : 1, unit: clean(unit),
-            grams: totalGrams > 0 && totalGrams <= FoodAmount.mostGrams ? totalGrams : nil
+            name: name, quantity: quantity, unit: unit == "whole" ? "" : unit,
+            grams: grams > 0 && grams <= FoodAmount.mostGrams ? grams : nil
         )
     }
 }
@@ -114,17 +126,20 @@ struct ReadFood {
 @available(iOS 26.0, *)
 @Generable
 struct ReadNutrition {
-    @Guide(description: "Protein in grams per 100 g", .range(0...100))
+    @Guide(description: "Grams of water", .range(0...100))
+    let water: Double
+    @Guide(description: "Grams of protein", .range(0...100))
     let protein: Double
-    @Guide(description: "Carbohydrate in grams per 100 g", .range(0...100))
+    @Guide(description: "Grams of carbohydrate", .range(0...100))
     let carbs: Double
-    @Guide(description: "Fat in grams per 100 g", .range(0...100))
+    @Guide(description: "Grams of fat", .range(0...100))
     let fat: Double
-    @Guide(description: "Energy in kilocalories per 100 g", .range(0...900))
-    let calories: Double
+    @Guide(description: "Grams of alcohol", .range(0...100))
+    let alcohol: Double
 
-    /// Nothing when 100 g would hold more than 100 g.
+    /// Calories are worked out, so that they always fit the rest. Nothing when 100 g would hold more than 100 g.
     var per100: [Nutrient: Double] {
-        protein + carbs + fat > 100 ? [:] : [.calories: calories, .protein: protein, .carbs: carbs, .fat: fat]
+        guard protein + carbs + fat + alcohol <= 100 else { return [:] }
+        return [.calories: 4 * protein + 4 * carbs + 9 * fat + 7 * alcohol, .protein: protein, .carbs: carbs, .fat: fat]
     }
 }

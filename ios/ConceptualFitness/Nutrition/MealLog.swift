@@ -67,7 +67,7 @@ struct MealFinder {
     private static let logger = Logger(subsystem: "ConceptualFitness", category: "MealLog")
 
     func find(_ text: String) async throws -> Found {
-        let meal = try await read(text).trustingMeal(in: text)
+        let meal = try await read(text).checked(against: text)
         let matches = await withTaskGroup(of: (Int, Matches).self) { group in
             for (index, mention) in meal.foods.enumerated() {
                 group.addTask { @MainActor in (index, await self.matches(for: mention)) }
@@ -126,14 +126,11 @@ struct MealFinder {
             }
         }
         let name = String(mention.name.prefix(100))
-        if let brand = mention.brand {
-            await look(in: .openFoodFacts, for: String("\(brand) \(name)".prefix(100))) { $0.fitting($1) }
-        } else {
-            await look(in: .usda, for: name) { $0.readyToEat($1) }
-            // Many lists leave these words out, and the search needs every word.
-            await look(in: .usda, for: FoodRanking.withoutPreparation(name)) { $0.readyToEat($1) }
-            await look(in: .openFoodFacts, for: name) { $0.startingWith($1) }
-        }
+        let listed = FoodRanking.usdaName(name)
+        await look(in: .usda, for: listed) { $0.readyToEat($1) }
+        // The USDA leaves these words out of many names, and the search needs every word.
+        await look(in: .usda, for: FoodRanking.withoutPreparation(listed)) { $0.readyToEat($1) }
+        await look(in: .openFoodFacts, for: name) { $0.packaged($1) }
         if let best = result.foods.first { result.foods[0] = await detailed(best) }
         return result
     }

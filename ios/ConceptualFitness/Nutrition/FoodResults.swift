@@ -186,17 +186,24 @@ struct FoodRanking {
     /// Foods that have every word, with meat that is raw and grains that are dry after what is ready to eat.
     func readyToEat(_ foods: [FoundFood]) -> [FoundFood] {
         sorted(fitting(foods)) { food in
-            (isUncooked(food) ? 100_000 : 0) + match(food).rawValue * 1000 + extraWords(food)
+            (isUncooked(food) ? 100_000 : 0) + match(food).rawValue * 1000 + plainness(food)
         }
     }
 
-    func fitting(_ foods: [FoundFood]) -> [FoundFood] {
-        sorted(foods.filter { match($0) != .loose }) { match($0).rawValue }
+    private func fitting(_ foods: [FoundFood]) -> [FoundFood] { foods.filter { match($0) != .loose } }
+
+    /// Foods that only contain what was asked for are left out, unless their brand was named.
+    func packaged(_ foods: [FoundFood]) -> [FoundFood] {
+        sorted(fitting(foods).filter { food in
+            match(food).rawValue <= Match.kind.rawValue || !query.isDisjoint(with: Self.words(food.brand ?? ""))
+        }) { match($0).rawValue }
     }
 
-    /// Leaves out packaged foods that only contain what was asked for.
-    func startingWith(_ foods: [FoundFood]) -> [FoundFood] {
-        fitting(foods).filter { match($0).rawValue <= Match.kind.rawValue }
+    /// Lower is plainer. The USDA marks its typical version of a food, and says "with" when something is added.
+    private func plainness(_ food: FoundFood) -> Int {
+        let name = food.name.lowercased()
+        if name.contains(/\bnfs\b|\bns as to\b/) { return 0 }
+        return max(1, extraWords(food) + (name.contains(/\bwith\b/) && !query.contains("with") ? 2 : 0))
     }
 
     /// Raw fruit and vegetables have little protein, and are eaten that way.
@@ -207,7 +214,27 @@ struct FoodRanking {
     }
 
     private static let uncookedWords: Set<String> = ["raw", "dry", "uncooked", "unprepared"]
-    private static let preparationWords: Set<String> = ["cooked", "fresh", "homemade", "plain", "hot", "cold", "a", "of", "with", "and", "the"]
+    static let preparationWords: Set<String> = ["cooked", "fresh", "homemade", "plain", "hot", "cold", "a", "of", "with", "and", "the"]
+
+    /// What the USDA calls foods that have another name in Britain.
+    private static let usdaNames: [(name: String, usda: String)] = [
+        ("toast", "bread toasted"), ("crisps", "potato chips"), ("porridge", "oatmeal"), ("lager", "beer"),
+        ("jacket potato", "baked potato"), ("flat white", "coffee latte"), ("latte", "coffee latte"), ("prawns", "shrimp"),
+        ("prawn", "shrimp"), ("aubergine", "eggplant"), ("courgette", "zucchini"), ("beetroot", "beets"), ("rocket", "arugula"),
+        ("sweetcorn", "corn"), ("yoghurt", "yogurt"), ("wholemeal", "whole wheat"), ("mince", "ground beef"),
+        ("semi skimmed milk", "milk reduced fat"), ("skimmed milk", "milk skim"), ("fizzy drink", "soft drink")
+    ]
+
+    static func usdaName(_ name: String, isUK: Bool = Locale.current.region?.identifier == "GB") -> String {
+        let words = words(name)
+        for (british, usda) in usdaNames + (isUK ? [("chips", "french fries"), ("biscuits", "cookies")] : []) {
+            let british = Self.words(british)
+            // Only as the food itself, so that "toasted sandwich" and "French toast" stay as they are.
+            guard words.suffix(british.count) == british[...], !words.contains("french"), !words.contains("potato") else { continue }
+            return (words.dropLast(british.count) + [usda]).joined(separator: " ")
+        }
+        return name
+    }
 
     /// Empty when nothing would change, so that the same search does not run twice.
     static func withoutPreparation(_ name: String) -> String {
