@@ -19,7 +19,6 @@ struct StepsDetailView: View {
                 target: dailyGoal * Double(goalDays)
             )
             GoalSummaryPanel(
-                eyebrow: "Movement",
                 accent: HealthTheme.color(for: .activity),
                 goal: goal,
                 isMissing: detail.summary.dataQuality == "missing" && !goal.isMet,

@@ -170,7 +170,7 @@ private struct ActivityChartPanel: View {
                     .padding(.top, 2)
                 }
             } else {
-                Text("No \(presentation.dataName) data was detected for this timeframe.")
+                Text("No \(presentation.dataName) data for this \(timeframe.rawValue).")
                     .chartEmptyMessage(minHeight: 160)
             }
         }
@@ -202,7 +202,7 @@ private struct ActivityPatternPanel: View {
             } else if data.bars.latestActive != nil {
                 ActivityTimeline(hours: data.bars, tint: presentation.tint, text: presentation.text)
             } else {
-                Text("No hourly \(presentation.dataName) data was detected for this day.")
+                Text("No hourly \(presentation.dataName) data for this day.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -305,7 +305,6 @@ struct GoalProgress {
 }
 
 struct GoalSummaryPanel: View {
-    let eyebrow: String
     let accent: Color
     let goal: GoalProgress
     let isMissing: Bool
@@ -321,7 +320,6 @@ struct GoalSummaryPanel: View {
         let accessibilityLabel = "\(text(goal.total)) \(spokenUnit)"
 
         MetricHeroPanel(
-            eyebrow: eyebrow,
             headline: headline,
             value: wholeNumberText(goal.total),
             unit: unit,

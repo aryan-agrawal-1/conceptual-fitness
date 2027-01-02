@@ -67,7 +67,7 @@ struct ProfileSaveForm<Content: View>: View {
         } catch {
             guard !Task.isCancelled else { return }
             store.logFailure("save", error: error)
-            errorMessage = "Check your connection and entries, then try again. Your entries are still here. Some changes may already have saved; retrying will keep them."
+            errorMessage = "Check your connection and try again. Some changes may already have saved."
         }
     }
 }
@@ -99,17 +99,16 @@ struct ProfileDetailsEditor: View {
 
     var body: some View {
         ProfileSaveForm(title: "Personal details", store: store, validationMessage: validationMessage, save: save) {
-            Section("Name") {
+            Section {
                 TextField("First name", text: $firstName).textContentType(.givenName)
-                TextField("Last name (optional)", text: $lastName).textContentType(.familyName)
-                Text(user?.email ?? "Email unavailable").foregroundStyle(.secondary)
-                Text("Your email comes from the account you sign in with.").secondaryNote(.caption)
+                TextField("Last name", text: $lastName).textContentType(.familyName)
+                if let email = user?.email { Text(email).foregroundStyle(.secondary) }
             }
-            Section("Body details") {
+            Section {
                 Picker("Birth details", selection: $ageEntry) {
                     Text("Not set").tag("none")
                     Text("Date of birth").tag("date")
-                    Text("Birth year only").tag("year")
+                    Text("Birth year").tag("year")
                 }
                 if ageEntry == "date" {
                     DatePicker("Date of birth", selection: $dateOfBirth, in: ScoreDateFormatters.apiDate.date(from: "1900-01-01")!...Date(), displayedComponents: .date)
@@ -122,16 +121,12 @@ struct ProfileDetailsEditor: View {
                     Text("Male").tag("male")
                     Text("Prefer not to say").tag("not_specified")
                 }
-                Text("These details help estimates that depend on age and body metrics.")
-                    .secondaryNote(.caption)
             }
-            Section("Local days") {
+            Section {
                 Picker("Timezone", selection: $timezone) {
                     ForEach(Array(Set(TimeZone.knownTimeZoneIdentifiers + [timezone])).sorted(), id: \.self) { Text($0).tag($0) }
                 }
                 .pickerStyle(.navigationLink)
-                Text("Sleep, workouts, and daily records use this timezone.")
-                    .secondaryNote(.caption)
             }
         }
     }
@@ -178,10 +173,10 @@ struct ProfileGoalsEditor: View {
             try await store.update(["primary_goal": .optionalText(primary), "secondary_goals": .list(ProfileInput.lines(secondary)), "sleep_target_minutes": .number(Double(sleepTarget))])
         }) {
             Section("Primary goal") { TextField("What matters most to you?", text: $primary, axis: .vertical).accessibilityLabel("Primary goal") }
+            Section("Secondary goals") {
+                TextField("One per line", text: $secondary, axis: .vertical).lineLimit(3...10).accessibilityLabel("Secondary goals")
+            }
             Section {
-                TextField("Secondary goals", text: $secondary, axis: .vertical).lineLimit(3...10)
-            } header: { Text("Secondary goals") } footer: { Text("Optional. Enter one goal per line, up to 10 goals and 80 characters each. Clear a field to remove it.") }
-            Section("Sleep") {
                 Stepper("Sleep target: \(sleepTarget / 60)h \(sleepTarget % 60)m", value: $sleepTarget, in: 180...900, step: 15)
             }
         }
@@ -218,17 +213,16 @@ struct ProfileConstraintsEditor: View {
                 "sleep_schedule": .optionalText(sleep)
             ])])
         }) {
-            Section { Text("Optional context for your goals. Enter one item per line; clear a field to remove its saved items.").font(.subheadline) }
-            constraint("Schedule", text: $schedule, hint: "For example, weekdays after 18:00")
-            constraint("Equipment", text: $equipment, hint: "Equipment you have access to")
-            constraint("Injuries and limitations", text: $injuries, hint: "Limitations you want taken into account")
-            constraint("Dietary preferences", text: $diet, hint: "Food preferences or restrictions")
-            Section("Sleep schedule") { TextField("For example, 23:00–07:00", text: $sleep, axis: .vertical).accessibilityLabel("Sleep schedule") }
+            constraint("Schedule", text: $schedule)
+            constraint("Equipment", text: $equipment)
+            constraint("Injuries and limitations", text: $injuries)
+            constraint("Dietary preferences", text: $diet)
+            Section("Sleep schedule") { TextField("23:00–07:00", text: $sleep, axis: .vertical).accessibilityLabel("Sleep schedule") }
         }
     }
 
-    private func constraint(_ title: String, text: Binding<String>, hint: String) -> some View {
-        Section(title) { TextField(hint, text: text, axis: .vertical).lineLimit(2...8).accessibilityLabel(title) }
+    private func constraint(_ title: String, text: Binding<String>) -> some View {
+        Section(title) { TextField("One per line", text: text, axis: .vertical).lineLimit(2...8).accessibilityLabel(title) }
     }
 
     private var validationMessage: String? {
@@ -249,8 +243,6 @@ struct ProfileUnitsEditor: View {
         ProfileSaveForm(title: "Units", store: store, save: { try await store.update(["unit_system": .text(units.rawValue)]) }) {
             Section {
                 Picker("Display units", selection: $units) { ForEach(ProfileUnits.allCases) { Text($0.title).tag($0) } }
-                Text("Metric uses cm, kg, km, and °C. Imperial uses inches, lb, miles, and °F. Workout entries use the selected units; saved measurements retain their original precision.")
-                    .secondaryNote()
             }
         }
     }

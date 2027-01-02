@@ -50,8 +50,6 @@ struct FoodScanPage: View {
                 Button("Look up") { scan.lookUp(number, open: open) }
                     .disabled(FoodScan.barcode(number) == nil)
                 Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Type the digits under the barcode.")
             }
     }
 
@@ -88,7 +86,7 @@ struct FoodScanPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if camera.access == .denied {
-                        message("Camera access is off. Turn it on in iOS Settings to scan.")
+                        message("Camera access is off.")
                         secondary("Open iOS Settings") {
                             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                         }
@@ -131,7 +129,7 @@ struct FoodScanPage: View {
                 if let status {
                     message(status)
                 } else if hasCamera {
-                    message(scan.seesLabel ? "Fit the whole table in view, flat and well lit." : "Point at a barcode or nutrition label.")
+                    message(scan.seesLabel ? "Fit the whole table in view." : "Point at a barcode or nutrition label.")
                 }
                 actions
                 if hasCamera { others } else { listedOthers }

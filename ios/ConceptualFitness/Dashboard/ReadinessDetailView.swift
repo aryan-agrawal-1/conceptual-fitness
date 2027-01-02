@@ -15,13 +15,12 @@ struct ReadinessDetailView: View {
         ) { (detail: ReadinessDetail, timeframe) in
             VStack(alignment: .leading, spacing: 18) {
                 ReadinessSummaryPanel(detail: detail)
-                ScoreExplanationPanel(text: "Readiness is a 0-100 snapshot of how prepared your body looks for training today. Higher scores suggest you may tolerate more stress, while lower scores suggest giving recovery more priority.")
                 ReadinessChartPanel(detail: detail, timeframe: timeframe)
                 if timeframe != .day {
                     ScoreDriverPanel(
                         title: "Average drivers",
                         items: detail.components.averageItems,
-                        emptyText: "Readiness drivers will appear when recovery data is available.",
+                        emptyText: "Not enough data yet.",
                         style: readinessComponentStyle
                     )
                 }
@@ -44,7 +43,6 @@ private struct ReadinessSummaryPanel: View {
         let score = summary.primaryValue?.clean
 
         MetricHeroPanel(
-            eyebrow: "Recovery lens",
             headline: summary.readinessBand?.displayTitle ?? summary.title ?? "Readiness",
             value: score,
             unit: "",
@@ -121,7 +119,7 @@ private struct ReadinessChartPanel: View {
     private let monthlyStyle = ScoreBarStyle(
         outlinesSelection: true,
         fullBarHeight: { $0 * 0.68 },
-        emptyText: "Tap a month to inspect its average."
+        emptyText: "Tap for details"
     )
 
     private func monthlyBar(for point: ReadinessChartPoint) -> ScoreBar {

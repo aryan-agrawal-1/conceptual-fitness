@@ -45,7 +45,7 @@ enum OnboardingStep {
     var title: String {
         switch self {
         case .name: "What should we call you?"
-        case .location: "Make every day line up"
+        case .location: "Where are you?"
         case .manualTimezone: "Choose your timezone"
         case .birthday: "When were you born?"
         case .sex: "What’s your sex?"
@@ -57,14 +57,12 @@ enum OnboardingStep {
 
     var subtitle: String? {
         switch self {
-        case .name: nil
-        case .location: "Your location keeps sleep and workouts on your local day, and matches the dashboard sky to your weather."
-        case .manualTimezone: "Weather stays off without location."
+        case .name, .manualTimezone, .height: nil
+        case .location: "Sets your timezone and the weather on your dashboard."
         case .birthday: "Age sets your heart-rate zones."
         case .sex: "Sets how heart-rate effort counts toward Strain."
-        case .height: "Saved to your profile."
         case .weight: "The load for bodyweight exercises in Strain."
-        case .device: "Scores come from your device. Journal and workouts work without one."
+        case .device: "We use its readings to work out your scores."
         }
     }
 

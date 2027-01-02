@@ -182,12 +182,10 @@ private struct FitnessHomeView: View {
     private var matchSection: some View {
         if !store.matchSuggestions.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                sectionTitle("Needs review")
+                sectionTitle("Possible duplicate")
                 ForEach(store.matchSuggestions) { suggestion in
                     VStack(alignment: .leading, spacing: 13) {
-                        Text("Possible duplicate workout")
-                            .font(.headline)
-                        Text("\(suggestion.targetWorkout.title) and \(suggestion.candidate.workout.title) overlap in time and may be the same activity.")
+                        Text("\(suggestion.targetWorkout.title) and \(suggestion.candidate.workout.title) overlap in time.")
                             .secondaryInk(.subheadline)
                         HStack(spacing: 10) {
                             secondaryAction("Keep separate", symbol: "square.split.2x1") {
@@ -221,7 +219,7 @@ private struct FitnessHomeView: View {
             if store.isAwaitingOverview {
                 FitnessPlaceholder(height: 132)
             } else if routines.isEmpty {
-                emptyNote("Finish a workout and save it as a routine to start it from here.")
+                emptyNote("Workouts you save as routines appear here.")
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(routines.enumerated()), id: \.element.id) { index, routine in
@@ -314,7 +312,7 @@ private struct FitnessHomeView: View {
                 ContentUnavailableView("Couldn’t load activities", systemImage: "wifi.slash", description: Text(message))
                     .frame(maxWidth: .infinity)
             } else if recent.isEmpty {
-                emptyNote("Logged and wearable workouts appear here.")
+                emptyNote("No workouts yet")
             } else {
                 ForEach(recentGroups(recent), id: \.workouts.last?.id) { group in
                     recentGroup(group.title, workouts: group.workouts)
@@ -511,10 +509,6 @@ private struct PastWorkoutSheet: View {
                     }
                     .padding(.horizontal, 16)
                     .panelSurface(cornerRadius: 22)
-
-                    Text("You’ll log sets in the usual editor, with the time fixed to this window.")
-                        .secondaryInk(.footnote)
-                        .padding(.horizontal, 4)
 
                     Spacer()
 

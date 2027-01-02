@@ -256,7 +256,7 @@ struct LogFoodPage: View {
         }.map { $0.food }
         return VStack(alignment: .leading, spacing: 10) {
             if shown.isEmpty {
-                Text("Foods you log are kept here, so next time takes one tap. Search below to add your first.")
+                Text("Foods you log appear here.")
                     .secondaryInk(.subheadline)
                     .paddedPanel(16, cornerRadius: 22)
             } else {
@@ -646,7 +646,7 @@ private struct FoodForm: View {
     }
 
     private var notice: String? {
-        failure ?? (isEmpty ? nil : draft.problem) ?? "Leave anything you don’t know empty."
+        failure ?? (isEmpty ? nil : draft.problem)
     }
 
     private func amount(_ nutrient: Nutrient) -> Binding<String> {

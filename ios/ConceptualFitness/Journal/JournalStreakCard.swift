@@ -378,13 +378,12 @@ struct JournalStreakHero<Calendar: View>: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let headline = summary.headline {
-                Text(headline)
-                    .font(.title2.weight(.bold))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .opacity(settled ? 1 : 0)
-                    .accessibilityHidden(!settled)
                 HStack(spacing: 8) {
-                    message
+                    Text(headline)
+                        .font(.title2.weight(.bold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .opacity(settled ? 1 : 0)
+                        .accessibilityHidden(!settled)
                     if !typeSize.isAccessibilitySize {
                         Spacer(minLength: 8)
                         progress
@@ -410,12 +409,14 @@ struct JournalStreakHero<Calendar: View>: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var message: some View {
-        Text(summary.message)
-            .font(.subheadline.weight(.semibold))
-            .fixedSize(horizontal: false, vertical: true)
-            .opacity(settled ? 1 : 0)
-            .accessibilityHidden(!settled)
+    @ViewBuilder private var message: some View {
+        if let text = summary.message {
+            Text(text)
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+                .opacity(settled ? 1 : 0)
+                .accessibilityHidden(!settled)
+        }
     }
 
     private var progress: some View {

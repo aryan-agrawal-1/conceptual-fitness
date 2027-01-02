@@ -312,7 +312,7 @@ struct HeartRatePlotInspector<Value: View>: View {
                     .foregroundStyle(.secondary)
             }
         } else {
-            Text("Drag across the chart to inspect heart rate.")
+            Text("Drag for details")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

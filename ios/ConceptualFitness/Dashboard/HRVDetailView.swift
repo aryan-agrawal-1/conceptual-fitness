@@ -23,7 +23,6 @@ struct HRVDetailView: View {
             dataName: "HRV",
             unit: "ms",
             spokenUnit: "milliseconds",
-            eyebrow: "Your recovery",
             accent: HealthTheme.color(for: .recovery),
             headline: {
                 metricRelationText(
@@ -64,14 +63,7 @@ struct HRVDetailView: View {
                 MetricStatus(title: "Above", color: relations.above.color),
                 .missing
             ],
-            explanation: MetricExplanationPanel(
-                title: "What HRV Means",
-                systemImage: "waveform.path.ecg",
-                paragraphs: [
-                    "HRV reflects variation between heartbeats and is often a useful recovery signal.",
-                    "Higher-than-usual HRV can suggest good recovery, while sustained drops can show up with stress, illness, poor sleep, alcohol, or heavy training."
-                ]
-            )
+            explanation: "Sustained drops can follow stress, illness, poor sleep, alcohol or heavy training."
         )
     }
 }

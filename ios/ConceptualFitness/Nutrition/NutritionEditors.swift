@@ -133,10 +133,8 @@ private struct FoodCorrectionEditor: View {
             }
             Section {
                 ForEach(Nutrient.allCases) { amountField($0) }
-            } header: {
-                Text("Amounts")
             } footer: {
-                Text(draft.invalid ?? "Empty an amount to go back to what was imported.")
+                if let invalid = draft.invalid { Text(invalid) }
             }
             if saveFailed, let message = store.message {
                 Section { Text(message) }
@@ -313,7 +311,7 @@ private struct FoodDuplicateSection: View {
         }
     }
 
-    private var note: String { changeFailed ? store.message ?? "" : "Both count until you choose. Nothing is deleted." }
+    private var note: String { changeFailed ? store.message ?? "" : "Both count until you choose." }
 
     private func energy(_ value: FoodValue) -> String? {
         hidesNumbers ? nil : Nutrient.calories.text(value.caloriesKcal) ?? "Calories unknown"
@@ -361,7 +359,6 @@ struct FoodDetails: View {
         let log = store.snapshot.food[id]
         NutritionForm(title: log?.corrected.value?.displayName ?? "Food") {
             if let log, let imported = log.value, let value = log.corrected.value {
-                let source = imported.sourceName ?? "another app"
                 FoodDuplicateSection(store: store, log: log)
                 Section {
                     if value.name != imported.name { row("Name", value.displayName, was: imported.displayName) }
@@ -370,7 +367,7 @@ struct FoodDetails: View {
                     LabeledContent("From", value: imported.sourceName ?? "Another app")
                 }
                 if !hidesNumbers {
-                    Section("Amounts") {
+                    Section {
                         ForEach(Nutrient.allCases) { nutrient in
                             row(nutrient.title, text(nutrient, value), was: text(nutrient, imported))
                         }
@@ -387,7 +384,7 @@ struct FoodDetails: View {
                     }
                     .accessibilityIdentifier("nutrition.counts")
                 } footer: {
-                    Text(changeFailed ? store.message ?? "" : "Changes apply only in this app. The original in \(source) stays the same.")
+                    if changeFailed, let message = store.message { Text(message) }
                 }
             } else {
                 Section { Text("This food was removed in the app it came from.").foregroundStyle(HealthTheme.secondaryInk) }
@@ -461,7 +458,7 @@ struct WaterEditor: View {
             let day = store.day(date)
             let water = (day.water + day.leftOutWater).sorted { ($0.value?.loggedAt ?? "") < ($1.value?.loggedAt ?? "") }
             if water.isEmpty {
-                Section { Text("No water logged for this day.").foregroundStyle(HealthTheme.secondaryInk) }
+                Section { Text("No water logged").foregroundStyle(HealthTheme.secondaryInk) }
             } else {
                 Section(JournalDay.title(date, today: store.today)) {
                     ForEach(water.reversed()) { row($0) }

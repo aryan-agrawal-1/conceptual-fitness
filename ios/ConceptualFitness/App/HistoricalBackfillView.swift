@@ -5,10 +5,9 @@ struct HistoricalBackfillView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("History import").font(.headline)
             if let error = coordinator.historyError {
                 Text(error).font(.subheadline)
-                Button("Check progress again") { Task { await coordinator.checkHistory() } }
+                Button("Try again") { Task { await coordinator.checkHistory() } }
             }
             if coordinator.history?.coverageState != "untracked" {
                 Toggle("Notify me when import finishes", isOn: Binding(
@@ -16,8 +15,6 @@ struct HistoricalBackfillView: View {
                     set: { enabled in Task { await coordinator.setCompletionNotification(enabled) } }
                 ))
                 .disabled(!coordinator.historyLoaded)
-                Text("Optional local notification. Delivery may wait until the next background check or app opening.")
-                    .secondaryNote(.caption)
                 if let message = coordinator.notificationMessage { Text(message).font(.caption) }
             }
             if let history = coordinator.history, history.coverageState == "untracked" {
@@ -26,8 +23,6 @@ struct HistoricalBackfillView: View {
                     Text("Saved records: \(dateLabel(start)) – \(dateLabel(end))")
                         .font(.subheadline)
                 }
-                Text("Your saved history is available. Older imports weren’t recorded by this progress tracker.")
-                    .secondaryNote(.subheadline)
             } else if let history = coordinator.history {
                 Text(history.status == "complete" ? "Import complete" : history.status == "failed" ? "Import needs attention" : "Calibrating your history")
                     .font(.subheadline.weight(.semibold))
@@ -38,19 +33,16 @@ struct HistoricalBackfillView: View {
                     .accessibilityValue("\(history.completedSources) of \(history.totalSources) data types complete")
                 Text("Import range: \(dateLabel(history.rangeStart)) – \(dateLabel(history.rangeEnd))")
                     .font(.caption).foregroundStyle(.secondary)
-                Text(coordinator.currentScoresAvailable
-                     ? (history.status == "complete" ? "History is imported. Available scores are ready to use; some scores may still need more data." : "Available scores are ready to use. Baselines improve as each source finishes.")
-                     : "Scores appear when enough recent data is available. An empty source can still finish importing.")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                if !coordinator.currentScoresAvailable {
+                    Text("Scores appear once there’s enough recent data.").secondaryNote(.subheadline)
+                }
                 sourceRows(history)
             } else if coordinator.historyLoaded {
-                Text("History import hasn’t started yet. Recent data syncs first.")
+                Text("Not started yet. Recent data syncs first.")
                     .secondaryNote(.subheadline)
             } else if coordinator.historyError == nil {
                 ProgressView("Checking import progress…")
             }
-
-
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -63,13 +55,11 @@ struct HistoricalBackfillView: View {
             ForEach(history.sources) { source in
                 VStack(alignment: .leading, spacing: 5) {
                     Text(source.title).font(.subheadline.weight(.semibold))
-                    Text(source.status == "succeeded" ? "Complete" : source.status == "failed" ? "Interrupted — retry to resume" : source.status == "running" ? "Importing and updating baselines…" : "Waiting to import")
+                    Text(source.status == "succeeded" ? "Complete" : source.status == "failed" ? "Interrupted" : source.status == "running" ? "Importing…" : "Waiting")
                         .font(.caption)
                     if let start = source.coverageStart, let end = source.coverageEnd {
                         Text("\(source.pageInProgress == true ? "Processing" : "Checked"): \(dateLabel(start)) – \(dateLabel(end))")
                             .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text("No date coverage confirmed yet").secondaryNote(.caption)
                     }
                     if source.status == "failed" {
                         Button(coordinator.retryingSource == source.id ? "Retrying…" : "Retry \(source.title)") {

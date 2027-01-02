@@ -108,7 +108,7 @@ struct MetricDetailScreen<Detail: Decodable, Prepared, Content: View>: View {
             await Task { await loadDetail() }.value
         }
         .sheet(item: $calendarSelection) { selection in
-            ScoreCalendarPicker(metricName: metricName, selection: selection) { nextDate in
+            ScoreCalendarPicker(selection: selection) { nextDate in
                 selectedDate = nextDate
                 calendarSelection = nil
             }
@@ -143,7 +143,7 @@ struct MetricDetailScreen<Detail: Decodable, Prepared, Content: View>: View {
         if failedKey == loadKey {
             DetailErrorPanel(
                 title: "Could not load \(title)",
-                message: "The backend was unavailable at \(client.baseURL.absoluteString)."
+                message: "Check your connection and try again."
             ) {
                 Task { await loadDetail() }
             }

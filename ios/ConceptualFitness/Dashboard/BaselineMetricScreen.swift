@@ -5,7 +5,6 @@ struct BaselineMetricPresentation {
     let dataName: String
     let unit: String
     let spokenUnit: String
-    let eyebrow: String
     let accent: Color
     let headline: (_ relation: String?) -> String?
     var averageText: ((Double) -> String)?
@@ -17,7 +16,7 @@ struct BaselineMetricPresentation {
     let status: (MetricDisplayPoint) -> MetricStatus
     var markColor: ((MetricDisplayPoint) -> Color)?
     let legend: [MetricStatus]
-    let explanation: MetricExplanationPanel
+    let explanation: String
     var context: BaselineMetricContext?
 }
 
@@ -57,7 +56,7 @@ struct BaselineMetricScreen: View {
                     timeframe: timeframe
                 )
                 BaselineChartPanel(presentation: presentation, points: points, timeframe: timeframe)
-                presentation.explanation
+                MetricExplanationPanel(text: presentation.explanation)
                 BaselinePatternPanel(
                     presentation: presentation,
                     points: points,
@@ -85,7 +84,6 @@ private struct BaselineSummaryPanel: View {
         let spokenAverage = "\(average ?? "no value") \(presentation.spokenUnit)"
 
         MetricHeroPanel(
-            eyebrow: presentation.eyebrow,
             headline: presentation.headline(summary.baselineRelation) ?? "Building baseline",
             value: average,
             unit: presentation.unit,
@@ -130,7 +128,7 @@ private struct BaselineChartPanel: View {
                 selectedID: selectedID
             )
         } emptyState: {
-            Text("No \(presentation.dataName) data was detected for this timeframe.")
+            Text("No \(presentation.dataName) data for this \(timeframe.rawValue).")
                 .chartEmptyMessage(minHeight: 160)
         }
     }
@@ -144,7 +142,7 @@ private struct BaselinePatternPanel: View {
     var body: some View {
         DetailSection(title: "\(timeframe.title) Pattern", systemImage: "square.grid.3x3") {
             if points.isEmpty {
-                Text("No \(presentation.dataName) data was detected for this timeframe.")
+                Text("No \(presentation.dataName) data for this \(timeframe.rawValue).")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {

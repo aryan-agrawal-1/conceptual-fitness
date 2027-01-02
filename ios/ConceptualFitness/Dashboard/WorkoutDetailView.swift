@@ -112,7 +112,7 @@ struct WorkoutDetailView: View {
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
             logger.error("Workout detail request failed: \(String(describing: type(of: error)), privacy: .public)")
-            loadState = .failed("The backend was unavailable at \(client.baseURL.absoluteString).")
+            loadState = .failed("Check your connection and try again.")
         }
     }
 
@@ -153,13 +153,11 @@ private struct WorkoutStrengthDetailSection: View {
             } else if detail.sessionStructureStatus == "pending" {
                 unavailableContent(
                     title: "Strength details are still syncing",
-                    message: "The workout is here. Its exercises and sets will appear after syncing finishes.",
                     symbol: "arrow.triangle.2.circlepath"
                 )
             } else {
                 unavailableContent(
                     title: "No strength details recorded",
-                    message: "This workout does not include structured exercises or sets.",
                     symbol: "dumbbell"
                 )
             }
@@ -206,17 +204,13 @@ private struct WorkoutStrengthDetailSection: View {
         }
     }
 
-    private func unavailableContent(title: String, message: String, symbol: String) -> some View {
+    private func unavailableContent(title: String, symbol: String) -> some View {
         VStack(spacing: 12) {
             Image(systemName: symbol)
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(HealthTheme.color(for: .activity))
             Text(title)
                 .font(.headline)
-                .multilineTextAlignment(.center)
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button("Check again", action: onRetry)
                 .buttonStyle(.bordered)
@@ -425,7 +419,7 @@ private struct WorkoutHeartRatePanel: View {
             }
 
             if detail.plottableHeartRateSamples.isEmpty {
-                Text("No heart-rate samples were found for this workout.")
+                Text("No heart-rate data")
                     .chartEmptyMessage(minHeight: 150)
             } else {
                 HeartRatePlotInspector(
@@ -481,7 +475,7 @@ private struct WorkoutZonesPanel: View {
             WorkoutPanelHeader(title: "Heart Rate Zones", detail: detail.zoneSourceText, shrinksDetail: true)
             HeartRateZoneBreakdown(
                 zones: detail.heartRateZones,
-                emptyMessage: "No zone data was found for this workout.",
+                emptyMessage: "No zone data",
                 title: \.zoneDisplayTitle,
                 threshold: \.thresholdText,
                 duration: { durationText(seconds: $0) }

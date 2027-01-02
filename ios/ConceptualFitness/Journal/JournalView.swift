@@ -241,7 +241,7 @@ struct JournalView: View {
             ContentUnavailableView {
                 Label("Journal isn’t ready", systemImage: "book.closed")
             } description: {
-                Text("Connect once to download your inputs. After that, you can log offline.")
+                Text("Connect once to download your inputs.")
             } actions: {
                 Button("Retry") { Task { await store.synchronize() } }
             }
@@ -256,10 +256,6 @@ struct JournalPrivacyView: View {
         ZStack {
             AppBackground()
             Form {
-                Section {
-                    Text("Turn on what you want to record, then turn off anything that doesn’t apply to you. What’s on is pinned to your daily list and shown by name in Insights and your check-in. It stays out of notifications.")
-                    Text("Turning something off removes its rows and stops new answers. Saved answers stay, so you can review or delete them.")
-                }
                 ForEach(store.snapshot.catalogue?.categories.filter(\.requiresOptIn) ?? []) { category in
                     Section {
                         Toggle(category.label, isOn: Binding(
@@ -271,7 +267,7 @@ struct JournalPrivacyView: View {
                     }
                 }
                 Section {
-                    Text("Daily notes are just for you. They aren’t used in patterns, and the app’s AI can’t read them.")
+                    Text("Turning something off keeps its saved answers. Daily notes aren’t used in patterns or read by AI.")
                         .font(.footnote).foregroundStyle(.secondary)
                     if let message = store.message { Text(message).font(.footnote) }
                 }

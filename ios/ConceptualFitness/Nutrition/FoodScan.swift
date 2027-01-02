@@ -110,10 +110,10 @@ final class FoodScan: ObservableObject {
 
     private static func message(for error: any Error) -> String {
         if (error as? URLError)?.code == .notConnectedToInternet {
-            return "You’re offline. Connect to look up barcodes, or read the label instead."
+            return "You’re offline."
         }
-        if InsightsConnection.status(error) == 429 { return "That’s a lot of barcodes. Wait a minute, then try again." }
-        return "That barcode couldn’t be looked up. Try again, or read the label instead."
+        if InsightsConnection.status(error) == 429 { return "Too many barcodes. Try again in a minute." }
+        return "That barcode couldn’t be looked up."
     }
 }
 

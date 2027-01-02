@@ -14,7 +14,6 @@ struct CaloriesBurnedDetailView: View {
             let isDay = timeframe == .day
             let goalDays = isDay ? 1 : max(detail.summary.periodDays ?? data.dailyValues.count, 1)
             GoalSummaryPanel(
-                eyebrow: "Energy burn",
                 accent: HealthTheme.color(for: .energy),
                 goal: GoalProgress(
                     total: isDay

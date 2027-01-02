@@ -26,7 +26,6 @@ struct SkinTemperatureVariationDetailView: View {
             dataName: "skin temperature variation",
             unit: units.temperatureSymbol,
             spokenUnit: units.temperatureName,
-            eyebrow: "Body temperature",
             accent: HealthTheme.color(for: .temperature),
             headline: {
                 metricRelationText(
@@ -73,14 +72,7 @@ struct SkinTemperatureVariationDetailView: View {
             ),
             status: { relations.status(for: $0.comparison) },
             legend: relations.legend,
-            explanation: MetricExplanationPanel(
-                title: "What Skin Temp Variation Means",
-                systemImage: "thermometer",
-                paragraphs: [
-                    "Skin temperature variation shows how your overnight skin temperature differed from your usual pattern.",
-                    "Sustained elevation can appear with illness, poor recovery, alcohol, late meals, travel, hormonal changes, or a warm sleep environment."
-                ]
-            ),
+            explanation: "Illness, poor recovery, alcohol, late meals, travel, hormonal changes or a warm room can raise it.",
             context: BaselineMetricContext(
                 title: "Temperature context",
                 systemImage: "thermometer.medium",

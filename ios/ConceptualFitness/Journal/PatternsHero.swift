@@ -28,7 +28,7 @@ struct PatternsHero: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let run {
-                Text("\(PatternDates.updated(run.completedAt)) · confidence reviewed on day \(run.nextCheckpointDay)")
+                Text(PatternDates.updated(run.completedAt))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.white.opacity(0.75))
                     .fadesNearTop()

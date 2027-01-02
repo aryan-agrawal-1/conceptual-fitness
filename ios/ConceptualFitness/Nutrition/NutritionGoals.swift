@@ -182,21 +182,16 @@ struct GoalsEditor: View {
                         balancePicker("To", $draft.balanceTo)
                     }
                 }
-            } header: {
-                Text("Calories")
             } footer: {
-                calorieFooter
+                if draft.balance != nil { calorieFooter }
             }
             Section {
                 ForEach(Nutrient.macros) { amountField($0) }
-            } header: {
-                Text("Protein, carbs and fat")
             } footer: {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let calories = draft.macroCalories {
-                        Text("Together these are about \(Nutrient.calories.number(calories)) kcal.")
-                    }
-                    Text(draft.problem ?? "Leave a goal empty if you don’t want one. Changes start today, and past days keep the goals they had.")
+                if let problem = draft.problem {
+                    Text(problem)
+                } else if let calories = draft.macroCalories {
+                    Text("About \(Nutrient.calories.number(calories)) kcal in total.")
                 }
             }
             if saveFailed, let message = store.message {
@@ -218,9 +213,9 @@ struct GoalsEditor: View {
         VStack(alignment: .leading, spacing: 6) {
             let burned = store.burned(on: store.today)
             if let range = CalorieRange(draft.balance, burned: burned), let burned {
-                Text("You’re likely to burn about \(Nutrient.calories.number(CalorieRange.rounded(burned))) kcal today, so your range is \(range.text). It moves with how active you are.")
+                Text("You’re likely to burn about \(Nutrient.calories.number(CalorieRange.rounded(burned))) kcal today, so your range is \(range.text).")
             } else {
-                Text("Eat under or over what you burn each day.")
+                Text("Compared with the calories you burn each day.")
             }
             if let warning = draft.warning(sex: sex, burned: burned) {
                 Label(warning, systemImage: "exclamationmark.triangle.fill")

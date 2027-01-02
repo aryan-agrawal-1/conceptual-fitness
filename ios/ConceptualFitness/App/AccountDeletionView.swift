@@ -27,21 +27,12 @@ struct AccountDeletionView: View {
     var body: some View {
         Form {
             Section {
-                Label("14-day recovery period", systemImage: "clock.arrow.circlepath")
-                    .font(.headline)
-                Text("Scheduling deletion signs you out everywhere and stops syncing immediately. During the next 14 days, your account stays suspended and inaccessible.")
-                Text("You can restore it during that period by choosing Restore account and signing in the same way on any device.")
+                Text("All data in your account is permanently erased after 14 days. Until then, you can restore it by signing in the same way.")
+                Text("Data in Apple Health or your Google account isn’t touched.")
                     .secondaryNote()
             }
 
-            Section("What will be deleted") {
-                Text("At the deadline, all data currently stored for your account is permanently erased from the app: imported health records, workouts, journal and tags, scores and baselines, profile and preferences, sessions, and sign-in and device connection credentials.")
-                Text("Data stored in Apple Health or your Google account isn’t touched.")
-                Text("The app has no retention exceptions. Infrastructure backups are managed separately and their retention policy is not available in the app.")
-                    .secondaryNote()
-            }
-
-            Section("Confirm deletion") {
+            Section {
                 TextField("Type DELETE", text: $confirmation)
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
@@ -51,7 +42,7 @@ struct AccountDeletionView: View {
                 if isScheduling {
                     HStack {
                         ProgressView()
-                        Text("Confirming with Face ID or device passcode…")
+                        Text("Confirming…")
                     }
                     .accessibilityElement(children: .combine)
                 } else {
@@ -85,7 +76,7 @@ struct AccountDeletionView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Confirm with Face ID or your device passcode. You will be signed out immediately, and can restore the account for 14 days by signing in the same way.")
+            Text("You’ll be signed out everywhere now. You can restore the account for 14 days.")
         }
     }
 

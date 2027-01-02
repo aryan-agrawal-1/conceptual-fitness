@@ -156,7 +156,7 @@ final class FitnessStore: ObservableObject {
             persist()
         } catch {
             syncFailed = true
-            syncMessage = "Saved offline — it will sync when the backend is available."
+            syncMessage = "Saved on this device. Waiting to sync."
         }
     }
 
@@ -363,7 +363,7 @@ final class FitnessStore: ObservableObject {
             persist()
         } catch {
             syncFailed = true
-            syncMessage = "Saved on this device — waiting to sync."
+            syncMessage = "Saved on this device. Waiting to sync."
         }
     }
 
@@ -427,7 +427,7 @@ final class FitnessStore: ObservableObject {
             Task { await refresh() }
         } catch {
             syncFailed = true
-            syncMessage = "Completion is saved on this device and will retry later."
+            syncMessage = "Saved on this device. Waiting to sync."
             throw error
         }
     }
@@ -441,7 +441,7 @@ final class FitnessStore: ObservableObject {
                 try await client.deleteWorkout(id: serverID)
             } catch {
                 syncFailed = true
-                syncMessage = "Couldn’t discard while offline. The draft is still safe on this device."
+                syncMessage = "Couldn’t discard while offline."
                 return false
             }
         }

@@ -69,8 +69,6 @@ struct PatternsBanner: View {
             InsightRow(symbol: "sparkles") {
                 Text(count == 1 ? "1 new pattern" : "\(count) new patterns")
                     .font(.subheadline.weight(.semibold))
-                Text("From your latest check of how your inputs line up with sleep and recovery.")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
             .insightCard(padding: 14)
         }
@@ -135,13 +133,13 @@ struct PatternsView: View {
         if ready != nil { return nil }
         if let response = store.response {
             switch response.status {
-            case "running": return "Your first patterns are being worked out. Pull down to refresh in a minute."
+            case "running": return "Your first patterns are being worked out."
             case "failed": return "The last check didn’t finish. It will run again automatically."
-            default: return "After 30 days of logging, you’ll see what lines up with your sleep, recovery and how you feel."
+            default: return "Log for 30 days to see what lines up with your sleep, recovery and how you feel."
             }
         }
-        if store.phase == .failed { return "Patterns aren’t available right now. Your journal still works offline." }
-        return "Loading your patterns…"
+        if store.phase == .failed { return "Patterns aren’t available right now." }
+        return nil
     }
 
     @ViewBuilder private var content: some View {
@@ -210,10 +208,10 @@ struct PatternsView: View {
                 .panelSurface(cornerRadius: 22)
             }
         }
-        Text([note, "Associations in your own data, not proof of cause. Tap a row for the details."]
-            .compactMap { $0 }.joined(separator: " "))
-            .font(.caption).foregroundStyle(.secondary)
-            .padding(.horizontal, 4)
+        if let note {
+            Text(note).font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+        }
     }
 
     private func markSeen(_ card: PatternImpactCard) {
@@ -242,8 +240,9 @@ struct PatternsView: View {
         } label: {
             InsightRow(symbol: "square.grid.2x2") {
                 Text("All inputs").font(.subheadline.weight(.semibold))
-                Text(parts.isEmpty ? "Every input and where it stands" : parts.joined(separator: " · "))
-                    .font(.footnote).foregroundStyle(.secondary)
+                if !parts.isEmpty {
+                    Text(parts.joined(separator: " · ")).font(.footnote).foregroundStyle(.secondary)
+                }
             }
             .insightCard(padding: 14)
         }
@@ -828,15 +827,13 @@ struct PatternMethod: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-            Divider()
-            Text(cadence).font(.caption).foregroundStyle(.secondary)
+            if let run {
+                Divider()
+                Text("Confidence is next reviewed on day \(run.nextCheckpointDay).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .insightCard()
-    }
-
-    private var cadence: String {
-        let next = run.map { ", next on day \($0.nextCheckpointDay)" } ?? ""
-        return "Numbers update after journal edits and at least weekly. Confidence labels are reviewed every 30 days\(next)."
     }
 
     private func item(_ title: String, _ value: String) -> some View {

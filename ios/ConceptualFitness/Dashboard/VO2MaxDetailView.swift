@@ -22,16 +22,7 @@ struct VO2MaxDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 VO2SummaryPanel(detail: detail, points: displayPoints, timeframe: timeframe)
                 VO2ChartPanel(points: displayPoints, timeframe: timeframe)
-                MetricExplanationPanel(
-                    title: "What VO2 Max Means",
-                    systemImage: "lungs.fill",
-                    paragraphs: [
-                        "VO2 Max estimates the maximum oxygen your body can use during hard exercise. Higher values generally reflect stronger cardiorespiratory fitness.",
-                        "Wearable estimates are best used as a long-term direction, not as a lab-grade measurement or a daily readiness signal."
-                    ]
-                )
                 VO2EstimateContextPanel(detail: detail, points: displayPoints, timeframe: timeframe)
-                VO2HowToPanel(hasEstimate: detail.latestEstimate != nil)
             }
         }
     }
@@ -50,7 +41,6 @@ private struct VO2SummaryPanel: View {
         let latestText = detail.latestEstimate?.clean
 
         MetricHeroPanel(
-            eyebrow: "Cardio fitness",
             headline: headline,
             value: latestText,
             unit: latestText == nil ? "" : "ml/kg/min",
@@ -140,7 +130,7 @@ private struct VO2ChartPanel: View {
                     .foregroundStyle(.secondary)
                 Text("No VO2 Max estimates in this range.")
                     .font(.subheadline.weight(.semibold))
-                Text("Record an eligible outdoor walk, run, or hike with heart-rate data to generate estimates.")
+                Text("Record an outdoor walk, run or hike with heart rate.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -169,34 +159,13 @@ private struct VO2EstimateContextPanel: View {
 
     var body: some View {
         ScoreSection(title: "Estimate context", systemImage: "waveform.path.ecg.rectangle") {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(contextText)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                MetricSummaryRows(rows: [
-                    ("Latest", latestText),
-                    ("Best in range", values.max()?.clean),
-                    ("Estimates", "\(values.count)"),
-                    ("Coverage", coverageText),
-                    ("Confidence", detail.summary.dataQuality?.displayTitle)
-                ])
-            }
-        }
-    }
-
-    private var contextText: String {
-        if values.isEmpty {
-            return "VO2 Max is estimated from specific workouts, so missing days are normal. The useful signal is whether estimates appear over time and move directionally."
-        }
-        switch timeframe {
-        case .day, .week:
-            return "A week view is mainly useful for checking whether a recent eligible workout produced an estimate."
-        case .month:
-            return "Month-to-month movement is more useful than day-to-day noise because VO2 Max usually changes slowly."
-        case .year:
-            return "The yearly view is the clearest way to judge whether aerobic fitness is improving, stable, or drifting down."
+            MetricSummaryRows(rows: [
+                ("Latest", latestText),
+                ("Best in range", values.max()?.clean),
+                ("Estimates", "\(values.count)"),
+                ("Coverage", coverageText),
+                ("Confidence", detail.summary.dataQuality?.displayTitle)
+            ])
         }
     }
 
@@ -213,50 +182,6 @@ private struct VO2EstimateContextPanel: View {
             return nil
         }
         return "\(valid) / \(expected) days"
-    }
-}
-
-private struct VO2HowToPanel: View {
-    let hasEstimate: Bool
-
-    var body: some View {
-        ScoreSection(
-            title: hasEstimate ? "Keep Estimates Current" : "How To Get An Estimate",
-            systemImage: "figure.run"
-        ) {
-            VStack(spacing: 10) {
-                guidanceRow(
-                    icon: "figure.walk",
-                    title: "Use eligible outdoor cardio",
-                    text: "Outdoor walks, runs, or hikes are the workouts most likely to produce estimates."
-                )
-                guidanceRow(
-                    icon: "heart.fill",
-                    title: "Wear heart-rate tracking",
-                    text: "The estimate needs heart-rate and motion data from the workout."
-                )
-                guidanceRow(
-                    icon: "calendar",
-                    title: "Look for trend, not noise",
-                    text: "VO2 Max changes slowly, so several estimates over weeks or months matter more than one reading."
-                )
-            }
-        }
-    }
-
-    private func guidanceRow(icon: String, title: String, text: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            TintedCircleIcon(systemImage: icon, tint: .green)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.subheadline.weight(.bold))
-                Text(text)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
     }
 }
 

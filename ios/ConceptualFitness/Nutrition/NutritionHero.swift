@@ -137,10 +137,11 @@ struct NutritionHero: View {
                         .accessibilityLabel(spoken(.calories))
                 }
             }
-            Text(details)
+            Text(details ?? " ")
                 .font(.subheadline.weight(.medium))
                 .opacity(0.92)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(details == nil)
         }
     }
 
@@ -182,12 +183,11 @@ struct NutritionHero: View {
         return hidesNumbers ? "Food logged" : nil
     }
 
-    private var details: String {
-        if isLoading { return "Getting your food and water" }
+    private var details: String? {
+        if isLoading { return nil }
         var parts = [progress ?? (day.food.isEmpty ? nil : FitnessNumber.counted(day.food.count, "food"))].compactMap(\.self)
         if let water = day.waterMl { parts.append(hidesNumbers ? "Water logged" : "\(units.volumeText(water)) water") }
-        if parts.isEmpty { return date == today ? "Log something to start filling your day." : "Nothing was logged on this day." }
-        return parts.joined(separator: " · ")
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var week: some View {
