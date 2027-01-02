@@ -132,7 +132,7 @@ final class AppleHealthFood {
             setSaved("", for: id, userID)
             // The food goes first, because its nutrients belong to it.
             for type in [HKCorrelationType(.food)] + Self.foodTypes + [Self.waterType]
-            where type is HKCorrelationType || store.canSave(type) {
+            where type is HKCorrelationType ? Self.foodTypes.contains(where: store.canSave) : store.canSave(type) {
                 try await store.deleteObjects(of: type, log: id)
             }
         } else {
@@ -158,7 +158,7 @@ final class AppleHealthFood {
     func food(_ log: NutritionLog<FoodValue>) -> HKObject? {
         guard let value = log.value else { return nil }
         let time = JournalCoding.instant(value.loggedAt)
-        let samples = amounts(log).filter { store.canSave($0.type) }.map { amount in
+        let samples = amounts(log).filter { store.canSave($0.type) }.map { amount -> HKSample in
             HKQuantitySample(
                 type: amount.type, quantity: amount.quantity, start: time, end: time,
                 metadata: metadata(log, part: amount.name)
