@@ -37,6 +37,7 @@ enum MealReader {
         Milk: water 89, protein 3, carbs 5, fat 3, alcohol 0
         Macaroni cheese: water 66, protein 7, carbs 19, fat 7, alcohol 0
         Pizza: water 45, protein 11, carbs 33, fat 10, alcohol 0
+        Fried bacon: water 30, protein 34, carbs 1, fat 35, alcohol 0
         Green salad: water 94, protein 1, carbs 3, fat 0, alcohol 0
         Wine: water 87, protein 0, carbs 3, fat 0, alcohol 10
         """).per100
@@ -141,7 +142,11 @@ struct ReadNutrition {
 
     /// Calories are worked out, so that they always fit the rest. Nothing when 100 g would hold more than 100 g.
     var per100: [Nutrient: Double] {
-        guard protein + carbs + fat + alcohol <= 100 else { return [:] }
-        return [.calories: 4 * protein + 4 * carbs + 9 * fat + 7 * alcohol, .protein: protein, .carbs: carbs, .fat: fat]
+        let solids = protein + carbs + fat + alcohol
+        guard solids <= 100 else { return [:] }
+        // What is not water has to fit beside it.
+        let scale = solids > 0 ? min(1, (100 - water) / solids) : 1
+        let calories = 4 * protein + 4 * carbs + 9 * fat + 7 * alcohol
+        return [.calories: calories, .protein: protein, .carbs: carbs, .fat: fat].mapValues { $0 * scale }
     }
 }

@@ -104,6 +104,15 @@ final class FoodMentionTests: XCTestCase {
         XCTAssertNil(checked("salmon, 120g beans", "salmon").foods.first?.statedGrams())
     }
 
+    func testACupIsNotReadAsAPlate() {
+        let rice = MealMention(foods: [FoodMention(name: "rice", unit: "plate", grams: 350)])
+        for (text, quantity) in [("a cup of rice", 1.0), ("half a cup of rice", 0.5), ("2 cups of rice", 2)] {
+            let food = rice.checked(against: text).foods[0]
+            XCTAssertEqual(food.unit, "cup")
+            XCTAssertEqual([food.quantity, food.grams], [quantity, quantity * 200])
+        }
+    }
+
     func testAPieceFarFromTheGuessIsNotTrusted() {
         let broccoli = usda(6, "Broccoli, raw", portions: [.init(name: "1 piece", grams: 10)])
         let (amount, isGuess) = FoodMention(name: "broccoli", unit: "serving", grams: 100).amount(of: broccoli)
