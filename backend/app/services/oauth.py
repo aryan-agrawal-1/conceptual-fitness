@@ -142,7 +142,12 @@ def create_authorization_url(
 
 def _saves_nutrition(session: Session, user_id: str) -> bool:
     connection = latest_health_connection(session, user_id)
-    return connection is not None and connection.nutrition_saving_since is not None
+    return (
+        connection is not None
+        and connection.provider == GOOGLE_HEALTH_PROVIDER
+        and connection.status != ConnectionStatus.disconnected
+        and connection.nutrition_saving_since is not None
+    )
 
 
 def consume_oauth_state(

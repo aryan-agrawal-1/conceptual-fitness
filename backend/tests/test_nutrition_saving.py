@@ -328,3 +328,22 @@ async def test_food_the_phone_saved_does_not_come_back_through_google(session, u
 def test_it_needs_a_connected_source(client) -> None:
     assert client.get(SAVING_URL).status_code == 404
     assert client.post(SAVING_URL, json={"enabled": True}).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_switching_from_apple_health_with_saving_on_does_not_enable_google_saving(
+    session, user, client
+):
+    assert client.post("/connections/apple-health").status_code == 200
+    assert client.post(SAVING_URL, json={"enabled": True}).json()["enabled"] is True
+
+    url = create_authorization_url(
+        session, device_id="device", purpose=CONNECT_HEALTH, user_id=user.id, save_nutrition=False
+    )
+    assert NUTRITION_WRITE_SCOPE not in url
+    fake_google = FakeGoogleClient()
+    completion = await complete_google_oauth(session, code="code", state=state_from(url), client=fake_google)
+    connected = session.get(HealthConnection, completion.connection_id)
+    assert connected.nutrition_saving_since is None
+
+
