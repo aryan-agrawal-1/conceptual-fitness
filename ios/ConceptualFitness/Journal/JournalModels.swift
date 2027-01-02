@@ -224,6 +224,7 @@ struct JournalPage: Decodable {
 
 struct JournalReceipt: Decodable {
     let acknowledgements: [JournalChange]
+    let scoresChanged: Bool?
 }
 
 struct JournalSnapshot: Codable {

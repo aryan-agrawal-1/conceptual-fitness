@@ -122,7 +122,8 @@ struct AppShellView: View {
         .onChange(of: reminderInputs) { _, _ in journalReminders.refresh(journalStore.snapshot) }
         .onChange(of: notificationRouter.openRequested) { _, _ in presentCheckInIfNeeded() }
         .onChange(of: selectedTab) { _, _ in presentCheckInIfNeeded() }
-        .onChange(of: profileStore.revision) { _, _ in syncCoordinator.profileDidChange() }
+        .onChange(of: profileStore.revision) { _, _ in syncCoordinator.scoresDidChange() }
+        .onChange(of: journalStore.scoresRevision) { _, _ in syncCoordinator.scoresDidChange() }
         .onChange(of: session.healthConnection) { _, connection in syncCoordinator.updateConnection(connection) }
         .task { await syncCoordinator.monitorHistory() }
         #if DEBUG

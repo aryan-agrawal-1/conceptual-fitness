@@ -20,10 +20,13 @@ from app.core.security import aware, utcnow
 from app.journal import JournalModel, ManualJournalResponse, TimezoneName
 from app.models import JournalCompletion, JournalEntry, JournalPreference, JournalState, User
 from app.services.health_dates import get_or_create_profile, local_date_for_profile
+from app.services.illness import ILLNESS_PREFERENCES, SICK_DAY_INPUTS, load_illness
 from app.services.journal_catalogue import (
     AI_CONSENT_KEYS, CATALOGUE_V1, CATALOGUES, SENSITIVE_CATEGORIES, STATISTICAL_BEHAVIOURS,
     normalize_journal_response,
 )
+from app.services.score_data import BASELINE_WINDOW
+from app.services.scores import rebuild_after_illness_change
 
 
 CLOCK_AHEAD = "clock_ahead"
@@ -220,6 +223,12 @@ def apply_sync(session: Session, user_id: str, payload: JournalSync) -> dict:
     if state is None:
         state = JournalState(user_id=user_id, revision=0, analysis_revision=0)
         session.add(state)
+    may_change_illness = any(item.behaviour_id in SICK_DAY_INPUTS for item in payload.entries) or any(
+        item.key in ILLNESS_PREFERENCES for item in payload.preferences
+    )
+    profile = get_or_create_profile(session, user_id)
+    illness_from = local_date_for_profile(profile) - BASELINE_WINDOW
+    illness_before = load_illness(session, profile, illness_from) if may_change_illness else None
     acknowledgements = []
     inputs_toggled = False
     for mutation in oldest_first(payload.preferences):
@@ -276,7 +285,11 @@ def apply_sync(session: Session, user_id: str, payload: JournalSync) -> dict:
             {state.analysis_dirty_from} if state.analysis_dirty_from else set()
         ))
     session.flush()
-    result = dict(acknowledgements=acknowledgements, held_back=received - payload.size,
+    scores_changed = illness_before is not None and rebuild_after_illness_change(
+        session, user_id=user_id, before=illness_before,
+        after=load_illness(session, profile, illness_from),
+    )
+    result = dict(acknowledgements=acknowledgements, scores_changed=scores_changed, held_back=received - payload.size,
                   **metadata(session, user_id))
     session.commit()
     return result

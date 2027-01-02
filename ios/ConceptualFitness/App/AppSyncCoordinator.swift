@@ -349,7 +349,7 @@ final class AppSyncCoordinator: ObservableObject {
         importResumesAt = nil
     }
 
-    func profileDidChange() { refreshToken += 1 }
+    func scoresDidChange() { refreshToken += 1 }
 
     private func pollUntilFinished() async {
         for _ in 0..<maxPollAttempts {
