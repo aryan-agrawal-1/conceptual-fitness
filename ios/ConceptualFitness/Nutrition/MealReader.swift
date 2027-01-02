@@ -2,7 +2,7 @@ import Foundation
 import FoundationModels
 import OSLog
 
-/// Reads descriptions of meals with the Apple Intelligence model on this device. Nothing is sent anywhere.
+/// Reads descriptions and pictures of meals with the Apple Intelligence model on this device. Nothing is sent anywhere.
 enum MealReader {
     enum Failure: Error {
         case unavailable
@@ -17,9 +17,37 @@ enum MealReader {
         return SystemLanguageModel.default.isAvailable && SystemLanguageModel.default.supportsLocale()
     }
 
-    static func read(_ text: String) async throws -> MealMention {
+    /// Pictures need the model that came with iOS 27.
+    static var canReadPhotos: Bool {
+        guard #available(iOS 27.0, *) else { return false }
+        return isAvailable && SystemLanguageModel.default.capabilities.contains(.vision)
+    }
+
+    static func read(_ input: MealInput) async throws -> MealMention {
+        switch input {
+        case .text(let text): try await read(text).trustingMeal(in: text)
+        // A picture does not say which meal it was.
+        case .photo(let photo): MealMention(foods: try await read(photo).foods)
+        }
+    }
+
+    private static func read(_ photo: MealPhoto) async throws -> MealMention {
+        guard #available(iOS 27.0, *), canReadPhotos else { throw Failure.unavailable }
+        let prompt = Prompt {
+            "List the foods and drinks in this picture."
+            Attachment(photo.image)
+        }
+        return try await respond(to: prompt, as: ReadMeal.self, instructions: """
+        You list the foods and drinks that can be seen in a picture of a meal, with how much of each there is.
+        List only what is clearly there. Leave out empty plates, packaging and decoration. List nothing when there is no food.
+        Keep a dish together as one food, such as lasagne. Name each food as it is eaten, such as "cooked rice".
+        Judge weights from the size of the plate, cutlery and glasses.
+        """).mention
+    }
+
+    private static func read(_ text: String) async throws -> MealMention {
         guard #available(iOS 26.0, *) else { throw Failure.unavailable }
-        return try await respond(to: "Description: \(text.prefix(longestText))", as: ReadMeal.self, instructions: """
+        return try await respond(to: Prompt("Description: \(text.prefix(longestText))"), as: ReadMeal.self, instructions: """
         You list the foods and drinks in a description of a meal. List each one once and never add any that were not mentioned.
         Keep a dish together as one food. Split foods that are only served together, such as eggs on toast.
         Name each food as it was eaten, so rice is "cooked rice" and an apple is "apple".
@@ -30,14 +58,14 @@ enum MealReader {
         guard #available(iOS 26.0, *) else { throw Failure.unavailable }
         let name = [food.brand, food.name].compactMap(\.self).joined(separator: " ")
         return try await respond(
-            to: "Food: \(name)", as: ReadNutrition.self,
+            to: Prompt("Food: \(name)"), as: ReadNutrition.self,
             instructions: "You estimate the typical nutrition of 100 g of a food as it is eaten."
         ).per100
     }
 
     /// Tries twice, because the first request after the model loads can fail.
     @available(iOS 26.0, *)
-    private static func respond<Reply: Generable>(to prompt: String, as reply: Reply.Type, instructions: String) async throws -> Reply {
+    private static func respond<Reply: Generable>(to prompt: Prompt, as reply: Reply.Type, instructions: String) async throws -> Reply {
         guard SystemLanguageModel.default.isAvailable else { throw Failure.unavailable }
         func ask() async throws -> Reply {
             let session = LanguageModelSession(instructions: instructions)

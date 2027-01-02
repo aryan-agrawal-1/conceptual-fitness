@@ -299,7 +299,7 @@ struct LogFoodPage: View {
             .accessibilityIdentifier("logFood.search")
             if canDescribe {
                 Button { path.append(.describe) } label: { shortcutIcon("text.bubble") }
-                    .accessibilityLabel("Describe food")
+                    .accessibilityLabel(MealReader.canReadPhotos ? "Describe food or use a photo" : "Describe food")
                     .accessibilityIdentifier("logFood.describe")
             }
             Button { path.append(.scan) } label: { shortcutIcon("barcode.viewfinder") }

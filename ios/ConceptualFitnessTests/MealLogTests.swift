@@ -117,7 +117,7 @@ final class MealLogTests: XCTestCase {
 
     func testListedFoodsUseTheirAmountsAndTheRestAreEstimated() async throws {
         let foods = [FoodMention(name: "boiled egg", quantity: 2), FoodMention(name: "moonberry stew", unit: "bowl", grams: 300)]
-        let found = try await finder(foods, listed: ["usda boiled egg": [usda(1, "Egg, boiled", calories: 155)]]).find("x")
+        let found = try await finder(foods, listed: ["usda boiled egg": [usda(1, "Egg, boiled", calories: 155)]]).find(.text("x"))
         XCTAssertEqual(found.items.map(\.isEstimate), [false, true])
         XCTAssertFalse(found.lookupFailed)
         let values = found.items.compactMap { $0.draft.value(meal: .lunch)?.value(timezone: "UTC", origin: $0.draft.food.origin) }
@@ -131,19 +131,65 @@ final class MealLogTests: XCTestCase {
 
     func testBrandsAreLookedUpAsPackagedFoods() async throws {
         let oat = FoundFood(id: .openFoodFacts(barcode: "1"), name: "Oat drink", brand: "Oatly", per100: [.calories: 46])
-        let found = try await finder([FoodMention(name: "oat drink", brand: "Oatly")], listed: ["open_food_facts Oatly oat drink": [oat]]).find("x")
+        let found = try await finder([FoodMention(name: "oat drink", brand: "Oatly")], listed: ["open_food_facts Oatly oat drink": [oat]]).find(.text("x"))
         XCTAssertEqual(searches, ["open_food_facts Oatly oat drink"])
         XCTAssertEqual(found.items.first?.draft.food.loggedName, "Oat drink, Oatly")
     }
 
     func testFoodsAreEstimatedWhenNothingCanBeSearched() async throws {
-        let found = try await finder([FoodMention(name: "toast", grams: 30)], searchError: URLError(.notConnectedToInternet)).find("x")
+        let found = try await finder([FoodMention(name: "toast", grams: 30)], searchError: URLError(.notConnectedToInternet)).find(.text("x"))
         XCTAssertTrue(found.lookupFailed)
         XCTAssertEqual(found.items.map(\.isEstimate), [true])
     }
 
+    func testEverythingFromAPhotoIsAnEstimate() async throws {
+        let foods = [FoodMention(name: "egg", quantity: 2), FoodMention(name: "moonberry stew", grams: 300)]
+        let found = try await finder(foods, listed: ["usda egg": [usda(1, "Egg, boiled")]]).find(.photo(try photo()))
+        XCTAssertEqual(found.items.map(\.draft.food.origin), ["photo", "photo"])
+        XCTAssertEqual(found.items.map(\.isAmountGuessed), [true, true])
+        XCTAssertTrue(found.items.allSatisfy { $0.draft.value(meal: .lunch)?.value(timezone: "UTC", origin: $0.origin).isEstimate == true })
+    }
+
+    func testSearchingAgainKeepsCorrections() async throws {
+        var listed: [FoundFood]?
+        let log = MealLog(finder: MealFinder(
+            read: { _ in MealMention(foods: [FoodMention(name: "oats"), FoodMention(name: "milk")]) }, estimate: { _ in [.calories: 1] },
+            search: { _, query in
+                if query == "oats" { return [usda(1, "Oats")] }
+                guard let listed else { throw URLError(.notConnectedToInternet) }
+                return listed
+            }, details: { $0 }
+        ))
+        log.find("oats and milk")
+        await log.finish()
+        XCTAssertTrue(log.lookupFailed)
+        log.items[0].draft.amount.text = "40"
+        listed = [usda(2, "Milk, whole")]
+        log.retryLookup()
+        await log.finish()
+        XCTAssertFalse(log.lookupFailed)
+        XCTAssertEqual(log.items.map(\.isEstimate), [false, false])
+        XCTAssertEqual(log.items[0].draft.amount.text, "40")
+    }
+
+    func testLargePicturesAreMadeSmallerAndTurnedUpright() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let wide = UIGraphicsImageRenderer(size: CGSize(width: 2048, height: 1024), format: format).image { _ in }
+        let sideways = UIImage(cgImage: try XCTUnwrap(wide.cgImage), scale: 1, orientation: .right)
+        for image in [MealPhoto(sideways)?.image, MealPhoto(data: try XCTUnwrap(sideways.jpegData(compressionQuality: 0.5)))?.image] {
+            XCTAssertEqual(image?.width, 512)
+            XCTAssertEqual(image?.height, 1024)
+        }
+        XCTAssertNil(MealPhoto(data: Data("no".utf8)))
+    }
+
+    private func photo() throws -> MealPhoto {
+        try XCTUnwrap(MealPhoto(UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { _ in }))
+    }
+
     func testAFailedEstimateLeavesAmountsUnknown() async throws {
-        let item = try await finder([FoodMention(name: "pho", grams: 400)], estimateError: MealReader.Failure.unavailable).find("x").items.first
+        let item = try await finder([FoodMention(name: "pho", grams: 400)], estimateError: MealReader.Failure.unavailable).find(.text("x")).items.first
         XCTAssertEqual(item?.draft.text(.calories), "")
         XCTAssertNil(item?.draft.problem)
     }
@@ -152,9 +198,9 @@ final class MealLogTests: XCTestCase {
         let log = MealLog(finder: finder([]))
         log.find("hello")
         await log.finish()
-        XCTAssertEqual(log.phase, .failed("No foods were found in that."))
+        XCTAssertEqual(log.phase, .failed("No foods were found."))
         log.find("   ")
-        XCTAssertEqual(log.phase, .failed("No foods were found in that."))
+        XCTAssertEqual(log.phase, .failed("No foods were found."))
     }
 
     func testAMatchCanBeReplacedAndChosenAgain() async throws {
@@ -191,7 +237,7 @@ final class MealLogTests: XCTestCase {
 
     func testAGuessedAmountIsNoLongerAGuessOnceChanged() async throws {
         let rice = usda(1, "Rice, cooked")
-        var item = try await finder([FoodMention(name: "rice", unit: "bowl", grams: 200)], listed: ["usda rice": [rice]]).find("x").items[0]
+        var item = try await finder([FoodMention(name: "rice", unit: "bowl", grams: 200)], listed: ["usda rice": [rice]]).find(.text("x")).items[0]
         XCTAssertTrue(item.isAmountGuessed)
         item.draft.amount.text = "250"
         XCTAssertFalse(item.isAmountGuessed)

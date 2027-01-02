@@ -249,7 +249,7 @@ private struct ProfilePrivacyView: View {
             Section("Food search and scanning") {
                 Text("Food searches go to your account’s server, which looks them up in USDA FoodData Central without saying who asked. They also go from this device straight to Open Food Facts, along with the barcode of any packaged food you open or scan, so Open Food Facts can see your IP address.")
                 Text("Pictures of nutrition labels are read on this iPhone and never kept or sent anywhere.")
-                Text("Descriptions of meals are read by Apple Intelligence on this iPhone. Only the names of the foods in them are searched for, as above.")
+                Text("Descriptions and pictures of meals are read by Apple Intelligence on this iPhone. Pictures are never kept or sent anywhere. Only the names of the foods are searched for, as above.")
             }
             Section("Location") {
                 Text("Your location is used for local weather.")

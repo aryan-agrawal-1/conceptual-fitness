@@ -11,6 +11,19 @@ struct FoodMention: Equatable, Sendable {
     var grams: Double?
 }
 
+enum MealInput: Sendable {
+    case text(String)
+    case photo(MealPhoto)
+
+    /// How the server names foods that came from it.
+    var origin: String {
+        switch self {
+        case .text: "text"
+        case .photo: "photo"
+        }
+    }
+}
+
 struct MealMention: Equatable, Sendable {
     var foods: [FoodMention]
     var meal: Meal?
@@ -96,12 +109,12 @@ extension FoodMention {
     }
 
     /// The food with amounts nobody measured, or none when they could not be estimated.
-    func estimated(per100: [Nutrient: Double]) -> FoundFood {
+    func estimated(per100: [Nutrient: Double], origin: String = "estimate") -> FoundFood {
         let isWeight = statedGrams() != nil
         let each = grams.flatMap { quantity > 0 && $0 > 0 ? $0 / quantity : nil }
         let portions = isWeight ? [] : each.map { grams in
             [FoundFood.Portion(name: unit.isEmpty ? "1 whole" : "1 \(unit)", grams: grams)]
         } ?? []
-        return FoundFood(id: .estimate(UUID()), name: title, brand: brand, per100: per100, portions: portions, origin: "estimate")
+        return FoundFood(id: .estimate(UUID()), name: title, brand: brand, per100: per100, portions: portions, origin: origin)
     }
 }
