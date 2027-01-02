@@ -6,7 +6,7 @@ import OSLog
 @MainActor
 enum MealReader {
     enum Failure: Error {
-        case unavailable
+        case unavailable, unclearPicture
     }
 
     static let longestText = 600
@@ -34,14 +34,23 @@ enum MealReader {
 
     private static func read(_ photo: MealPhoto) async throws -> MealMention {
         guard #available(iOS 27.0, *), canReadPhotos else { throw Failure.unavailable }
-        let prompt = Prompt {
-            "List the foods and drinks in this picture."
+        let look = Prompt {
+            "What does this picture show?"
             Attachment(photo.image)
         }
-        return try await respond(to: prompt, as: ReadMeal.self, instructions: """
+        let seen = try await respond(to: look, as: ReadSubject.self, instructions: """
+        You say what a picture shows, whether there is anything to eat or drink in it and whether it is sharp.
+        """)
+        guard seen.showsFood else { return MealMention(foods: []) }
+        guard seen.isSharp else { throw Failure.unclearPicture }
+        let prompt = Prompt {
+            "List the foods and drinks in this picture of \(seen.subject)."
+            Attachment(photo.image)
+        }
+        return try await respond(to: prompt, as: ReadPicture.self, instructions: """
         You list the foods and drinks that can be seen in a picture of a meal, with how much of each there is.
-        List only what is clearly there. Leave out empty plates, packaging and decoration. List nothing when there is no food.
-        Keep a dish together as one food, such as lasagne. Name each food as it is eaten, such as "cooked rice".
+        List only what is clearly there. Leave out empty plates, packaging and decoration.
+        List a cooked dish once, by its own name, and leave out what it is made of. Name each food as it is eaten, such as "cooked rice".
         Judge weights from the size of the plate, cutlery and glasses.
         """).mention
     }
@@ -91,7 +100,8 @@ enum MealReader {
 
     static func message(for error: any Error) -> String {
         if case Failure.unavailable = error { return "Apple Intelligence isn’t ready. Try again later." }
-        return "That couldn’t be read. Try again, or use other words."
+        if case Failure.unclearPicture = error { return "That picture is too blurry." }
+        return "That couldn’t be read. Try again."
     }
 
     /// The kind of error only, because its details can quote the description.
@@ -172,4 +182,43 @@ struct ReadNutrition {
         guard protein + carbs + fat + alcohol <= 100 else { return [:] }
         return [.calories: 4 * protein + 4 * carbs + 9 * fat + 7 * alcohol, .protein: protein, .carbs: carbs, .fat: fat]
     }
+}
+
+@available(iOS 26.0, *)
+@Generable
+struct ReadSubject {
+    @Guide(description: "What the picture shows, in a few words. The name of the dish when it has one")
+    let subject: String
+    @Guide(description: "Whether any food or drink can be seen. False for an empty plate or a picture of something else")
+    let showsFood: Bool
+    @Guide(description: "Whether the picture is sharp enough to recognise what is in it. False for a blurred picture")
+    let isSharp: Bool
+}
+
+@available(iOS 26.0, *)
+@Generable
+struct ReadPicture {
+    @Guide(description: "Each food and drink in the picture", .maximumCount(15))
+    let foods: [ReadPictureFood]
+
+    var mention: MealMention { MealMention(foods: foods.compactMap(\.mention)) }
+}
+
+@available(iOS 26.0, *)
+@Generable
+struct ReadPictureFood {
+    @Guide(description: "The food or dish, without numbers, sizes or units")
+    let name: String
+    @Guide(description: "How many of the unit can be seen, such as 2 for two sausages")
+    let quantity: Double
+    @Guide(description: "What the quantity counts. whole when foods are only counted", .anyOf(ReadFood.units))
+    let unit: String
+    @Guide(description: """
+    The typical weight in grams of one unit. An egg is 50, a sausage 60, a rasher of bacon 25, a slice of bread 35, half a tomato 50, a biscuit 15, \
+    a piece of sushi 30, a piece of fruit 130, a burger 220, a main dish such as a curry or pasta with its sauce 350, a piece of meat or fish 150, \
+    cooked rice 180, a side dish or vegetables 100, chips 150, a bag of crisps 30, grated cheese 15, a cup of coffee 200, a glass 250
+    """)
+    let gramsEach: Double
+
+    var mention: FoodMention? { ReadFood(name: name, quantity: quantity, unit: unit, gramsEach: gramsEach).mention }
 }
