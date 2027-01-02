@@ -21,8 +21,9 @@ enum MealReader {
     static func read(_ text: String) async throws -> MealMention {
         guard #available(iOS 26.0, *) else { throw Failure.unavailable }
         return try await respond(to: "Description: \(text.prefix(longestText))", as: ReadMeal.self, instructions: """
-        You list the foods and drinks that someone says they had. Use the words of the description, and keep brand names.
-        List each one once. Never add a food that is not in the description. The list is empty when no food is mentioned.
+        You list the foods and drinks that someone says they had. Copy each name from the description, with its brand.
+        List each one once, and leave out what they did not have. Never add a food that is not in the description.
+        The list is empty only when no food or drink is mentioned.
         Keep a dish together as one food. Split foods that are only served together.
         """).mention
     }
@@ -93,15 +94,16 @@ struct ReadMeal {
 @available(iOS 26.0, *)
 @Generable
 struct ReadFood {
-    @Guide(description: "The food in the words of the description, without its amount")
+    @Guide(description: "The food in the words of the description, without numbers, sizes or units in front of it")
     let name: String
-    @Guide(description: "How many of the unit, such as 2 for two slices or 0.5 for half a cup. 1 when no amount is given")
+    @Guide(description: "How many of the unit, such as 2 for two slices, 3 for three eggs or 0.5 for half of something. 1 when no amount is given")
     let quantity: Double
     @Guide(description: "What the quantity counts. whole when foods are only counted", .anyOf(ReadFood.units))
     let unit: String
     @Guide(description: """
-    The typical weight in grams of one unit. An egg is 50, a slice of bread 35, a biscuit 15, butter for one slice 7, a burger 220, \
-    a bag of crisps 30, a mug or glass 250, a side dish 100, a bowl or plate 350
+    The typical weight in grams of one unit. An egg is 50, a slice of bread 35, a biscuit 15, a bread roll or crumpet 60, a naan 90, butter 10, \
+    a piece of fruit 130, a burger 220, a main dish such as a curry 350, a side dish or vegetables 100, fries 115, \
+    a bag of crisps 30, a handful 30, a teaspoon 5, a tablespoon 15, a cup 200, a mug or glass 250, a bowl or plate 350
     """)
     let gramsEach: Double
 
