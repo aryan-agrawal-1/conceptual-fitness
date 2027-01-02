@@ -92,8 +92,9 @@ struct DescribeFoodPage: View {
                             link("Search instead", action: search)
                         }
                         .paddedPanel(16, cornerRadius: 22)
+                        .id("result")
                     case .done where showsItems:
-                        foods.id("foods")
+                        foods.id("result")
                     case .waiting, .done:
                         EmptyView()
                     }
@@ -102,7 +103,8 @@ struct DescribeFoodPage: View {
             }
             .onChange(of: log.phase) { _, phase in
                 // At large text sizes the description fills the screen.
-                if phase == .done, typeSize.isAccessibilitySize { withAnimation { page.scrollTo("foods", anchor: .top) } }
+                guard typeSize.isAccessibilitySize, phase != .waiting, phase != .reading else { return }
+                withAnimation { page.scrollTo("result", anchor: .top) }
             }
         }
         .scrollDismissesKeyboard(.interactively)
