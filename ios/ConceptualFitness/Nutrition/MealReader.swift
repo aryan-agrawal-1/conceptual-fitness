@@ -182,8 +182,8 @@ struct ReadNutrition {
     var per100: [Nutrient: Double] {
         let solids = protein + carbs + fat + alcohol
         guard solids <= 100 else { return [:] }
-        // What is not water has to fit beside it.
-        let scale = solids > 0 ? min(1, (100 - water) / solids) : 1
+        // What is not water has to fit beside it, though the water can be wrong too.
+        let scale = solids > 0 ? max(0.5, min(1, (100 - water) / solids)) : 1
         let calories = 4 * protein + 4 * carbs + 9 * fat + 7 * alcohol
         return [.calories: calories, .protein: protein, .carbs: carbs, .fat: fat].mapValues { $0 * scale }
     }
