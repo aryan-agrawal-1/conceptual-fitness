@@ -3,17 +3,13 @@ import OSLog
 
 @MainActor
 protocol FoodHealthStore {
-    func askToSave(_ types: Set<HKSampleType>) async throws
+    func requestAuthorization(toShare: Set<HKSampleType>, read: Set<HKObjectType>) async throws
     func canSave(_ type: HKSampleType) -> Bool
     func save(_ object: HKObject) async throws
     func deleteObjects(of type: HKSampleType, log id: String) async throws
 }
 
 extension HKHealthStore: FoodHealthStore {
-    func askToSave(_ types: Set<HKSampleType>) async throws {
-        try await requestAuthorization(toShare: types, read: [])
-    }
-
     func canSave(_ type: HKSampleType) -> Bool { authorizationStatus(for: type) == .sharingAuthorized }
 
     func deleteObjects(of type: HKSampleType, log id: String) async throws {
@@ -34,6 +30,7 @@ final class AppleHealthFood {
 
     static let foodTypes = AppleHealthCatalog.nutrients.map { HKQuantityType($0.identifier) }
     static let waterType = HKQuantityType(.dietaryWater)
+    static let saveTypes = Set<HKSampleType>(foodTypes + [waterType])
 
     private let store: FoodHealthStore
     private let defaults: UserDefaults
@@ -63,11 +60,12 @@ final class AppleHealthFood {
         defaults.set(all, forKey: key("savedFood", userID))
     }
 
-    var hasPermission: Bool { (Self.foodTypes + [Self.waterType]).contains(where: store.canSave) }
+    var hasPermission: Bool { Self.saveTypes.contains(where: store.canSave) }
 
     /// False when nothing may be saved. Apple Health only asks the first time.
+    /// Asking to save without also asking to read makes it forget that reading was allowed, and the other way round.
     func askForPermission() async throws -> Bool {
-        try await store.askToSave(Set(Self.foodTypes + [Self.waterType]))
+        try await store.requestAuthorization(toShare: Self.saveTypes, read: AppleHealthCatalog.nutritionReadTypes)
         return hasPermission
     }
 
@@ -93,13 +91,13 @@ final class AppleHealthFood {
     }
 
     private func save(_ snapshot: NutritionSnapshot, userID: String) async {
-        guard let since = since(userID) else { return }
+        guard let since = since(userID), hasPermission else { return }
         let saved = saved(userID)
         do {
-            for (id, log) in snapshot.food where needsSaving(log, since: since, saved: saved) {
+            for (id, log) in snapshot.food where needsSaving(log, since: since, saved: saved) && canSave(log) {
                 try await replace(id, with: food(log), edit: log.mutationId, userID)
             }
-            for (id, log) in snapshot.water where needsSaving(log, since: since, saved: saved) {
+            for (id, log) in snapshot.water where needsSaving(log, since: since, saved: saved) && store.canSave(Self.waterType) {
                 try await replace(id, with: water(log), edit: log.mutationId, userID)
             }
             for id in saved.keys where isGone(id, from: snapshot) {
@@ -115,6 +113,12 @@ final class AppleHealthFood {
         guard !log.deleted, !log.isImported, log.value != nil else { return false }
         guard let edit = saved[log.id] else { return JournalCoding.instant(log.editedAt) >= since }
         return edit != log.mutationId
+    }
+
+    /// A food waits while none of its amounts may be saved.
+    private func canSave(_ log: NutritionLog<FoodValue>) -> Bool {
+        let types = amounts(log).map { HKQuantityType($0.nutrient.identifier) }
+        return types.isEmpty || types.contains(where: store.canSave)
     }
 
     /// An entry that was never downloaded again after a reset is unknown, not deleted.
@@ -138,17 +142,24 @@ final class AppleHealthFood {
         setSaved(edit, for: id, userID)
     }
 
-    /// Nil when Apple Health has nothing to keep, such as a food with only a name.
-    func food(_ log: NutritionLog<FoodValue>) -> HKObject? {
-        guard let value = log.value else { return nil }
-        let time = JournalCoding.instant(value.loggedAt)
+    private func amounts(_ log: NutritionLog<FoodValue>) -> [(nutrient: AppleHealthType, amount: Double)] {
+        guard let value = log.value else { return [] }
         let amounts = [
             "calories_kcal": value.caloriesKcal, "protein_g": value.proteinG, "carbs_g": value.carbsG,
             "fat_g": value.fatG, "fiber_g": value.fiberG, "sugar_g": value.sugarG, "sodium_mg": value.sodiumMg,
         ]
-        let samples = AppleHealthCatalog.nutrients.compactMap { nutrient -> HKSample? in
+        return AppleHealthCatalog.nutrients.compactMap { nutrient in
+            (amounts[nutrient.name] ?? nil).map { (nutrient, $0) }
+        }
+    }
+
+    /// Nil when Apple Health has nothing to keep, such as a food with only a name.
+    func food(_ log: NutritionLog<FoodValue>) -> HKObject? {
+        guard let value = log.value else { return nil }
+        let time = JournalCoding.instant(value.loggedAt)
+        let samples = amounts(log).compactMap { nutrient, amount -> HKSample? in
             let type = HKQuantityType(nutrient.identifier)
-            guard let amount = amounts[nutrient.name] ?? nil, store.canSave(type) else { return nil }
+            guard store.canSave(type) else { return nil }
             return HKQuantitySample(
                 type: type, quantity: HKQuantity(unit: nutrient.unit, doubleValue: amount), start: time, end: time,
                 metadata: metadata(log, part: nutrient.name)

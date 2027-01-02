@@ -9,7 +9,9 @@ private final class FakeFoodHealthStore: FoodHealthStore {
     var failsToSave = false
     var saves = 0
 
-    func askToSave(_ types: Set<HKSampleType>) async throws {}
+    var asked: (save: Set<HKSampleType>, read: Set<HKObjectType>)?
+
+    func requestAuthorization(toShare: Set<HKSampleType>, read: Set<HKObjectType>) async throws { asked = (toShare, read) }
     func canSave(_ type: HKSampleType) -> Bool { !denied.contains(type) }
 
     func save(_ object: HKObject) async throws {
@@ -127,6 +129,43 @@ final class AppleHealthFoodTests: XCTestCase {
         XCTAssertEqual(store.foods, ["Soup"])
     }
 
+    func testSavingAndReadingAreAskedForTogether() async throws {
+        _ = try await health.askForPermission()
+
+        XCTAssertEqual(store.asked?.save, AppleHealthFood.saveTypes)
+        XCTAssertEqual(store.asked?.read, AppleHealthCatalog.nutritionReadTypes)
+    }
+
+    func testChangesMadeWithoutPermissionAreSavedOnceItIsBack() async {
+        health.turnOn(userID: user, now: .distantPast)
+        log("Soup", id: "a")
+        log("Bread", id: "b")
+        await save()
+
+        store.denied = AppleHealthFood.saveTypes
+        log("Stew", id: "a")
+        snapshot.edit(\.food, id: "b", value: nil)
+        log("Rice", id: "c")
+        await save()
+        XCTAssertEqual(store.foods, ["Bread", "Soup"])
+
+        store.denied = []
+        await save()
+        XCTAssertEqual(store.foods, ["Rice", "Stew"])
+    }
+
+    func testWaterWaitsWhileOnlyFoodMayBeSaved() async {
+        health.turnOn(userID: user, now: .distantPast)
+        snapshot.edit(\.water, id: "w", value: WaterValue(entryDate: "2026-12-20", loggedAt: "2026-12-20T12:30:00Z", amountMl: 250))
+        store.denied = [AppleHealthFood.waterType]
+        await save()
+        XCTAssertEqual(store.saves, 0)
+
+        store.denied = []
+        await save()
+        XCTAssertEqual(store.saves, 1)
+    }
+
     func testTurningItOffKeepsWhatWasSaved() async {
         health.turnOn(userID: user, now: .distantPast)
         log("Soup", id: "a")
@@ -214,7 +253,7 @@ final class NutritionSavingTests: XCTestCase {
     }
 
     func testAppleHealthStaysOffWithoutPermission() async {
-        healthStore.denied = Set(AppleHealthFood.foodTypes + [AppleHealthFood.waterType])
+        healthStore.denied = AppleHealthFood.saveTypes
         let saving = NutritionSaving(authStore: store, appleHealth: health) { nil }
 
         await saving.set(true, for: .appleWatch)

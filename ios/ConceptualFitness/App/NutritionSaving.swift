@@ -125,11 +125,8 @@ struct NutritionSavingSection: View {
                 ProgressView("Updating…")
             } else if let status = saving.status {
                 if status.needsPermission {
-                    Text(device == .fitbit
-                         ? "Google needs your permission to save food and water."
-                         : "Allow saving in Settings, Privacy & Security, Health, Conceptual Fitness.")
-                        .secondaryNote(.subheadline)
-                    if device == .fitbit { Button("Allow saving") { turnOnAgain() } }
+                    Text("\(platform) needs your permission to save food and water.").secondaryNote(.subheadline)
+                    Button("Allow saving") { turnOnAgain() }
                 } else if status.waiting > 0 {
                     Text(status.waiting == 1 ? "1 entry is waiting to save." : "\(status.waiting) entries are waiting to save.")
                         .secondaryNote(.subheadline)
