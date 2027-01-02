@@ -495,6 +495,10 @@ final class MealLogTests: XCTestCase {
         let scrambled = try await lookup(FoodMention(name: "scrambled eggs", quantity: 1, unit: "", grams: 50), text: "a plate of scrambled eggs")
         let scrambledGrams = try XCTUnwrap(scrambled.draft.amount.grams)
         XCTAssertEqual(scrambledGrams, 180)
+
+        let twoEggs = try await lookup(FoodMention(name: "eggs", quantity: 2, unit: "", grams: 100), text: "two eggs")
+        let twoEggsGrams = try XCTUnwrap(twoEggs.draft.amount.grams)
+        XCTAssertTrue((90...120).contains(twoEggsGrams), "two eggs grams=\(twoEggsGrams) match=\(twoEggs.match?.name ?? "")")
     }
 
     func testPhotoPostCheckScalesSplitMainDishAndDeduplicates() {

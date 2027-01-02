@@ -164,8 +164,14 @@ struct FoodRanking {
 
     func everyday(_ foods: [FoundFood]) -> [FoundFood] {
         sorted(foods) { food in
-            match(food).rawValue * 1000 + derivedPenalty(food) + extraWords(food)
+            match(food).rawValue * 1000 + derivedPenalty(food) + everydayPlainness(food)
         }
+    }
+
+    private func everydayPlainness(_ food: FoundFood) -> Int {
+        let name = food.name.lowercased()
+        if name.contains(/\bnfs\b|\bns as to\b/) { return -10 }
+        return extraWords(food)
     }
 
     /// Takes turns between the sources, starting with the better match, or the everyday food when they are equal.

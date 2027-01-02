@@ -10,7 +10,7 @@ final class LocalFoodDatabase {
     )
 
     private static let pageSize = 25
-    private static let candidateLimit = 120
+    private static let candidateLimit = 200
     private static let logger = Logger(subsystem: "ConceptualFitness", category: "FoodSearch")
     private let url: URL?
     private var handle: OpaquePointer?
@@ -46,7 +46,7 @@ final class LocalFoodDatabase {
         FROM foods_fts
         JOIN foods f ON f.id = foods_fts.rowid
         WHERE foods_fts MATCH ?
-        ORDER BY bm25(foods_fts), f.source
+        ORDER BY CASE WHEN f.name LIKE '%NFS%' OR f.name LIKE '%NS as to%' THEN 0 ELSE 1 END, bm25(foods_fts), f.source
         LIMIT ?
         """
         var statement: OpaquePointer?
