@@ -22,6 +22,8 @@ struct MealItem: Identifiable {
         food.origin = origin
         // The plain name is easier to find again than "Rice, white, cooked, NFS".
         food.name = mention.title
+        // A brand that was said is in the name already, and one that was not said would be wrong.
+        food.brand = nil
         draft = FoundFoodDraft(food)
         self.match = match
         measure()
@@ -130,7 +132,9 @@ struct MealFinder {
         await look(in: .usda, for: listed) { $0.readyToEat($1) }
         // The USDA leaves these words out of many names, and the search needs every word.
         await look(in: .usda, for: FoodRanking.withoutPreparation(listed)) { $0.readyToEat($1) }
-        await look(in: .openFoodFacts, for: name) { $0.packaged($1) }
+        // A plain food must not turn into some packaged one because the USDA could not be asked.
+        let needsBrand = result.failed
+        await look(in: .openFoodFacts, for: name) { $0.packaged($1, needsBrand: needsBrand) }
         if let best = result.foods.first { result.foods[0] = await detailed(best) }
         return result
     }

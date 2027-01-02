@@ -90,6 +90,22 @@ final class FoodMentionTests: XCTestCase {
         XCTAssertEqual(counted, [FoodMention(name: "eggs", quantity: 2, grams: 100)])
     }
 
+    func testCountsTheModelMissesComeFromTheDescription() {
+        let yoghurt = MealMention(foods: [FoodMention(name: "yoghurt", unit: "cup", grams: 200)]).checked(against: "1/2 cup of yoghurt").foods[0]
+        XCTAssertEqual([yoghurt.quantity, yoghurt.grams], [0.5, 100])
+        XCTAssertEqual(checked("a couple of glasses of wine", "wine").foods.first?.quantity, 2)
+        let sushi = MealMention(foods: [FoodMention(name: "sushi", unit: "plate", grams: 350)]).checked(against: "about 8 pieces of sushi").foods[0]
+        XCTAssertEqual([sushi.quantity, sushi.grams], [8, 350])
+        XCTAssertEqual(sushi.unit, "piece")
+    }
+
+    func testAPieceFarFromTheGuessIsNotTrusted() {
+        let broccoli = usda(6, "Broccoli, raw", portions: [.init(name: "1 piece", grams: 10)])
+        let (amount, isGuess) = FoodMention(name: "broccoli", unit: "serving", grams: 100).amount(of: broccoli)
+        XCTAssertEqual(amount.grams, isGuess ? 100 : 10)
+        XCTAssertTrue(isGuess)
+    }
+
     func testWeightsComeFromTheDescription() {
         let meal = checked("150g grilled chicken breast, rice and 1.5 oz cheese", "grilled chicken breast", "rice", "cheese").foods
         XCTAssertEqual(meal.map { $0.statedGrams() }, [150, nil, 1.5 * 28.35])
@@ -134,6 +150,9 @@ final class MealRankingTests: XCTestCase {
         let bar = FoundFood(id: .openFoodFacts(barcode: "2"), name: "Chocolate barista bar", brand: "Acme", per100: [:])
         XCTAssertEqual(FoodRanking("oatly barista").packaged([barista]), [barista])
         XCTAssertEqual(FoodRanking("barista").packaged([bar]), [])
+        let rice = FoundFood(id: .openFoodFacts(barcode: "3"), name: "Rice", brand: "Acme", per100: [:])
+        XCTAssertEqual(FoodRanking("rice").packaged([rice]), [rice])
+        XCTAssertEqual(FoodRanking("rice").packaged([rice], needsBrand: true), [])
     }
 
     func testWordsAboutPreparationAreLeftOutOnce() {
