@@ -25,6 +25,8 @@ struct MealItem: Identifiable {
         food.origin = origin
         // The plain name is easier to find again than "Rice, white, cooked, NFS".
         food.name = mention.title
+        // A brand that was said is in the name already, and one that was not said would be wrong.
+        food.brand = nil
         draft = FoundFoodDraft(food)
         self.match = match
         measure()
@@ -71,7 +73,8 @@ struct MealFinder {
     private static let logger = Logger(subsystem: "ConceptualFitness", category: "MealLog")
 
     func find(_ input: MealInput) async throws -> Found {
-        let meal = try await read(input)
+        var meal = try await read(input)
+        if case .text(let text) = input { meal = meal.checked(against: text) }
         return try await lookUp(meal, origin: input.origin)
     }
 
@@ -149,14 +152,13 @@ struct MealFinder {
             }
         }
         let name = String(mention.name.prefix(100))
-        if let brand = mention.brand {
-            await look(in: .openFoodFacts, for: String("\(brand) \(name)".prefix(100))) { $0.fitting($1) }
-        } else {
-            await look(in: .usda, for: name) { $0.readyToEat($1) }
-            // Many lists leave these words out, and the search needs every word.
-            await look(in: .usda, for: FoodRanking.withoutPreparation(name)) { $0.readyToEat($1) }
-            await look(in: .openFoodFacts, for: name) { $0.startingWith($1) }
-        }
+        let listed = FoodRanking.usdaName(name)
+        await look(in: .usda, for: listed) { $0.readyToEat($1) }
+        // The USDA leaves these words out of many names, and the search needs every word.
+        await look(in: .usda, for: FoodRanking.withoutPreparation(listed)) { $0.readyToEat($1) }
+        // A plain food must not turn into some packaged one because the USDA could not be asked.
+        let needsBrand = result.failed
+        await look(in: .openFoodFacts, for: name) { $0.packaged($1, needsBrand: needsBrand) }
         if let best = result.foods.first { result.foods[0] = await detailed(best) }
         return result
     }

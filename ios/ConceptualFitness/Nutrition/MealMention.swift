@@ -3,7 +3,6 @@ import Foundation
 /// A food someone said they had, before it is looked up.
 struct FoodMention: Equatable, Sendable {
     var name: String
-    var brand: String?
     var quantity = 1.0
     /// What the quantity counts, such as "slice" or "g". Empty when whole foods are counted.
     var unit = ""
@@ -28,14 +27,159 @@ struct MealMention: Equatable, Sendable {
     var foods: [FoodMention]
     var meal: Meal?
 
-    /// Keeps a meal only when the description names one, because the model likes to fill it in.
-    func trustingMeal(in text: String) -> MealMention {
-        let namesMeal = text.lowercased().contains(/\b(breakfast|brunch|lunch|dinner|supper|tea ?time|snack)/)
-        return namesMeal ? self : MealMention(foods: foods)
+    /// Checks what the model read against the description, because it can invent foods, lose weights and guess the meal.
+    func checked(against text: String) -> MealMention {
+        let said = MealText(text)
+        var meal = MealMention(foods: foods.filter { said.mentions($0.name) }, meal: said.namesMeal ? meal : nil)
+        for index in meal.foods.indices { meal.foods[index].takeAmountFromName() }
+        // A weight that nobody said is no more than a guess.
+        for index in meal.foods.indices where ["g", "ml", "oz"].contains(meal.foods[index].unit) {
+            meal.foods[index].quantity = 1
+            meal.foods[index].unit = "serving"
+            meal.foods[index].grams = nil
+        }
+        for (weight, index) in said.weights(of: meal.foods.map(\.name)) {
+            meal.foods[index].quantity = weight.quantity
+            meal.foods[index].unit = weight.unit
+        }
+        for (count, index) in said.counts(of: meal.foods.map(\.name)) where meal.foods[index].statedGrams() == nil || count.unit == nil {
+            meal.foods[index].take(count)
+        }
+        return meal
+    }
+}
+
+/// The plain facts in a description that need no model.
+struct MealText {
+    struct Weight: Equatable {
+        let quantity: Double
+        let unit: String
+    }
+
+    /// An amount the model often misses. The unit is nil when it only says how many.
+    struct Count: Equatable {
+        let quantity: Double
+        var unit: String?
+    }
+
+    private struct Part {
+        let words: [String]
+        let weight: Weight?
+        let count: Count?
+    }
+
+    private let parts: [Part]
+    let namesMeal: Bool
+
+    init(_ text: String) {
+        let text = text.lowercased()
+        namesMeal = text.contains(/\b(breakfast|brunch|lunch|dinner|supper|snack)/)
+            && !text.contains(/\b(skip\w*|miss\w*|no|without) (breakfast|brunch|lunch|dinner|supper)/)
+        parts = text.split(separator: /[,;\n]\s|\b(?:and|with|then|plus)\b/).map { part in
+            let weight = part.firstMatch(
+                of: /(?:(\d+) ?[x×] ?)?(\d+(?:[.,]\d+)?) ?(kg|kilos?|g|grams?|grammes?|ml|millilit(?:re|er)s?|cl|l|lit(?:re|er)s?|fl oz|oz|ounces?|lbs?|pounds?)\b/
+            ).flatMap { match -> Weight? in
+                guard let size = Double(match.2.replacing(",", with: ".")), size > 0 else { return nil }
+                return Weight(quantity: size * (match.1.flatMap { Double($0) } ?? 1), unit: String(match.3))
+            }
+            return Part(words: FoodRanking.words(String(part)), weight: weight, count: weight == nil ? Self.count(in: part) : nil)
+        }
+    }
+
+    private static func count(in part: Substring) -> Count? {
+        if let match = part.firstMatch(of: /(?:(\d+) )?\b(\d)\/(\d)\b/), let top = Double(match.2), let bottom = Double(match.3), bottom > 0 {
+            return Count(quantity: (match.1.flatMap { Double($0) } ?? 0) + top / bottom)
+        }
+        if part.contains(/\bcouple\b/) { return Count(quantity: 2) }
+        if let match = part.firstMatch(of: /\b(\d+) pieces?\b/), let pieces = Double(match.1), pieces > 0 {
+            return Count(quantity: pieces, unit: "piece")
+        }
+        return nil
+    }
+
+    func mentions(_ food: String) -> Bool { parts.contains { matches(food, in: $0) > 0 } }
+
+    /// Each weight goes to the food that is named next to it.
+    func weights(of foods: [String]) -> [(weight: Weight, food: Int)] { assign(\.weight, to: foods).map { ($0.0, $0.1) } }
+
+    func counts(of foods: [String]) -> [(count: Count, food: Int)] { assign(\.count, to: foods).map { ($0.0, $0.1) } }
+
+    private func assign<Amount>(_ amount: KeyPath<Part, Amount?>, to foods: [String]) -> [(Amount, Int)] {
+        var left = Set(foods.indices)
+        return parts.compactMap { part in
+            guard let amount = part[keyPath: amount],
+                  let best = left.sorted().max(by: { matches(foods[$0], in: part) < matches(foods[$1], in: part) }),
+                  matches(foods[best], in: part) > 0
+            else { return nil }
+            left.remove(best)
+            return (amount, best)
+        }
+    }
+
+    private func matches(_ food: String, in part: Part) -> Int {
+        Set(FoodRanking.words(food)).subtracting(FoodRanking.preparationWords).count { word in
+            part.words.contains { Self.isSame($0, word) }
+        }
+    }
+
+    /// Allows for typing mistakes, and for short forms such as "spag".
+    private static func isSame(_ first: String, _ second: String) -> Bool {
+        if first == second { return true }
+        guard min(first.count, second.count) >= 4 else { return false }
+        return first.hasPrefix(second) || second.hasPrefix(first)
+            || (min(first.count, second.count) >= 5 && distance(Array(first), Array(second)) <= 2)
+    }
+
+    private static func distance(_ first: [Character], _ second: [Character]) -> Int {
+        var row = Array(0...second.count)
+        for (i, a) in first.enumerated() {
+            var corner = row[0]
+            row[0] = i + 1
+            for (j, b) in second.enumerated() {
+                let above = row[j + 1]
+                row[j + 1] = min(above + 1, row[j] + 1, corner + (a == b ? 0 : 1))
+                corner = above
+            }
+        }
+        return row[second.count]
     }
 }
 
 extension FoodMention {
+    private static let numbers: [String: Double] = [
+        "a": 1, "an": 1, "of": 1, "half": 0.5, "one": 1, "two": 2, "couple": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+        "seven": 7, "eight": 8, "nine": 9, "ten": 10, "dozen": 12
+    ]
+    private static let sizes: Set<String> = ["small", "medium", "large"]
+
+    fileprivate mutating func take(_ count: MealText.Count) {
+        if let unit = count.unit, unit != self.unit {
+            // The guessed weight was for all the pieces together.
+            self.unit = unit
+        } else {
+            grams = grams.map { $0 / quantity * count.quantity }
+        }
+        quantity = count.quantity
+    }
+
+    fileprivate mutating func takeAmountFromName() {
+        var words = name.split(whereSeparator: \.isWhitespace).map(String.init)
+        var amount: Double?
+        while words.count > 1, words[1].lowercased() != "fat",
+              let number = Self.numbers[words[0].lowercased()] ?? Double(words[0]), number > 0 {
+            amount = (amount ?? 1) * number
+            words.removeFirst()
+        }
+        if words.count > 1, Self.sizes.contains(words[0].lowercased()), ["", "piece"].contains(unit) {
+            unit = words.removeFirst().lowercased()
+        }
+        name = words.joined(separator: " ")
+        if let amount, quantity == 1 {
+            quantity = amount
+            grams = grams.map { $0 * amount }
+        }
+    }
+
     /// Units that are always the same weight. Millilitres count as grams, as they do for drinks measured by weight.
     private static let weights: [String: Double] = [
         "g": 1, "gram": 1, "gramme": 1, "kg": 1000, "kilo": 1000, "kilogram": 1000, "mg": 0.001,
@@ -71,11 +215,21 @@ extension FoodMention {
             weigh(stated)
             return (amount, false)
         }
+        if case .estimate = food.id, let portion = food.portions.first {
+            amount.portion = portion
+            amount.text = ProfileInput.number(quantity)
+            return (amount, true)
+        }
         if let portion = portion(in: food) {
             // A portion can already be several, as in "10 fries".
             let size = Self.count(in: portion.name)
             amount.portion = portion
             amount.text = ProfileInput.number((quantity / size * 100).rounded() / 100)
+            // A piece can be a floret or a whole head, so the guess decides when they are far apart.
+            if isVague, let grams, let listed = amount.grams, grams > 0, max(grams / listed, listed / grams) > 4 {
+                weigh(grams)
+                return (amount, true)
+            }
             return (amount, false)
         }
         if let grams, grams > 0 {
@@ -84,6 +238,8 @@ extension FoodMention {
         }
         return (amount, true)
     }
+
+    private var isVague: Bool { ["", "piece", "serving"].contains(unitWords.joined(separator: " ")) }
 
     private func portion(in food: FoundFood) -> FoundFood.Portion? {
         let wanted = Set(unitWords)
@@ -113,8 +269,8 @@ extension FoodMention {
         let isWeight = statedGrams() != nil
         let each = grams.flatMap { quantity > 0 && $0 > 0 ? $0 / quantity : nil }
         let portions = isWeight ? [] : each.map { grams in
-            [FoundFood.Portion(name: unit.isEmpty ? "1 whole" : "1 \(unit)", grams: grams)]
+            [FoundFood.Portion(name: unit.isEmpty ? "1 portion" : "1 \(unit)", grams: grams)]
         } ?? []
-        return FoundFood(id: .estimate(UUID()), name: title, brand: brand, per100: per100, portions: portions, origin: origin)
+        return FoundFood(id: .estimate(UUID()), name: title, per100: per100, portions: portions, origin: origin)
     }
 }

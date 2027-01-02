@@ -65,39 +65,45 @@ struct DescribeFoodPage: View {
     private var showsItems: Bool { log.phase == .done && description == readText }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                input
-                if canReadPhotos, log.phase != .reading, description.isEmpty, log.items.isEmpty { photoButtons }
-                switch log.phase {
-                case .reading:
-                    if let photo {
-                        Image(decorative: photo.image, scale: 1)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: 260)
-                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        ScrollViewReader { page in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    input
+                    if canReadPhotos, log.phase != .reading, description.isEmpty, log.items.isEmpty { photoButtons }
+                    switch log.phase {
+                    case .reading:
+                        if let photo {
+                            Image(decorative: photo.image, scale: 1)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: .infinity, maxHeight: 260)
+                                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        }
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Finding your foods").secondaryInk(.body)
+                        }
+                        .padding(.horizontal, 4)
+                        .accessibilityElement(children: .combine)
+                    case .failed(let message):
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(message).secondaryInk(.subheadline)
+                            if canReadPhotos, readText.isEmpty { link("Describe it instead") { focus = .description } }
+                            link("Search instead", action: search)
+                        }
+                        .paddedPanel(16, cornerRadius: 22)
+                    case .done where showsItems:
+                        foods.id("foods")
+                    case .waiting, .done:
+                        EmptyView()
                     }
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("Finding your foods").secondaryInk(.body)
-                    }
-                    .padding(.horizontal, 4)
-                    .accessibilityElement(children: .combine)
-                case .failed(let message):
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(message).secondaryInk(.subheadline)
-                        if canReadPhotos, readText.isEmpty { link("Describe it instead") { focus = .description } }
-                        link("Search instead", action: search)
-                    }
-                    .paddedPanel(16, cornerRadius: 22)
-                case .done where showsItems:
-                    foods
-                case .waiting, .done:
-                    EmptyView()
                 }
+                .padding(16)
             }
-            .padding(16)
+            .onChange(of: log.phase) { _, phase in
+                // At large text sizes the description fills the screen.
+                if phase == .done, typeSize.isAccessibilitySize { withAnimation { page.scrollTo("foods", anchor: .top) } }
+            }
         }
         .scrollDismissesKeyboard(.interactively)
         .background { AppBackground() }
@@ -325,7 +331,12 @@ struct DescribeFoodPage: View {
             if !item.others.isEmpty || !item.isEstimate {
                 Section("Use instead") {
                     ForEach(item.others) { other in
-                        Button(other.loggedName) { log.replace(item, with: other) }
+                        Button { log.replace(item, with: other) } label: {
+                            Text(other.loggedName)
+                            if !hidesNumbers, let energy = Nutrient.calories.text(other.per100[.calories]) {
+                                Text("\(energy) per 100 \(other.unit)")
+                            }
+                        }
                     }
                     if !item.isEstimate { Button("An estimate", systemImage: "sparkles") { log.replace(item, with: nil) } }
                 }
