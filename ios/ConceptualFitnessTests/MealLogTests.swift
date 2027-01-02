@@ -158,6 +158,11 @@ final class MealRankingTests: XCTestCase {
         let rice = FoundFood(id: .openFoodFacts(barcode: "3"), name: "Rice", brand: "Acme", per100: [:])
         XCTAssertEqual(FoodRanking("rice").packaged([rice]), [rice])
         XCTAssertEqual(FoodRanking("rice").packaged([rice], needsBrand: true), [])
+        let riceBrand = FoundFood(id: .openFoodFacts(barcode: "9"), name: "Rice", brand: "Al Waza Rice", per100: [:])
+        XCTAssertEqual(FoodRanking("rice").packaged([riceBrand], needsBrand: true), [])
+        XCTAssertEqual(FoodRanking("al waza rice").packaged([riceBrand], needsBrand: true), [riceBrand])
+        let cola = FoundFood(id: .openFoodFacts(barcode: "10"), name: "Coca-Cola", brand: "Coca-Cola, Coke", per100: [:])
+        XCTAssertEqual(FoodRanking("coca cola").packaged([cola], needsBrand: true), [cola])
     }
 
     func testWordsAboutPreparationAreLeftOutOnce() {
@@ -267,6 +272,20 @@ final class MealLogTests: XCTestCase {
 
     private func photo() throws -> MealPhoto {
         try XCTUnwrap(MealPhoto(UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { _ in }))
+    }
+
+    func testAPartThatWasPassedOverIsReadAgain() async throws {
+        var read: [String] = []
+        let finder = MealFinder(
+            read: { input in
+                if case .text(let text) = input { read.append(text) }
+                return MealMention(foods: read.count == 1 ? [FoodMention(name: "sandwich")] : [FoodMention(name: "orange juice"), FoodMention(name: "apple")])
+            },
+            estimate: { _ in [:] }, search: { _, _ in [] }, details: { $0 }
+        )
+        let found = try await finder.find(.text("For lunch, a sandwich and an orange juice, but no cake"))
+        XCTAssertEqual(read, ["For lunch, a sandwich and an orange juice, but no cake", "an orange juice"])
+        XCTAssertEqual(found.items.map(\.mention.name), ["sandwich", "orange juice"])
     }
 
     func testAFailedEstimateLeavesAmountsUnknown() async throws {

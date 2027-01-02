@@ -63,6 +63,7 @@ struct MealText {
     }
 
     private struct Part {
+        let text: String
         let words: [String]
         let weight: Weight?
         let count: Count?
@@ -85,7 +86,7 @@ struct MealText {
                 guard let size = Double(match.2.replacing(",", with: ".")), size > 0 else { return nil }
                 return Weight(quantity: size * (match.1.flatMap { Double($0) } ?? 1), unit: String(match.3))
             }
-            return Part(words: FoodRanking.words(String(part)), weight: weight, count: weight == nil ? Self.count(in: part) : nil)
+            return Part(text: part.trimmingCharacters(in: .whitespacesAndNewlines), words: FoodRanking.words(String(part)), weight: weight, count: weight == nil ? Self.count(in: part) : nil)
         }
     }
 
@@ -98,6 +99,21 @@ struct MealText {
             return Count(quantity: pieces, unit: "piece")
         }
         return nil
+    }
+
+    private static let wordsWithoutFood: Set<String> = [
+        "a", "an", "the", "i", "had", "have", "ate", "just", "for", "my", "at", "in", "on", "as", "of", "some", "after", "before", "later",
+        "today", "yesterday", "morning", "afternoon", "evening", "night", "home", "work", "gym",
+        "breakfast", "brunch", "lunch", "dinner", "supper", "snack"
+    ]
+
+    /// The parts that none of these foods came from, or nil when nothing was passed over.
+    func missed(by foods: [String]) -> String? {
+        let missed = parts.filter { part in
+            !foods.contains { matches($0, in: part) > 0 } && !Self.wordsWithoutFood.isSuperset(of: part.words)
+                && !part.text.contains(/\b(no|not|without|skip\w*|miss\w*)\b|n['’]t\b/)
+        }
+        return missed.isEmpty ? nil : missed.map(\.text).joined(separator: ", ")
     }
 
     func mentions(_ food: String) -> Bool { parts.contains { matches(food, in: $0) > 0 } }

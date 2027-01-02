@@ -8,7 +8,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.security import aware, decrypt_secret, utcnow
+from app.core.security import aware, utcnow
 from app.google_health.client import GoogleHealthClient
 from app.google_health.data_types import DATA_TYPE_SPECS, MVP_SYNC_DATA_TYPES
 from app.models import (
@@ -19,6 +19,7 @@ from app.models import (
     SyncStatus,
     User,
 )
+from app.services.google_access import GoogleAccessEndedError, google_access_token
 from app.services.scores import rebuild_derived_scores
 from app.services.source_sync import (
     SourceSync,
@@ -171,9 +172,7 @@ async def sync_google_health_range(
             raise RuntimeError("Google account is not connected")
 
         google_client = client or GoogleHealthClient()
-        token_payload = await google_client.refresh_access_token(decrypt_secret(account.encrypted_refresh_token))
-        access_token = token_payload["access_token"]
-        account.last_token_refresh_at = utcnow()
+        access_token = await google_access_token(session, account, google_client)
         account.last_error = None
         session.commit()
 
@@ -248,7 +247,7 @@ async def sync_google_health_range(
         )
     except Exception as exc:
         session.rollback()
-        if historical_cursor is None:
+        if historical_cursor is None and not isinstance(exc, GoogleAccessEndedError):
             account.last_error = type(exc).__name__
             session.commit()
         logger.warning("Sync failed (%s)", type(exc).__name__)

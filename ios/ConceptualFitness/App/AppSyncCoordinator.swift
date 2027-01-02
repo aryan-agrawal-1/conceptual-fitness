@@ -30,6 +30,7 @@ final class AppSyncCoordinator: ObservableObject {
     private let pollIntervalNanoseconds: UInt64 = 5_000_000_000
     private let maxPollAttempts = 120
     private let logger = Logger(subsystem: "ConceptualFitness", category: "Sync")
+    private static let accessEndedCode = "google_access_ended"
     private static let unreachableHistory = "Import progress couldn’t update. Check your connection and try again."
     private static let failedRefresh = "Health data refresh failed. Try again."
     private static let unreachableRefresh = "Health data couldn’t refresh. Check your connection and try again."
@@ -83,6 +84,20 @@ final class AppSyncCoordinator: ObservableObject {
         connection?.connectedDevice != nil
     }
 
+    var googleAccessEnded: Bool { connection?.status == .errored }
+
+    /// Google only says that access has ended when the server asks it for data, so the saved connection is behind.
+    private func refreshEndedConnection() async {
+        do {
+            guard let session = try await client.authStore?.refreshSession() else { return }
+            updateConnection(session.healthConnection)
+            if !googleAccessEnded { failureMessage = Self.failedRefresh }
+        } catch {
+            logFailure("Connection request", error)
+            failureMessage = Self.unreachableRefresh
+        }
+    }
+
     func updateConnection(_ value: HealthConnectionStatus) {
         let changed = value.activeDevice != connection?.activeDevice || value.status != connection?.status
         connection = value
@@ -119,6 +134,10 @@ final class AppSyncCoordinator: ObservableObject {
             publish(status.historicalBackfill, to: \.history)
             publish(true, to: \.historyLoaded)
             publish(nil, to: \.historyError)
+            if googleAccessEnded, status.googleAccessEnded == false,
+               let session = try? await client.authStore?.refreshSession() {
+                updateConnection(session.healthConnection)
+            }
             if let checkpoint = history?.checkpointAt, checkpoint != previousCheckpoint {
                 refreshToken += 1
             }
@@ -150,6 +169,8 @@ final class AppSyncCoordinator: ObservableObject {
         do {
             _ = try await client.retryHistoricalBackfill(source: source)
             await checkHistory()
+        } catch let error as HTTPResponseError where error.code == Self.accessEndedCode {
+            await refreshEndedConnection()
         } catch {
             historyError = "This source couldn’t restart. Check your connection and try again."
             logFailure("Historical retry", error)
@@ -252,6 +273,10 @@ final class AppSyncCoordinator: ObservableObject {
             if apply(lastSyncAt: current.lastSyncAt) {
                 refreshToken += 1
             }
+            if current.googleAccessEnded == true {
+                await refreshEndedConnection()
+                return
+            }
             if current.isRunning {
                 await pollUntilFinished()
                 return
@@ -272,6 +297,8 @@ final class AppSyncCoordinator: ObservableObject {
             }
         } catch let error as URLError where error.code == .timedOut {
             await pollUntilFinished()
+        } catch let error as HTTPResponseError where error.code == Self.accessEndedCode {
+            await refreshEndedConnection()
         } catch {
             logFailure("Sync request", error)
             failureMessage = Self.unreachableRefresh
@@ -331,6 +358,10 @@ final class AppSyncCoordinator: ObservableObject {
             do {
                 let status = try await client.currentSyncStatus()
                 apply(lastSyncAt: status.lastSyncAt)
+                if status.googleAccessEnded == true {
+                    await refreshEndedConnection()
+                    return
+                }
                 if !status.isRunning {
                     refreshToken += 1
                     failureMessage = status.hasFailure ? Self.failedRefresh : nil

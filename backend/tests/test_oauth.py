@@ -168,21 +168,26 @@ async def test_connect_creates_health_connection_for_google_user(session, google
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [ConnectionStatus.disconnected, ConnectionStatus.errored])
 async def test_reconnecting_the_same_health_account_reuses_the_connection(
-    session, google_user
+    session, google_user, status
 ) -> None:
     user = google_user()
     first = await connect(session, user.id, FakeGoogleClient())
     connection = session.get(HealthConnection, first.connection_id)
-    connection.status = ConnectionStatus.disconnected
+    connection.status = status
+    connection.last_error = "google_access_ended"
     session.commit()
+    client = FakeGoogleClient(refresh_token="second-token")
 
-    second = await connect(session, user.id, FakeGoogleClient(refresh_token="second-token"))
+    second = await connect(session, user.id, client)
 
     assert second.connection_id == first.connection_id
     assert len(session.scalars(select(HealthConnection)).all()) == 1
     session.refresh(connection)
     assert connection.status == ConnectionStatus.connected
+    assert connection.last_error is None
+    assert client.revoked == []
     assert decrypt_secret(connection.encrypted_refresh_token) == "second-token"
 
 

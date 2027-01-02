@@ -26,6 +26,7 @@ from app.services.sync import (
     sync_google_health_range,
     sync_window_from_cursors,
 )
+from app.services.google_access import GOOGLE_ACCESS_ENDED, GoogleAccessEndedError
 from app.services.oauth import GOOGLE_HEALTH_PROVIDER
 from app.tasks.sync import enqueue_historical_backfill
 from app.services.health_dates import get_or_create_profile, local_date_for_profile
@@ -69,6 +70,8 @@ def current_sync(session: DbSession, user: CurrentUser) -> dict[str, object]:
     except SyncAlreadyRunningError:
         session.refresh(account)
         return {**_current_status_payload(session, account, cursors), "status": "already_running"}
+    except GoogleAccessEndedError as exc:
+        raise _access_ended() from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Health data refresh failed") from exc
     session.refresh(account)
@@ -136,6 +139,8 @@ async def manual_sync(
             end=end_date,
             data_types=requested_types,
         )
+    except GoogleAccessEndedError as exc:
+        raise _access_ended() from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"connection_id": result.connection_id, **_result_payload(result)}
@@ -188,6 +193,12 @@ def _is_required_failure(cursor: SyncCursor) -> bool:
 def _require_google_connection(account: HealthConnection) -> None:
     if account.provider != GOOGLE_HEALTH_PROVIDER:
         raise HTTPException(status_code=409, detail={"code": "device_upload_connection"})
+    if account.status == ConnectionStatus.errored:
+        raise _access_ended()
+
+
+def _access_ended() -> HTTPException:
+    return HTTPException(status_code=409, detail={"code": GOOGLE_ACCESS_ENDED})
 
 
 def _current_connected_account(session: DbSession, user_id: str) -> HealthConnection:
@@ -195,7 +206,7 @@ def _current_connected_account(session: DbSession, user_id: str) -> HealthConnec
         select(HealthConnection)
         .where(
             HealthConnection.user_id == user_id,
-            HealthConnection.status == ConnectionStatus.connected,
+            HealthConnection.status != ConnectionStatus.disconnected,
         )
         .order_by(HealthConnection.connected_at.desc())
     )
@@ -246,6 +257,7 @@ def _current_status_payload(
             )
     return {
         "account_id": account.id,
+        "google_access_ended": account.status == ConnectionStatus.errored,
         "is_running": account_has_running_sync(account),
         "is_fresh": is_account_sync_fresh(session, account),
         "has_failure": account.last_error is not None or any(map(_is_required_failure, cursors)),

@@ -269,7 +269,7 @@ struct DashboardView: View {
 
             switch loadState {
             case .loaded(let data):
-                DailyBriefCard(data: data, isSyncing: syncCoordinator.isSyncing || syncCoordinator.importResumesAt != nil, isStale: dashboardFailureMessage != nil || syncCoordinator.failureMessage != nil)
+                DailyBriefCard(data: data, isSyncing: syncCoordinator.isSyncing || syncCoordinator.importResumesAt != nil, isStale: dashboardFailureMessage != nil || syncCoordinator.failureMessage != nil || syncCoordinator.googleAccessEnded)
             case .loading:
                 DailyBriefSkeleton()
             case .failed:
@@ -423,8 +423,7 @@ struct DashboardView: View {
     private var lastSyncedTitle: String {
         if syncCoordinator.isSyncing { return "Syncing" }
         if syncCoordinator.importResumesAt != nil { return "Importing" }
-        let syncedAt = loadedData?.lastSyncAt ?? syncCoordinator.lastSyncAt
-        return "Synced \(syncedAt.map(DashboardFormatters.lastSyncedTime.string) ?? "--:--")"
+        return DashboardFormatters.lastSynced(loadedData?.lastSyncAt ?? syncCoordinator.lastSyncAt)
     }
 }
 

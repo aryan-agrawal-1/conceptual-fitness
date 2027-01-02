@@ -72,9 +72,24 @@ struct MealFinder {
     let details: @MainActor (FoundFood) async throws -> FoundFood
     private static let logger = Logger(subsystem: "ConceptualFitness", category: "MealLog")
 
+    /// Asks once more about any part the model passed over.
+    private func readAll(_ text: String) async throws -> MealMention {
+        var meal = try await read(.text(text)).checked(against: text)
+        guard !meal.foods.isEmpty, let missed = MealText(text).missed(by: meal.foods.map(\.name)) else { return meal }
+        do {
+            meal.foods += try await read(.text(missed)).checked(against: missed).foods
+        } catch {
+            // The foods that were read are still worth showing.
+            try Task.checkCancellation()
+        }
+        return meal
+    }
+
     func find(_ input: MealInput) async throws -> Found {
-        var meal = try await read(input)
-        if case .text(let text) = input { meal = meal.checked(against: text) }
+        let meal = switch input {
+        case .text(let text): try await readAll(text)
+        case .photo: try await read(input)
+        }
         return try await lookUp(meal, origin: input.origin)
     }
 
