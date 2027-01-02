@@ -86,10 +86,10 @@ final class NutritionSaving: ObservableObject {
             // The server needs to know, so that these entries don’t count twice if Google sends them back.
             _ = try await send(true)
             appleHealth.turnOn(userID: userID)
-            await appleHealth.saveWaiting()
+            await appleHealth.saveWaiting(userID: userID)
         } else {
-            appleHealth.turnOff(userID: userID)
             _ = try await send(false)
+            appleHealth.turnOff(userID: userID)
         }
         status = NutritionSavingStatus(enabled: enabled)
     }

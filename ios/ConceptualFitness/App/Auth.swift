@@ -262,6 +262,7 @@ final class AuthStore: ObservableObject {
         }
         clearCredentials()
         AppleHealthSync.shared.disable()
+        AppleHealthFood.shared.reset()
         state = .signedOut
     }
 

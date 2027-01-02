@@ -32,10 +32,15 @@ final class AppleHealthFood {
     static let waterType = HKQuantityType(.dietaryWater)
     static let saveTypes = Set<HKSampleType>(foodTypes + [waterType])
 
+    private enum Kind: String {
+        case food = "savedFood"
+        case water = "savedWater"
+    }
+
     private let store: FoodHealthStore
     private let defaults: UserDefaults
     private let logger = Logger(subsystem: "ConceptualFitness", category: "AppleHealthFood")
-    private var latest: NutritionSnapshot?
+    private var latest: (snapshot: NutritionSnapshot, userID: String)?
     private var lastSeen: (snapshot: NutritionSnapshot, userID: String)?
     private var worker: Task<Void, Never>?
 
@@ -50,15 +55,14 @@ final class AppleHealthFood {
 
     private func since(_ userID: String) -> Date? { defaults.object(forKey: key("savesFoodSince", userID)) as? Date }
 
-    /// The edit each entry had when it was saved, by id. Empty while an entry is only partly saved.
-    private func saved(_ userID: String) -> [String: String] {
-        defaults.dictionary(forKey: key("savedFood", userID)) as? [String: String] ?? [:]
+    private func saved(_ kind: Kind, _ userID: String) -> [String: String] {
+        defaults.dictionary(forKey: key(kind.rawValue, userID)) as? [String: String] ?? [:]
     }
 
-    private func setSaved(_ edit: String?, for id: String, _ userID: String) {
-        var all = saved(userID)
+    private func setSaved(_ edit: String?, for id: String, _ kind: Kind, _ userID: String) {
+        var all = saved(kind, userID)
         all[id] = edit
-        defaults.set(all, forKey: key("savedFood", userID))
+        defaults.set(all, forKey: key(kind.rawValue, userID))
     }
 
     var hasPermission: Bool { Self.saveTypes.contains(where: store.canSave) }
@@ -76,20 +80,27 @@ final class AppleHealthFood {
 
     func turnOff(userID: String) { defaults.removeObject(forKey: key("savesFoodSince", userID)) }
 
+    func reset() {
+        lastSeen = nil
+        latest = nil
+    }
+
     /// Saves what was waiting for permission.
-    func saveWaiting() async {
-        if let lastSeen { await update(lastSeen.snapshot, userID: lastSeen.userID) }
+    func saveWaiting(userID: String) async {
+        if let lastSeen, lastSeen.userID == userID {
+            await update(lastSeen.snapshot, userID: userID)
+        }
     }
 
     func update(_ snapshot: NutritionSnapshot, userID: String) async {
         lastSeen = (snapshot, userID)
         guard isOn(userID: userID) else { return }
-        latest = snapshot
+        latest = (snapshot, userID)
         if worker == nil {
             worker = Task {
                 while let next = latest {
                     latest = nil
-                    await save(next, userID: userID)
+                    await save(next.snapshot, userID: next.userID)
                 }
                 worker = nil
             }
@@ -99,16 +110,24 @@ final class AppleHealthFood {
 
     private func save(_ snapshot: NutritionSnapshot, userID: String) async {
         guard let since = since(userID), hasPermission else { return }
-        let saved = saved(userID)
+        let savedFood = saved(.food, userID)
+        let savedWater = saved(.water, userID)
         do {
-            for (id, log) in snapshot.food where needsSaving(log, since: since, saved: saved) && canSave(log) {
-                try await replace(id, with: food(log), edit: log.mutationId, userID)
+            for (id, log) in snapshot.food where needsSaving(log, since: since, saved: savedFood) && canSave(log) {
+                try await replace(id, kind: .food, with: food(log), edit: log.mutationId, userID)
             }
-            for (id, log) in snapshot.water where needsSaving(log, since: since, saved: saved) && store.canSave(Self.waterType) {
-                try await replace(id, with: water(log), edit: log.mutationId, userID)
+            for (id, log) in snapshot.water where needsSaving(log, since: since, saved: savedWater) && store.canSave(Self.waterType) {
+                try await replace(id, kind: .water, with: water(log), edit: log.mutationId, userID)
             }
-            for id in saved.keys where isGone(id, from: snapshot) {
-                try await replace(id, with: nil, edit: nil, userID)
+            if canDelete(.food) {
+                for id in savedFood.keys where isGone(id, from: snapshot.food, synced: snapshot.hasSynced) {
+                    try await replace(id, kind: .food, with: nil, edit: nil, userID)
+                }
+            }
+            if canDelete(.water) {
+                for id in savedWater.keys where isGone(id, from: snapshot.water, synced: snapshot.hasSynced) {
+                    try await replace(id, kind: .water, with: nil, edit: nil, userID)
+                }
             }
         } catch {
             // Apple Health can't be changed while the phone is locked. The next change or opening the app tries again.
@@ -128,25 +147,37 @@ final class AppleHealthFood {
         return amounts.isEmpty || amounts.contains { store.canSave($0.type) }
     }
 
-    /// An entry that was never downloaded again after a reset is unknown, not deleted.
-    private func isGone(_ id: String, from snapshot: NutritionSnapshot) -> Bool {
-        if let isDeleted = snapshot.food[id]?.deleted ?? snapshot.water[id]?.deleted { return isDeleted }
-        return snapshot.hasSynced
+    private func canDelete(_ kind: Kind) -> Bool {
+        switch kind {
+        case .food: Self.foodTypes.contains(where: store.canSave)
+        case .water: store.canSave(Self.waterType)
+        }
     }
 
-    private func replace(_ id: String, with object: HKObject?, edit: String?, _ userID: String) async throws {
-        if saved(userID)[id] != nil {
-            setSaved("", for: id, userID)
-            // The food goes first, because its nutrients belong to it.
-            for type in [HKCorrelationType(.food)] + Self.foodTypes + [Self.waterType]
-            where type is HKCorrelationType ? Self.foodTypes.contains(where: store.canSave) : store.canSave(type) {
+    private func deleteTypes(_ kind: Kind) -> [HKSampleType] {
+        switch kind {
+        case .food: [HKCorrelationType(.food)] + Self.foodTypes
+        case .water: [Self.waterType]
+        }
+    }
+
+    /// An entry that was never downloaded again after a reset is unknown, not deleted.
+    private func isGone<Value>(_ id: String, from logs: [String: NutritionLog<Value>], synced: Bool) -> Bool {
+        logs[id]?.deleted ?? synced
+    }
+
+    private func replace(_ id: String, kind: Kind, with object: HKObject?, edit: String?, _ userID: String) async throws {
+        if saved(kind, userID)[id] != nil {
+            setSaved("", for: id, kind, userID)
+            for type in deleteTypes(kind)
+            where type is HKCorrelationType ? canDelete(.food) : store.canSave(type) {
                 try await store.deleteObjects(of: type, log: id)
             }
         } else {
-            setSaved("", for: id, userID)
+            setSaved("", for: id, kind, userID)
         }
         if let object { try await store.save(object) }
-        setSaved(edit, for: id, userID)
+        setSaved(edit, for: id, kind, userID)
     }
 
     private func amounts(_ log: NutritionLog<FoodValue>) -> [(name: String, type: HKQuantityType, quantity: HKQuantity)] {

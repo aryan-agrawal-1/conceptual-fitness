@@ -177,6 +177,37 @@ final class AppleHealthFoodTests: XCTestCase {
 
         XCTAssertEqual(store.foods, ["Soup"])
     }
+
+    func testWaterDeletionWaitsWhileWaterPermissionIsRevoked() async {
+        health.turnOn(userID: user, now: .distantPast)
+        log("Soup", id: "a")
+        snapshot.edit(\.water, id: "w", value: WaterValue(entryDate: "2026-12-20", loggedAt: "2026-12-20T12:30:00Z", amountMl: 250))
+        await save()
+        XCTAssertEqual(store.objects.count, 2)
+
+        store.denied = [AppleHealthFood.waterType]
+        snapshot.water["w"] = nil
+        await save()
+        XCTAssertEqual(store.objects.count, 2)
+
+        store.denied = []
+        await save()
+        XCTAssertEqual(store.objects.count, 1)
+        XCTAssertEqual(store.foods, ["Soup"])
+    }
+
+    func testSaveWaitingIgnoresAnotherUsersSnapshot() async {
+        health.turnOn(userID: "user-a", now: .distantPast)
+        log("Soup", id: "a")
+        store.denied = AppleHealthFood.saveTypes
+        await health.update(snapshot, userID: "user-a")
+
+        store.denied = []
+        health.turnOn(userID: "user-b", now: .distantPast)
+        await health.saveWaiting(userID: "user-b")
+
+        XCTAssertTrue(store.objects.isEmpty)
+    }
 }
 
 @MainActor
@@ -274,5 +305,18 @@ final class NutritionSavingTests: XCTestCase {
 
         XCTAssertFalse(health.isOn(userID: "preview"))
         XCTAssertEqual(AuthStubProtocol.count(path), 0)
+    }
+
+    func testAppleHealthStaysOnWhenTurningOffFailsOnServer() async {
+        health.turnOn(userID: "preview", now: .distantPast)
+        let saving = NutritionSaving(authStore: store, appleHealth: health) { nil }
+        await saving.load(.appleWatch)
+        AuthStubProtocol.respond(to: "POST \(path)", status: 503, body: "{}")
+
+        await saving.set(false, for: .appleWatch)
+
+        XCTAssertTrue(health.isOn(userID: "preview"))
+        XCTAssertEqual(saving.status?.enabled, true)
+        XCTAssertNotNil(saving.message)
     }
 }
