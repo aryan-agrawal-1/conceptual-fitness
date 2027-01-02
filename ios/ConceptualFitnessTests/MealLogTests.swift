@@ -223,6 +223,20 @@ final class MealLogTests: XCTestCase {
         XCTAssertEqual(found.items.map(\.isEstimate), [true])
     }
 
+    func testAPartThatWasPassedOverIsReadAgain() async throws {
+        var read: [String] = []
+        let finder = MealFinder(
+            read: { text in
+                read.append(text)
+                return MealMention(foods: read.count == 1 ? [FoodMention(name: "sandwich")] : [FoodMention(name: "orange juice"), FoodMention(name: "apple")])
+            },
+            estimate: { _ in [:] }, search: { _, _ in [] }, details: { $0 }
+        )
+        let found = try await finder.find("For lunch, a sandwich and an orange juice, but no cake")
+        XCTAssertEqual(read, ["For lunch, a sandwich and an orange juice, but no cake", "an orange juice"])
+        XCTAssertEqual(found.items.map(\.mention.name), ["sandwich", "orange juice"])
+    }
+
     func testAFailedEstimateLeavesAmountsUnknown() async throws {
         let item = try await finder([FoodMention(name: "pho", grams: 400)], estimateError: MealReader.Failure.unavailable).find("pho").items.first
         XCTAssertEqual(item?.draft.text(.calories), "")
