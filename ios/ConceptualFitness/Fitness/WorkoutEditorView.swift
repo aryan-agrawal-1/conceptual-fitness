@@ -237,10 +237,8 @@ private struct ExerciseLogCard: View, Equatable {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(exercise.name)
                         .font(.body.weight(.semibold))
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .secondaryInk(.footnote)
-                    }
+                    Text(subtitle)
+                        .secondaryInk(.footnote)
                 }
                 Spacer()
                 Menu {
@@ -342,10 +340,23 @@ private struct ExerciseLogCard: View, Equatable {
     }
 
     private var subtitle: String {
-        [exercise.primaryMuscles.first, exercise.equipment]
+        let parts = [exercise.primaryMuscles.first, exercise.equipment]
             .compactMap { $0?.replacingOccurrences(of: "_", with: " ").capitalized }
             .filter { !$0.isEmpty }
-            .joined(separator: " · ")
+        return parts.isEmpty ? schemaDescription : parts.joined(separator: " · ")
+    }
+
+    private var schemaDescription: String {
+        let reps = exercise.isUnilateral ? "Reps per side" : "Reps"
+        switch exercise.measurementSchema {
+        case "assisted_reps": return "\(reps) · assistance in \(units.massSymbol)"
+        case "bodyweight_reps": return "\(reps) · optional added load"
+        case "duration": return "Timed hold"
+        case "duration_load": return "Time · load"
+        case "carry", "cardio": return "Distance · time"
+        default:
+            return exercise.recordsPerImplement ? "\(reps) · \(units.massSymbol) per dumbbell" : "\(reps) · total load"
+        }
     }
 
     private var loadHeader: String {

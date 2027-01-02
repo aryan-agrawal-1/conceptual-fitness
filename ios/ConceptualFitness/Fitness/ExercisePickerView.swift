@@ -366,6 +366,11 @@ private struct CustomExerciseSheet: View {
                     }
                     if recordsReps {
                         Toggle("Performed per side", isOn: $isUnilateral)
+                        if isUnilateral {
+                            Text("Enter the reps completed on one side. Each set represents both sides.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Section {

@@ -259,9 +259,14 @@ struct OnboardingView: View {
                 errorMessage = nil
             }
         }
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { cards }.fixedSize(horizontal: false, vertical: true)
-            VStack(spacing: 12) { cards }
+        return VStack(spacing: 14) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { cards }.fixedSize(horizontal: false, vertical: true)
+                VStack(spacing: 12) { cards }
+            }
+            Text("You can change this later in Profile.")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.65))
         }
     }
 

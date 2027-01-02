@@ -62,7 +62,7 @@ enum OnboardingStep {
         case .birthday: "Age sets your heart-rate zones."
         case .sex: "Sets how heart-rate effort counts toward Strain."
         case .weight: "The load for bodyweight exercises in Strain."
-        case .device: "Scores come from your device."
+        case .device: "We use its readings to work out your scores."
         }
     }
 
