@@ -12,7 +12,7 @@ from app.services.behaviour_analysis import (
 from app.services.behaviour_map import BEHAVIOUR_MAP_V1, OUTCOMES
 from app.services.behaviour_safety import (
     FAVOURABLE_LIMITATIONS, GENERAL_NOTE, MEDICATION_LIMITATION, SAFETY_VERSION,
-    SENSITIVE_INPUTS, category_for, held_back_text, note_for,
+    SENSITIVE_INPUTS, UNRATED_CATEGORIES, category_for, held_back_text, note_for,
 )
 
 
@@ -190,7 +190,7 @@ def impact_for(row, state, effects):
 def benefit_label(row, state, benefit):
     if state == "neutral":
         return "none"
-    if category_for(row.input_id) == "medication":
+    if category_for(row.input_id) in UNRATED_CATEGORIES:
         return "unrated"
     return "helps" if benefit > 0 else "hurts"
 

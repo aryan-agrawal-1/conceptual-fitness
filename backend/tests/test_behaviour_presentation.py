@@ -7,6 +7,8 @@ from types import SimpleNamespace
 from app.services.behaviour_analysis import PairResult, capped_after_seen
 from app.services.behaviour_map import Pair
 from app.services.behaviour_presentation import present
+from app.services.behaviour_safety import SAFETY_NOTES, SENSITIVE_INPUTS
+from tests.nutrition_language import assert_safe_nutrition_text
 
 
 RUN = SimpleNamespace(window_start=date(2026, 8, 3), window_end=date(2026, 10, 31), tracking_day=45)
@@ -134,6 +136,20 @@ def test_medication_results_are_shown_with_wording_that_never_suggests_changing_
     short = finding(row(input_id="usual_medication", stage="counts",
                         suppression_reason="exposure_days_below_minimum", exposed_days=3, estimates=[]))
     assert "without" not in short["needs"] and "more days with your usual medication" not in short["needs"]
+
+
+def test_nutrition_results_carry_the_reviewed_note_and_are_never_rated(monkeypatch):
+    monkeypatch.setitem(SENSITIVE_INPUTS, "logged_calories", "nutrition")
+    for change in (25.0, -25.0):
+        logged = row(input_id="logged_calories", estimates=[estimate("yes", change, 6.0, outcome_mean=420.0)])
+        story = present([logged], RUN, {}, frozenset())["stories"][0]
+        result = story["findings"][0]
+        assert result["state"] == "early_signal"
+        assert result["impact"]["benefit"] == "unrated"
+        assert story["safety_note"] == SAFETY_NOTES["nutrition"]
+        assert_safe_nutrition_text(story["safety_note"], result["summary"], *result["limitations"])
+    assert "Do not eat less because of it." in SAFETY_NOTES["nutrition"]
+    assert "talk to a doctor" in SAFETY_NOTES["nutrition"]
 
 
 def test_every_sensitive_category_gets_a_fixed_note_and_others_get_none():

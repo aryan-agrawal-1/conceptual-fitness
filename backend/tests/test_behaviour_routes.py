@@ -101,7 +101,7 @@ def test_patterns_endpoint_states_holds_and_hides_turned_off_inputs(
     medication_story = next(story for story in body["stories"] if story["input_id"] == "usual_medication")
     assert "Do not start, stop or change a medication" in medication_story["safety_note"]
     assert body["run"]["algorithm_version"] == "behaviour_engine_v3"
-    assert body["run"]["safety_version"] == "behaviour_safety_v1"
+    assert body["run"]["safety_version"] == "behaviour_safety_v2"
     alcohol = next(story for story in body["stories"] if story["input_id"] == "alcohol")
     assert alcohol["state"] in ("early_signal", "possible") and alcohol["unseen"] is True
     assert body["new_findings"] >= 1

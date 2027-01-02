@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 
-SAFETY_VERSION = "behaviour_safety_v1"
+SAFETY_VERSION = "behaviour_safety_v2"
 NOT_ADVICE = "This is an observation from your own logs, not medical advice."
 URGENT_HELP = "If you feel seriously unwell, contact a doctor or emergency services."
 SENSITIVE_INPUTS = dict(
@@ -23,7 +23,10 @@ SAFETY_NOTES = dict(
     reproductive=f"{NOT_ADVICE} Cycle-related changes vary between people and from month to month. "
                  "Talk to a doctor about any symptoms that worry you.",
     substance=NOT_ADVICE,
+    nutrition=f"{NOT_ADVICE} It covers only what you logged, and some amounts are estimates. "
+              "Do not eat less because of it. If thoughts about food or eating are worrying you, talk to a doctor.",
 )
+UNRATED_CATEGORIES = ("medication", "nutrition")
 SUBSTANCE_NOUNS = dict(alcohol="drank", nicotine="used nicotine")
 FAVOURABLE_LIMITATIONS = dict(
     alcohol="People often drink on days that are already going well. This passed extra checks for that, "
