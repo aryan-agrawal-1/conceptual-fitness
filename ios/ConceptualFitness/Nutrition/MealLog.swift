@@ -228,7 +228,7 @@ final class MealLog: ObservableObject {
     /// Stops unfinished work. Foods that were already found stay.
     func stop() {
         work?.cancel()
-        if phase == .reading { phase = .waiting }
+        if phase == .reading { phase = items.isEmpty ? .waiting : .done }
     }
 
     func clear() {
