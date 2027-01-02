@@ -485,10 +485,13 @@ def _same_entry_from_elsewhere(session: Session, row: NutritionRow) -> str | Non
 def _is_same_entry(row: NutritionRow, other: NutritionRow) -> bool:
     if isinstance(row, WaterLog):
         return abs(row.amount_ml - other.amount_ml) <= COPY_AMOUNT_TOLERANCE
-    if _plain_name(row.name) != _plain_name(other.name):
+    same_name = _plain_name(row.name) == _plain_name(other.name) or (
+        other.origin != IMPORTED and other.name is None and _plain_name(row.name) == "food"
+    )
+    if not same_name:
         return False
     if row.calories_kcal is None or other.calories_kcal is None:
-        return row.name is not None and row.calories_kcal == other.calories_kcal
+        return other.name is not None and row.calories_kcal == other.calories_kcal
     return abs(row.calories_kcal - other.calories_kcal) <= COPY_AMOUNT_TOLERANCE
 
 

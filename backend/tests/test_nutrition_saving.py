@@ -383,3 +383,20 @@ async def test_unconfirmed_retry_ignores_healthkit_points(session, client, conne
     assert healthkit_name in google.points
 
 
+@pytest.mark.asyncio
+async def test_unnamed_food_saved_to_google_does_not_double_count_from_apple_health(
+    session, client, connection, google, monkeypatch
+):
+    monkeypatch.setattr("app.api.routes.device_uploads.enqueue_score_rebuild", lambda *args: True)
+    lunch = food(name=None, logged_at=NOON, calories_kcal=320)
+    sync(client, food=[lunch])
+    await save_waiting_nutrition(session, connection)
+    assert client.post("/connections/apple-health").status_code == 200
+    echo = apple_sample(
+        "ECHO-UNNAMED", app="com.fitbit.FitbitMobile", at=NOON, metadata={"HKFoodType": "Food"},
+        nutrients={"calories_kcal": 320},
+    )
+    batch = {"data_type": FOOD, "phase": "current", "range_start": "2026-12-07", "range_end": "2026-12-20",
+             "samples": [echo], "deleted_ids": [], "final": True}
+    assert client.post("/ingest/apple-health/batches", json=batch).status_code == 200
+    assert day_of(client)["totals"]["calories_kcal"] == 320
