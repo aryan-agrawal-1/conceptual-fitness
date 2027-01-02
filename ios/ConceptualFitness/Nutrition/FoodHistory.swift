@@ -69,6 +69,16 @@ struct FoodHistory {
         let words = Self.plain(query).split(whereSeparator: \.isWhitespace)
         return foods.filter { food in words.allSatisfy { food.words.contains($0) } }.map(\.value)
     }
+
+    func exactMatch(for query: String) -> [FoodValue] {
+        let target = FoodRanking.words(query)
+        guard !target.isEmpty else { return [] }
+        return foods.compactMap { food -> FoodValue? in
+            guard !food.value.isEstimate, food.value.caloriesKcal != nil else { return nil }
+            guard let name = food.value.name, FoodRanking.words(name) == target else { return nil }
+            return food.value
+        }
+    }
 }
 
 extension Meal {

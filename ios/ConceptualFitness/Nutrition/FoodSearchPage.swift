@@ -104,7 +104,7 @@ struct FoodSearchPage: View {
 }
 
 /// The credit that the Open Database License asks for wherever the data is shown.
-private struct OpenFoodFactsCredit: View {
+struct OpenFoodFactsCredit: View {
     var source = "From"
     let link: URL
 
@@ -166,7 +166,7 @@ private struct AllFoodsSection: View {
 
     private var credits: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Everyday foods are from USDA FoodData Central.")
+            Text("Everyday foods are from USDA FoodData Central and UK CoFID (Open Government Licence).")
             OpenFoodFactsCredit(source: "Packaged foods are from", link: OpenFoodFacts.website)
         }
     }
@@ -227,9 +227,10 @@ private struct FoundFoodRow: View {
 
     private var kind: String {
         switch food.id {
-        case .usda: "Everyday"
+        case .usda, .cofid: "Everyday"
         case .openFoodFacts: food.brand ?? "Packaged"
         case .label: "From a label"
+        case .estimate: "Estimate"
         case .logged: "Logged before"
         }
     }
@@ -337,6 +338,61 @@ struct FoundFoodDraft {
     }
 }
 
+/// A number of portions, or a weight, with the choice between them.
+struct FoodAmountField<Field: Hashable>: View {
+    let food: FoundFood
+    @Binding var amount: FoodAmount
+    let focus: FocusState<Field?>.Binding
+    let field: Field
+    var font = Font.system(.title, design: .rounded, weight: .bold)
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            TextField("0", text: $amount.text)
+                .font(font)
+                .foregroundStyle(HealthTheme.ink)
+                .keyboardType(.decimalPad)
+                .focused(focus, equals: field)
+                .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 90, minHeight: 44)
+                .accessibilityLabel(amount.portion == nil ? "Amount in \(spokenUnit)" : "Number of portions")
+                .accessibilityIdentifier("foundFood.amount")
+            Menu {
+                Picker("Measure", selection: Binding(get: { amount.portion }, set: { amount.measure(in: $0) })) {
+                    ForEach(food.portions, id: \.self) { Text(label($0)).tag(Optional($0)) }
+                    if food.isWeighed { Text(food.unit).tag(FoundFood.Portion?.none) }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(amount.portion.map { "× \(label($0))" } ?? food.unit)
+                        .multilineTextAlignment(.leading)
+                    if canMeasure {
+                        Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).accessibilityHidden(true)
+                    }
+                }
+                .font(.body.weight(.semibold))
+                .foregroundStyle(HealthTheme.ink)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .disabled(!canMeasure)
+            .accessibilityLabel("Measure, \(amount.portion.map(label) ?? spokenUnit)")
+            .accessibilityIdentifier("foundFood.measure")
+        }
+    }
+
+    private var spokenUnit: String { food.unit == "ml" ? "millilitres" : "grams" }
+
+    private var canMeasure: Bool { food.isWeighed && !food.portions.isEmpty }
+
+    private func label(_ portion: FoundFood.Portion) -> String {
+        guard food.isWeighed else { return portion.name }
+        return "\(portion.name) (\(ProfileInput.number((portion.grams * 10).rounded() / 10)) \(food.unit))"
+    }
+}
+
 /// Where any food is checked and changed, whether it is about to be added or was logged already.
 struct FoundFoodPage<Extra: View>: View {
     private enum Field: Hashable {
@@ -351,6 +407,8 @@ struct FoundFoodPage<Extra: View>: View {
     let saveTitle: String?
     /// Takes the food and its origin, and returns what went wrong, or nil when it was saved.
     let save: (FoodDraft, String) -> String?
+    /// Takes the corrected food instead of saving it.
+    var done: ((FoundFoodDraft) -> Void)?
     let extra: Extra
     @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -373,6 +431,20 @@ struct FoundFoodPage<Extra: View>: View {
         _isLoading = State(initialValue: food.lacksDetails)
     }
 
+    /// For one food of a meal that is not added yet. The meal and time belong to all of them.
+    init(draft: FoundFoodDraft, catalogue: FoodCatalogue, moment: LogMoment, done: @escaping (FoundFoodDraft) -> Void)
+    where Extra == EmptyView {
+        self.catalogue = catalogue
+        _moment = .constant(moment)
+        chooseMeal = { _ in }
+        saveTitle = "Done"
+        save = { _, _ in nil }
+        self.done = done
+        extra = EmptyView()
+        _draft = State(initialValue: draft)
+        _isLoading = State(initialValue: false)
+    }
+
     private var food: FoundFood { draft.food }
     private var amount: FoodAmount { draft.amount }
     private var problem: String? { draft.problem }
@@ -391,7 +463,11 @@ struct FoundFoodPage<Extra: View>: View {
                         if let brand = food.brand { Text(brand).secondaryInk(.body) }
                     }
                     .padding(.horizontal, 4)
-                    amountPanel.id(Field.amount)
+                    FoodAmountField(food: food, amount: $draft.amount, focus: $focus, field: .amount)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .panelSurface()
+                        .id(Field.amount)
                     if isLoading {
                         HStack(spacing: 8) {
                             ProgressView()
@@ -411,7 +487,7 @@ struct FoundFoodPage<Extra: View>: View {
                     }
                     // Numbers stay hidden while adding, but someone who opens their own food came to change it.
                     if !hidesNumbers || !food.isWeighed { nutrients }
-                    when
+                    if done == nil { when }
                     extra
                     credit.secondaryInk(.footnote).padding(.horizontal, 4)
                 }
@@ -424,7 +500,10 @@ struct FoundFoodPage<Extra: View>: View {
                     if let message = failure ?? problem {
                         Text(message).secondaryInk(.footnote).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
                     }
-                    Button { failure = draft.value(meal: moment.meal).flatMap { save($0, food.origin) } } label: {
+                    Button {
+                        if let done { return done(draft) }
+                        failure = draft.value(meal: moment.meal).flatMap { save($0, food.origin) }
+                    } label: {
                         PrimaryActionLabel(title: saveTitle ?? "Add to \(moment.meal.phrase)")
                     }
                     .buttonStyle(.pressScale)
@@ -458,54 +537,6 @@ struct FoundFoodPage<Extra: View>: View {
             loadFailed = true
             isLoading = false
         }
-    }
-
-    private var amountPanel: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
-            TextField("0", text: $draft.amount.text)
-                .font(.system(.title, design: .rounded, weight: .bold))
-                .foregroundStyle(HealthTheme.ink)
-                .keyboardType(.decimalPad)
-                .focused($focus, equals: .amount)
-                .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 90, minHeight: 44)
-                .accessibilityLabel(amount.portion == nil ? "Amount in \(spokenUnit)" : "Number of portions")
-                .accessibilityIdentifier("foundFood.amount")
-            Menu {
-                Picker("Measure", selection: Binding(get: { amount.portion }, set: { draft.amount.measure(in: $0) })) {
-                    ForEach(food.portions, id: \.self) { Text(label($0)).tag(Optional($0)) }
-                    if food.isWeighed { Text(food.unit).tag(FoundFood.Portion?.none) }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(amount.portion.map { "× \(label($0))" } ?? food.unit)
-                        .multilineTextAlignment(.leading)
-                    if canMeasure {
-                        Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).accessibilityHidden(true)
-                    }
-                }
-                .font(.body.weight(.semibold))
-                .foregroundStyle(HealthTheme.ink)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .disabled(!canMeasure)
-            .accessibilityLabel("Measure, \(amount.portion.map(label) ?? spokenUnit)")
-            .accessibilityIdentifier("foundFood.measure")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .panelSurface()
-    }
-
-    private var spokenUnit: String { food.unit == "ml" ? "millilitres" : "grams" }
-
-    private var canMeasure: Bool { food.isWeighed && !food.portions.isEmpty }
-
-    private func label(_ portion: FoundFood.Portion) -> String {
-        guard food.isWeighed else { return portion.name }
-        return "\(portion.name) (\(ProfileInput.number((portion.grams * 10).rounded() / 10)) \(food.unit))"
     }
 
     private var nutrients: some View {
@@ -576,6 +607,8 @@ struct FoundFoodPage<Extra: View>: View {
     @ViewBuilder private var credit: some View {
         switch food.id {
         case .usda: Text("From USDA FoodData Central")
+        case .cofid: Text("From UK CoFID (Open Government Licence)")
+        case .estimate: EstimateLabel()
         case .label, .logged: EmptyView()
         case .openFoodFacts(let barcode): OpenFoodFactsCredit(link: OpenFoodFacts.productPage(barcode))
         }

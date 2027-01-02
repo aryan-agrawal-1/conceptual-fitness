@@ -247,8 +247,9 @@ private struct ProfilePrivacyView: View {
                 Text("Your account stores imported health data, food and water, workouts, journal entries, scores and profile preferences. Food, water, daily briefs and unfinished workouts may also be stored on this device. Daily notes are encrypted on the server.")
             }
             Section("Food search and scanning") {
-                Text("Food searches go to your account’s server, which looks them up in USDA FoodData Central without saying who asked. They also go from this device straight to Open Food Facts, along with the barcode of any packaged food you open or scan, so Open Food Facts can see your IP address.")
+                Text("Everyday foods are looked up on this iPhone. Packaged food searches and scanned barcodes go from this device straight to Open Food Facts, which can see your IP address.")
                 Text("Pictures of nutrition labels are read on this iPhone and never kept or sent anywhere.")
+                Text("Descriptions of meals are read by Apple Intelligence on this iPhone. Only unmatched food names are searched on Open Food Facts.")
             }
             Section("Location") {
                 Text("Your location is used for local weather.")

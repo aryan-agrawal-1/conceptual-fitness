@@ -10,8 +10,11 @@ struct FoundFood: Hashable, Identifiable {
 
     enum ID: Hashable {
         case usda(Int)
+        case cofid(String)
         case openFoodFacts(barcode: String)
         case label(UUID)
+        /// Amounts the model on this device guessed.
+        case estimate(UUID)
         /// Something logged before, whose weight is not known.
         case logged
     }
@@ -25,6 +28,7 @@ struct FoundFood: Hashable, Identifiable {
     var unit = "g"
     /// How it was found, as the server names it.
     var origin = "manual"
+    var hasDetails = false
     /// False when the amounts are for the whole portion and its weight is unknown.
     var isWeighed: Bool { id != .logged }
 
@@ -37,9 +41,9 @@ struct FoundFood: Hashable, Identifiable {
     /// Searches leave out the portions. Foods that were scanned or logged arrive with everything that is known.
     var lacksDetails: Bool {
         switch id {
-        case .usda: true
+        case .usda: !hasDetails
         case .openFoodFacts: origin == "manual"
-        case .label, .logged: false
+        case .cofid, .label, .estimate, .logged: false
         }
     }
 
@@ -79,10 +83,12 @@ struct FoodCatalogue {
 
     private static let logger = Logger(subsystem: "ConceptualFitness", category: "FoodSearch")
     private let connection: InsightsConnection
+    private let local: LocalFoodDatabase?
     private let loadPublic: @MainActor (URLRequest) async throws -> Data
 
-    init(connection: InsightsConnection, loadPublic: (@MainActor (URLRequest) async throws -> Data)? = nil) {
+    init(connection: InsightsConnection, local: LocalFoodDatabase? = .bundled, loadPublic: (@MainActor (URLRequest) async throws -> Data)? = nil) {
         self.connection = connection
+        self.local = local
         self.loadPublic = loadPublic ?? OpenFoodFacts.load
     }
 
@@ -90,6 +96,9 @@ struct FoodCatalogue {
         try await logged("search", source) {
             switch source {
             case .usda:
+                if let local, local.isAvailable {
+                    return local.search(for: query, page: page)
+                }
                 let request = try connection.post("nutrition/foods/search", body: USDAFoods.Search(query: query, page: page))
                 return try USDAFoods.page(from: try await connection.perform(request))
             case .openFoodFacts:
@@ -105,15 +114,16 @@ struct FoodCatalogue {
     func details(of food: FoundFood) async throws -> FoundFood {
         switch food.id {
         case .usda(let id):
-            try await logged("lookup", .usda) {
+            guard food.lacksDetails else { return food }
+            return try await logged("lookup", .usda) {
                 let request = URLRequest(url: connection.url("nutrition/foods/\(id)"))
                 return try USDAFoods.food(from: try await connection.perform(request))
             }
         case .openFoodFacts(let barcode):
-            try await logged("lookup", .openFoodFacts) {
+            return try await logged("lookup", .openFoodFacts) {
                 try OpenFoodFacts.product(from: try await loadPublic(OpenFoodFacts.product(barcode)))
             }
-        case .label, .logged: food
+        case .cofid, .label, .estimate, .logged: return food
         }
     }
 
@@ -189,7 +199,8 @@ enum USDAFoods {
             let portions = (portions ?? []).map { FoundFood.Portion(name: Self.plain($0.name), grams: $0.grams) }
             return FoundFood(
                 id: .usda(id), name: name, per100: per100,
-                portions: PortionOrder(food: name, calories: per100[.calories]).sorted(portions)
+                portions: PortionOrder(food: name, calories: per100[.calories]).sorted(portions),
+                hasDetails: portions != nil
             )
         }
     }

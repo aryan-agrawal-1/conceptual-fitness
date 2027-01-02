@@ -5,6 +5,7 @@ private enum LogFoodStep: Hashable {
     case newFood(name: String)
     case edit(FoodValue)
     case found(FoundFood)
+    case describe
     case scan
     case label(NutritionLabel, name: String)
 }
@@ -24,6 +25,8 @@ struct LogFoodPage: View {
     @State private var showsDayBefore = false
     @State private var picksTime = false
     @State private var saveFailed = false
+    @State private var canDescribe = MealReader.isAvailable
+    @Environment(\.scenePhase) private var scenePhase
 
     init(store: NutritionStore, date: String) {
         self.store = store
@@ -66,6 +69,10 @@ struct LogFoodPage: View {
                     }
                 case .found(let food):
                     FoundFoodPage(food: food, catalogue: store.catalogue, moment: $moment, chooseMeal: choose) { saveNew($0, origin: $1) }
+                case .describe:
+                    DescribeFoodPage(catalogue: store.catalogue, history: history, moment: moment, chooseMeal: choose, save: saveOne, finish: finish) {
+                        path = [.search]
+                    }
                 case .scan:
                     FoodScanPage(catalogue: store.catalogue, open: { path.append(.found($0)) }, check: {
                         path.append(.label($0, name: $1))
@@ -77,6 +84,8 @@ struct LogFoodPage: View {
         }
         .tint(HealthTheme.ink)
         .onAppear { history = FoodHistory(store.days) }
+        // Apple Intelligence can be turned on or finish downloading while the app is open.
+        .onChange(of: scenePhase) { if scenePhase == .active { canDescribe = MealReader.isAvailable } }
     }
 
     // MARK: Header
@@ -288,23 +297,27 @@ struct LogFoodPage: View {
             }
             .accessibilityLabel("Search foods")
             .accessibilityIdentifier("logFood.search")
-            Button { path.append(.scan) } label: {
-                Image(systemName: "barcode.viewfinder")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(HealthTheme.ink)
-                    .frame(minWidth: 54, minHeight: 50)
-                    .panelSurface(cornerRadius: 25)
+            if canDescribe {
+                Button { path.append(.describe) } label: { shortcutIcon("text.bubble") }
+                    .accessibilityLabel("Describe food")
+                    .accessibilityIdentifier("logFood.describe")
             }
-            .accessibilityLabel("Scan a barcode or label")
-            .accessibilityIdentifier("logFood.scan")
+            Button { path.append(.scan) } label: { shortcutIcon("barcode.viewfinder") }
+                .accessibilityLabel("Scan a barcode or label")
+                .accessibilityIdentifier("logFood.scan")
             Button { path.append(.newFood(name: "")) } label: {
-                Label("New", systemImage: "square.and.pencil")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(HealthTheme.ink)
-                    .lineLimit(1)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 50)
-                    .panelSurface(cornerRadius: 25)
+                // Four buttons leave no room for the word.
+                if canDescribe {
+                    shortcutIcon("square.and.pencil")
+                } else {
+                    Label("New", systemImage: "square.and.pencil")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(HealthTheme.ink)
+                        .lineLimit(1)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 50)
+                        .panelSurface(cornerRadius: 25)
+                }
             }
             .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("New food")
@@ -315,6 +328,14 @@ struct LogFoodPage: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(HealthTheme.page)
+    }
+
+    private func shortcutIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.title3.weight(.semibold))
+            .foregroundStyle(HealthTheme.ink)
+            .frame(minWidth: 54, minHeight: 50)
+            .panelSurface(cornerRadius: 25)
     }
 
     // MARK: Saving
@@ -361,10 +382,18 @@ struct LogFoodPage: View {
     }
 
     private func saveNew(_ draft: FoodDraft, origin: String = "manual") -> String? {
-        guard add(draft.value(timezone: moment.timezone), origin: origin) else { return store.message }
+        if let failure = saveOne(draft, origin: origin) { return failure }
+        finish()
+        return nil
+    }
+
+    private func saveOne(_ draft: FoodDraft, origin: String) -> String? {
+        add(draft.value(timezone: moment.timezone), origin: origin) ? nil : store.message
+    }
+
+    private func finish() {
         history = FoodHistory(store.days)
         path = []
-        return nil
     }
 
     private func addedLogs(_ food: FoodValue) -> [NutritionLog<FoodValue>] {
