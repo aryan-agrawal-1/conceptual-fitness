@@ -28,13 +28,24 @@ enum MealReader {
         """).mention
     }
 
+    static func ingredients(of food: FoodMention) async throws -> [IngredientEstimate] {
+        guard #available(iOS 26.0, *) else { throw Failure.unavailable }
+        return try await respond(to: "Dish: \(food.name)", as: ReadIngredients.self, instructions: """
+        Break a dish into 2 to 5 simple everyday ingredients with approximate cooked weights in grams for one normal serving.
+        Use plain ingredient names such as "chicken breast", "tomato sauce", "cooked white rice", "butter", "cream", "bread", "cheese".
+        Leave the list empty if it is already a single simple ingredient or not a food.
+        """).items
+    }
+
     static func estimate(_ food: FoodMention) async throws -> [Nutrient: Double] {
         guard #available(iOS 26.0, *) else { throw Failure.unavailable }
         return try await respond(to: "Food: \(food.name)", as: ReadNutrition.self, instructions: """
         You estimate what 100 g of a food holds as it is eaten. Most cooked dishes and drinks are mostly water.
         Typical values for 100 g:
         Fried bacon: water 30, protein 34, carbs 1, fat 35, alcohol 0
+        Cheddar cheese: water 37, protein 25, carbs 1, fat 33, alcohol 0
         Bread: water 38, protein 9, carbs 48, fat 3, alcohol 0
+        Baked beans: water 73, protein 5, carbs 16, fat 1, alcohol 0
         Beef stew: water 77, protein 8, carbs 7, fat 5, alcohol 0
         Milk: water 89, protein 3, carbs 5, fat 3, alcohol 0
         Macaroni cheese: water 66, protein 7, carbs 19, fat 7, alcohol 0
@@ -104,15 +115,16 @@ struct ReadFood {
     @Guide(description: "What the quantity counts. whole when foods are only counted", .anyOf(ReadFood.units))
     let unit: String
     @Guide(description: """
-    The typical weight in grams of one unit. An egg is 50, a slice of bread 35, a biscuit 15, a bread roll or crumpet 60, a naan 90, butter 10, \
+    The typical weight in grams of one unit. An egg is 50, a plate of scrambled eggs 180, a slice of bread 35, a slice of pizza 110, \
+    a slice of cheese 25, a biscuit 15, a bread roll or crumpet 60, a naan 90, a pat of butter 10, a splash of milk in tea or coffee 30, \
     a piece of fruit 130, a burger 220, a main dish such as a curry 350, a side dish or vegetables 100, fries 115, \
-    a bag of crisps 30, a handful 30, a teaspoon 5, a tablespoon 15, a cup 200, a mug or glass 250, a bowl or plate 350
+    a bag of crisps 30, a handful 30, a teaspoon 5, a tablespoon 15, a cup 200, a mug or glass 250, a bowl or plate 300
     """)
     let gramsEach: Double
 
     static let units = [
-        "whole", "piece", "slice", "small", "medium", "large", "cup", "tablespoon", "teaspoon", "handful", "glass", "pint", "can",
-        "bottle", "bag", "bowl", "plate", "serving", "scoop", "g", "ml", "oz"
+        "whole", "piece", "slice", "small", "medium", "large", "cup", "mug", "tablespoon", "teaspoon", "splash", "pat", "handful",
+        "glass", "pint", "can", "bottle", "bag", "bar", "bowl", "plate", "serving", "scoop", "g", "ml", "oz"
     ]
 
     /// Nil without a name. Amounts that make no sense are dropped rather than logged.
@@ -151,4 +163,33 @@ struct ReadNutrition {
         let calories = 4 * protein + 4 * carbs + 9 * fat + 7 * alcohol
         return [.calories: calories, .protein: protein, .carbs: carbs, .fat: fat].mapValues { $0 * scale }
     }
+}
+
+struct IngredientEstimate: Equatable, Sendable {
+    let name: String
+    let grams: Double
+}
+
+@available(iOS 26.0, *)
+@Generable
+struct ReadIngredients {
+    @Guide(description: "Main everyday ingredients that make up one serving of the dish", .maximumCount(5))
+    let ingredients: [ReadIngredient]
+
+    var items: [IngredientEstimate] {
+        ingredients.compactMap { item in
+            let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, item.grams > 0, item.grams <= 2000 else { return nil }
+            return IngredientEstimate(name: name, grams: item.grams)
+        }
+    }
+}
+
+@available(iOS 26.0, *)
+@Generable
+struct ReadIngredient {
+    @Guide(description: "Plain everyday ingredient name, such as chicken breast, white rice, olive oil")
+    let name: String
+    @Guide(description: "Approximate weight in grams for one serving", .range(5...800))
+    let grams: Double
 }

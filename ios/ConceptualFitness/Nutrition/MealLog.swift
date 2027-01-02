@@ -64,6 +64,8 @@ struct MealFinder {
     let read: @MainActor (String) async throws -> MealMention
     /// Amounts per 100 g of a food.
     let estimate: @MainActor (FoodMention) async throws -> [Nutrient: Double]
+    var decompose: @MainActor (FoodMention) async throws -> [IngredientEstimate] = { _ in [] }
+    var history = FoodHistory()
     let search: @MainActor (FoodCatalogue.Source, String) async throws -> [FoundFood]
     let details: @MainActor (FoundFood) async throws -> FoundFood
     private static let logger = Logger(subsystem: "ConceptualFitness", category: "MealLog")
@@ -116,13 +118,65 @@ struct MealFinder {
 
     private func estimated(_ mention: FoodMention, others: [FoundFood] = []) async -> MealItem {
         var per100: [Nutrient: Double] = [:]
-        do {
-            per100 = try await estimate(mention)
-        } catch {
-            // The food is still listed, with amounts to fill in.
-            Self.logger.error("Food estimate failed; reason=\(MealReader.reason(error), privacy: .public)")
+        if let composed = await decomposedPer100(for: mention) {
+            per100 = composed
+        } else {
+            do {
+                per100 = try await estimate(mention)
+            } catch {
+                // The food is still listed, with amounts to fill in.
+                Self.logger.error("Food estimate failed; reason=\(MealReader.reason(error), privacy: .public)")
+            }
         }
         return MealItem(mention, estimate: mention.estimated(per100: per100), others: others)
+    }
+
+    private func decomposedPer100(for mention: FoodMention) async -> [Nutrient: Double]? {
+        let ingredients: [IngredientEstimate]
+        do {
+            ingredients = try await decompose(mention)
+        } catch {
+            return nil
+        }
+        guard ingredients.count >= 2 else { return nil }
+        let totalGrams = ingredients.reduce(0) { $0 + $1.grams }
+        guard totalGrams > 0 else { return nil }
+        var matchedGrams = 0.0
+        var totals: [Nutrient: Double] = [:]
+        var weightsByNutrient: [Nutrient: Double] = [:]
+        for ingredient in ingredients {
+            guard let food = await everydayMatch(for: ingredient.name) else { continue }
+            matchedGrams += ingredient.grams
+            for (nutrient, per100) in food.per100 {
+                totals[nutrient, default: 0] += per100 * ingredient.grams / 100
+                weightsByNutrient[nutrient, default: 0] += ingredient.grams
+            }
+        }
+        guard matchedGrams / totalGrams >= 0.5, totals[.calories] != nil else { return nil }
+        var result: [Nutrient: Double] = [:]
+        for (nutrient, total) in totals {
+            guard let weight = weightsByNutrient[nutrient], weight > 0 else { continue }
+            result[nutrient] = (total / weight * 1000).rounded() / 10
+        }
+        return result
+    }
+
+    private func everydayMatch(for rawName: String) async -> FoundFood? {
+        let name = String(rawName.prefix(100))
+        let listed = FoodRanking.usdaName(name)
+        var queries = [listed]
+        if listed.lowercased() != name.lowercased() { queries.append(name) }
+        let withoutPrep = FoodRanking.withoutPreparation(listed)
+        if !withoutPrep.isEmpty { queries.append(withoutPrep) }
+        let withoutMod = FoodRanking.withoutModifiers(listed)
+        if !withoutMod.isEmpty, !queries.contains(withoutMod) { queries.append(withoutMod) }
+        for query in queries where !query.isEmpty {
+            guard let found = try? await search(.usda, query),
+                  let best = FoodRanking(query).readyToEat(found).first
+            else { continue }
+            return best
+        }
+        return nil
     }
 
     private func detailed(_ food: FoundFood) async -> FoundFood {
@@ -141,13 +195,26 @@ struct MealFinder {
             }
         }
         let name = String(mention.name.prefix(100))
+        if mention.statedGrams() == nil, let logged = history.exactMatch(for: name).first {
+            result.foods = [FoundFood(logged: logged)]
+            return result
+        }
         let listed = FoodRanking.usdaName(name)
         await look(in: .usda, for: listed) { $0.readyToEat($1) }
+        if listed.lowercased() != name.lowercased() {
+            await look(in: .usda, for: name) { $0.readyToEat($1) }
+        }
         // The USDA leaves these words out of many names, and the search needs every word.
         await look(in: .usda, for: FoodRanking.withoutPreparation(listed)) { $0.readyToEat($1) }
         // A plain food must not turn into some packaged one because the USDA could not be asked.
         let needsBrand = result.failed
         await look(in: .openFoodFacts, for: name) { $0.packaged($1, needsBrand: needsBrand) }
+        if result.foods.isEmpty, !result.failed {
+            await look(in: .usda, for: FoodRanking.withoutModifiers(listed)) { $0.readyToEat($1) }
+            if listed.lowercased() != name.lowercased() {
+                await look(in: .usda, for: FoodRanking.withoutModifiers(name)) { $0.readyToEat($1) }
+            }
+        }
         if let best = result.foods.first { result.foods[0] = await detailed(best) }
         return result
     }

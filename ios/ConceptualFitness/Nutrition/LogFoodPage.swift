@@ -70,7 +70,7 @@ struct LogFoodPage: View {
                 case .found(let food):
                     FoundFoodPage(food: food, catalogue: store.catalogue, moment: $moment, chooseMeal: choose) { saveNew($0, origin: $1) }
                 case .describe:
-                    DescribeFoodPage(catalogue: store.catalogue, moment: moment, chooseMeal: choose, save: saveOne, finish: finish) {
+                    DescribeFoodPage(catalogue: store.catalogue, history: history, moment: moment, chooseMeal: choose, save: saveOne, finish: finish) {
                         path = [.search]
                     }
                 case .scan:

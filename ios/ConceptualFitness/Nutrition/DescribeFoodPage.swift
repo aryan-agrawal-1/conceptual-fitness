@@ -38,7 +38,7 @@ struct DescribeFoodPage: View {
     @AppStorage(NutritionSettings.hidesNumbers) private var hidesNumbers = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    init(catalogue: FoodCatalogue, moment: LogMoment, chooseMeal: @escaping (Meal) -> Void,
+    init(catalogue: FoodCatalogue, history: FoodHistory = FoodHistory(), moment: LogMoment, chooseMeal: @escaping (Meal) -> Void,
          save: @escaping (FoodDraft, String) -> String?, finish: @escaping () -> Void, search: @escaping () -> Void) {
         self.catalogue = catalogue
         self.moment = moment
@@ -47,7 +47,8 @@ struct DescribeFoodPage: View {
         self.finish = finish
         self.search = search
         _log = StateObject(wrappedValue: MealLog(finder: MealFinder(
-            read: MealReader.read, estimate: MealReader.estimate,
+            read: MealReader.read, estimate: MealReader.estimate, decompose: MealReader.ingredients,
+            history: history,
             search: { try await catalogue.search($0, for: $1, page: 1).foods }, details: { try await catalogue.details(of: $0) }
         )))
     }
@@ -279,6 +280,9 @@ struct DescribeFoodPage: View {
         return VStack(alignment: .leading, spacing: 4) {
             if sources.contains(where: { if case .usda = $0 { true } else { false } }) {
                 Text("Everyday foods are from USDA FoodData Central.")
+            }
+            if sources.contains(where: { if case .cofid = $0 { true } else { false } }) {
+                Text("UK everyday foods are from CoFID (Open Government Licence).")
             }
             if sources.contains(where: { if case .openFoodFacts = $0 { true } else { false } }) {
                 OpenFoodFactsCredit(source: "Packaged foods are from", link: OpenFoodFacts.website)

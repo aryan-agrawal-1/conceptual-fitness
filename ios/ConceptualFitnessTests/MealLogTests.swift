@@ -129,6 +129,49 @@ final class FoodMentionTests: XCTestCase {
         XCTAssertNil(invented.foods.first?.statedGrams())
         XCTAssertNil(checked("3 grapes", "grapes").foods.first?.statedGrams())
     }
+
+    func testMilkInTeaIsASplashNotACup() {
+        let withTea = MealMention(foods: [
+            FoodMention(name: "tea", quantity: 1, unit: "cup", grams: 200),
+            FoodMention(name: "milk", quantity: 1, unit: "cup", grams: 200)
+        ]).checked(against: "a cup of tea with milk")
+        XCTAssertEqual(withTea.foods[1].unit, "splash")
+        XCTAssertEqual(withTea.foods[1].grams, 30)
+
+        let inTea = MealMention(foods: [
+            FoodMention(name: "milk", quantity: 1, unit: "cup", grams: 200)
+        ]).checked(against: "milk in tea")
+        XCTAssertEqual(inTea.foods[0].unit, "splash")
+        XCTAssertEqual(inTea.foods[0].grams, 30)
+
+        let separateGlass = MealMention(foods: [
+            FoodMention(name: "tea", quantity: 1, unit: "cup", grams: 200),
+            FoodMention(name: "milk", quantity: 1, unit: "glass", grams: 250)
+        ]).checked(against: "a cup of tea and a glass of milk")
+        XCTAssertEqual(separateGlass.foods[1].unit, "glass")
+        XCTAssertEqual(separateGlass.foods[1].grams, 250)
+
+        let weighed = MealMention(foods: [
+            FoodMention(name: "coffee", quantity: 1, unit: "cup", grams: 200),
+            FoodMention(name: "oat milk", quantity: 1, unit: "cup", grams: 200)
+        ]).checked(against: "coffee and 150ml oat milk")
+        XCTAssertEqual(weighed.foods[1].statedGrams(), 150)
+    }
+
+    func testPlateOfScrambledEggsAndPizzaSlicesUseRealisticWeights() {
+        let eggs = MealMention(foods: [
+            FoodMention(name: "scrambled eggs", quantity: 1, unit: "", grams: 50)
+        ]).checked(against: "a plate of scrambled eggs")
+        XCTAssertEqual(eggs.foods[0].unit, "plate")
+        XCTAssertEqual(eggs.foods[0].grams, 180)
+
+        let pizza = MealMention(foods: [
+            FoodMention(name: "pizza", quantity: 3, unit: "slice", grams: 450)
+        ]).checked(against: "three slices of pizza")
+        XCTAssertEqual(pizza.foods[0].unit, "slice")
+        XCTAssertEqual(pizza.foods[0].quantity, 3)
+        XCTAssertEqual(pizza.foods[0].grams, 330)
+    }
 }
 
 final class MealRankingTests: XCTestCase {
@@ -177,6 +220,17 @@ final class MealRankingTests: XCTestCase {
     func testWordsAboutPreparationAreLeftOutOnce() {
         XCTAssertEqual(FoodRanking.withoutPreparation("Homemade cooked lentil soup"), "lentil soup")
         XCTAssertEqual(FoodRanking.withoutPreparation("lentil soup"), "")
+        XCTAssertEqual(FoodRanking.withoutModifiers("sourdough bread toasted"), "sourdough bread")
+    }
+
+    func testPlainFoodsBeatDerivedProducts() {
+        func best(_ query: String, _ foods: String...) -> String? {
+            FoodRanking(query).readyToEat(foods.enumerated().map { usda($0, $1) }).first?.name
+        }
+        XCTAssertEqual(best("rice", "Rice milk", "Rice, white, cooked"), "Rice, white, cooked")
+        XCTAssertEqual(best("salmon", "Salmon salad", "Salmon, baked or broiled"), "Salmon, baked or broiled")
+        XCTAssertEqual(best("pizza", "Dessert pizza", "Pizza, cheese, regular crust"), "Pizza, cheese, regular crust")
+        XCTAssertEqual(best("butter", "Almond butter", "Butter, salted"), "Butter, salted")
     }
 }
 
@@ -304,5 +358,96 @@ final class MealLogTests: XCTestCase {
         XCTAssertTrue(item.isAmountGuessed)
         item.draft.amount.text = "250"
         XCTAssertFalse(item.isAmountGuessed)
+    }
+
+    func testHistoryMatchesPreviouslyLoggedFoodsWithoutExplicitWeight() async throws {
+        var shake = FoodValue(entryDate: "2026-12-20", loggedAt: "2026-12-20T08:00:00Z", origin: "manual", name: "Protein shake", meal: .breakfast)
+        shake.caloriesKcal = 180
+        shake.proteinG = 30
+        let day = NutritionDay(food: [NutritionLog(id: "1", editedAt: "2026-12-20T08:00:00Z", mutationId: "m1", value: shake)])
+        let history = FoodHistory(["2026-12-20": day])
+        var mealFinder = finder([FoodMention(name: "protein shake", quantity: 2)])
+        mealFinder.history = history
+        let found = try await mealFinder.find("2 protein shakes")
+        XCTAssertEqual(found.items.first?.match?.id, .logged)
+        XCTAssertEqual(found.items.first?.draft.text(.calories), "360")
+        XCTAssertEqual(searches, [])
+    }
+
+    func testUnmatchedDishUsesIngredientDecompositionBeforeRawEstimate() async throws {
+        let paneer = FoundFood(id: .usda(1), name: "Cheese, paneer", per100: [.calories: 300, .protein: 18, .carbs: 2, .fat: 24])
+        let sauce = FoundFood(id: .usda(2), name: "Tomato sauce", per100: [.calories: 50, .protein: 2, .carbs: 8, .fat: 1])
+        var mealFinder = finder(
+            [FoodMention(name: "paneer curry", grams: 200)],
+            listed: ["usda paneer": [paneer], "usda tomato sauce": [sauce]]
+        )
+        mealFinder.decompose = { _ in
+            [IngredientEstimate(name: "paneer", grams: 100), IngredientEstimate(name: "tomato sauce", grams: 100)]
+        }
+        let found = try await mealFinder.find("paneer curry")
+        XCTAssertEqual(found.items.first?.isEstimate, true)
+        XCTAssertEqual(found.items.first?.draft.text(.calories), "350")
+        XCTAssertEqual(estimates, [])
+    }
+
+    func testBundledFoodDatabaseMatchesEverydayUKAndUSFoods() async throws {
+        let db = LocalFoodDatabase.bundled
+        XCTAssertTrue(db.isAvailable)
+        let cases = [
+            "cheddar cheese", "baked beans", "scrambled eggs", "pizza", "spaghetti bolognese",
+            "chicken tikka masala", "oat milk", "flat white", "sourdough toast", "semi skimmed milk",
+            "black coffee", "greek yogurt", "avocado", "salmon", "sausage roll", "crumpet",
+            "porridge", "banana", "boiled egg", "rice", "butter", "olive oil", "peanut butter",
+            "chicken breast", "cottage cheese", "lentil soup", "hummus", "falafel", "naan", "paneer"
+        ]
+        var matched = 0
+        for name in cases {
+            let single = MealFinder(
+                read: { _ in MealMention(foods: [FoodMention(name: name)]) },
+                estimate: { _ in [:] },
+                search: { source, query in
+                    guard source == .usda else { return [] }
+                    return db.search(for: query, page: 1).foods
+                },
+                details: { $0 }
+            )
+            let result = try await single.find(name)
+            if let item = result.items.first, !item.isEstimate {
+                matched += 1
+            } else {
+                XCTFail("Expected bundled database match for \(name)")
+            }
+        }
+        XCTAssertEqual(matched, cases.count)
+
+        func lookup(_ mention: FoodMention, text: String) async throws -> MealItem {
+            let single = MealFinder(
+                read: { _ in MealMention(foods: [mention]) },
+                estimate: { _ in [:] },
+                search: { source, query in
+                    guard source == .usda else { return [] }
+                    return db.search(for: query, page: 1).foods
+                },
+                details: { $0 }
+            )
+            let found = try await single.find(text)
+            return try XCTUnwrap(found.items.first)
+        }
+
+        let cheddar = try await lookup(FoodMention(name: "cheddar cheese", quantity: 100, unit: "g", grams: 100), text: "100g cheddar cheese")
+        let cheddarKcal = try XCTUnwrap(cheddar.match?.per100[.calories])
+        XCTAssertTrue((380...440).contains(cheddarKcal), "cheddar kcal=\(cheddarKcal)")
+
+        let beans = try await lookup(FoodMention(name: "baked beans", quantity: 100, unit: "g", grams: 100), text: "100g baked beans")
+        let beansKcal = try XCTUnwrap(beans.match?.per100[.calories])
+        XCTAssertTrue((75...130).contains(beansKcal), "baked beans kcal=\(beansKcal)")
+
+        let pizza = try await lookup(FoodMention(name: "pizza", quantity: 3, unit: "slice", grams: 450), text: "three slices of pizza")
+        let pizzaGrams = try XCTUnwrap(pizza.draft.amount.grams)
+        XCTAssertTrue((250...370).contains(pizzaGrams), "pizza grams=\(pizzaGrams)")
+
+        let scrambled = try await lookup(FoodMention(name: "scrambled eggs", quantity: 1, unit: "", grams: 50), text: "a plate of scrambled eggs")
+        let scrambledGrams = try XCTUnwrap(scrambled.draft.amount.grams)
+        XCTAssertEqual(scrambledGrams, 180)
     }
 }
