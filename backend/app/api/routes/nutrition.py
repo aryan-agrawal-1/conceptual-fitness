@@ -19,6 +19,7 @@ from app.services.nutrition_storage import (
     changes,
     nutrition_days,
 )
+from app.tasks.nutrition_saving import enqueue_nutrition_saving
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,8 @@ def synchronize(payload: NutritionSync, session: DbSession, user: CurrentUser) -
     except NotImportedError as exc:
         logger.warning("Nutrition sync rejected reason=not_imported")
         raise HTTPException(422, {"code": "not_imported", "message": "Only imported logs take corrections."}) from exc
+    if payload.food or payload.water:
+        enqueue_nutrition_saving(session, user.id)
     if result.pop("held_back"):
         logger.warning("Nutrition changes held back reason=clock_ahead")
         raise HTTPException(422, {

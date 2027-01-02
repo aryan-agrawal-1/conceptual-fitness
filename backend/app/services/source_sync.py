@@ -240,7 +240,7 @@ class SourceSync:
         return self.client.iter_data_point_pages_with_tokens(
             self.spec.data_type,
             self.access_token,
-            filter_expr=_filter_for_range(self.spec.filter_time_path, start, end),
+            filter_expr=filter_for_range(self.spec.filter_time_path, start, end),
             prefer_reconcile=self.spec.prefer_reconcile,
             page_size=self.spec.page_size,
             page_token=page_token,
@@ -312,7 +312,7 @@ class SourceSync:
     def _points_in_range(self, points: list[Point], start: date, end: date) -> list[Point]:
         filtered: list[Point] = []
         for point in points:
-            if _written_by_this_app(point):
+            if written_by_this_app(point):
                 continue
             payload = point.get(self.spec.payload_key)
             point_date = _record_civil_date(payload) if isinstance(payload, dict) else None
@@ -332,10 +332,15 @@ class SourceSync:
         return self._range_start(value + timedelta(days=1))
 
 
-def _written_by_this_app(point: Point) -> bool:
+def written_by_this_app(point: Point) -> bool:
     source = point.get("dataSource") or {}
-    client_id = (source.get("application") or {}).get("googleWebClientId")
-    return client_id is not None and client_id == get_settings().google_health_client_id
+    application = source.get("application") or {}
+    settings = get_settings()
+    # Google also reads Apple Health, where the app on the phone is the writer.
+    return (
+        application.get("googleWebClientId") == settings.google_health_client_id
+        or bool(settings.apple_client_id) and application.get("packageName") == settings.apple_client_id
+    )
 
 
 def account_timezone(session: Session, account: HealthConnection) -> ZoneInfo:
@@ -369,7 +374,7 @@ def _middle(start: datetime, end: datetime, *, whole_days: bool) -> datetime | N
     return middle if start < middle < end else None
 
 
-def _filter_for_range(filter_time_path: str, start: datetime, end: datetime) -> str:
+def filter_for_range(filter_time_path: str, start: datetime, end: datetime) -> str:
     start_value = _filter_value(filter_time_path, start)
     end_value = _filter_value(filter_time_path, end)
     return f'{filter_time_path} >= "{start_value}" AND {filter_time_path} < "{end_value}"'

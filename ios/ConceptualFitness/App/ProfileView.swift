@@ -243,7 +243,7 @@ private struct ProfilePrivacyView: View {
     var body: some View {
         Form {
             Section("Your health data") {
-                Text("Access to Apple Health and Fitbit is read-only. Disconnecting stops imports but keeps saved records.")
+                Text("The app only reads from Apple Health and Google Health, unless you choose to save your food and water there. Disconnecting stops imports but keeps saved records.")
                 Text("Your account stores imported health data, food and water, workouts, journal entries, scores and profile preferences. Food, water, daily briefs and unfinished workouts may also be stored on this device. Daily notes are encrypted on the server.")
             }
             Section("Food search and scanning") {

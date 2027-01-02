@@ -22,6 +22,7 @@ from app.services.sync import (
     sync_window_from_cursors,
 )
 from app.tasks.celery_app import celery_app
+from app.tasks.nutrition_saving import enqueue_nutrition_saving
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +146,7 @@ def sync_all_connected_accounts() -> dict[str, object]:
             )
         ).all()
         for account in accounts:
+            enqueue_nutrition_saving(session, account.user_id)
             try:
                 if is_account_sync_fresh(session, account):
                     skipped[account.id] = "fresh"

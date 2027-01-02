@@ -14,6 +14,8 @@ ENV_FILE = BACKEND_DIR / ".env"
 
 
 NUTRITION_SCOPE = "https://www.googleapis.com/auth/googlehealth.nutrition.readonly"
+# Only asked for when someone chooses to save their food and water to Google Health.
+NUTRITION_WRITE_SCOPE = "https://www.googleapis.com/auth/googlehealth.nutrition.writeonly"
 GOOGLE_HEALTH_SCOPES: tuple[str, ...] = (
     "openid",
     "email",

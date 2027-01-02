@@ -107,6 +107,25 @@ class GoogleHealthClient:
             body,
         )
 
+    async def create_data_point(self, data_type: str, access_token: str, point: dict[str, Any]) -> str:
+        """Returns the name Google gave the new point."""
+        operation = await self._post_json(f"/users/me/dataTypes/{data_type}/dataPoints", access_token, point)
+        name = (operation.get("response") or {}).get("name")
+        if not operation.get("done") or not name:
+            raise GoogleHealthAPIError("Google did not confirm the new data point")
+        return name
+
+    async def delete_data_point(self, data_type: str, access_token: str, name: str) -> None:
+        path = f"/users/me/dataTypes/{data_type}/dataPoints:batchDelete"
+        try:
+            operation = await self._post_json(path, access_token, {"names": [name]})
+        except GoogleHealthAPIError as exc:
+            if exc.status_code == 404:
+                return
+            raise
+        if operation.get("error"):
+            raise GoogleHealthAPIError("Google did not delete the data point")
+
     async def iter_data_point_pages_with_tokens(
         self,
         data_type: str,

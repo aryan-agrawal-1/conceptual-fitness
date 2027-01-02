@@ -235,11 +235,11 @@ final class AuthStore: ObservableObject {
         await signOut()
     }
 
-    func connectFitbit() async -> String? {
+    func connectFitbit(savesNutrition: Bool = false) async -> String? {
         do {
             let callbackURL = try await googleCallback(
                 path: "/connections/google-health/start-url",
-                query: ["device_id": keychain.deviceID],
+                query: ["device_id": keychain.deviceID, "save_nutrition": "\(savesNutrition)"],
                 isAuthenticated: true
             )
             let outcome = Self.healthConnectionOutcome(from: callbackURL)

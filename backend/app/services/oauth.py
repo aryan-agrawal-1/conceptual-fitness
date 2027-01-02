@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import GOOGLE_HEALTH_SCOPES, get_settings, missing_or_placeholder_keys
+from app.core.config import GOOGLE_HEALTH_SCOPES, NUTRITION_WRITE_SCOPE, get_settings, missing_or_placeholder_keys
 from app.core.security import (
     aware,
     decrypt_secret,
@@ -103,6 +103,7 @@ def create_authorization_url(
     user_id: str | None = None,
     device_public_key: str | None = None,
     source_session_id: str | None = None,
+    save_nutrition: bool = False,
 ) -> str:
     settings = get_settings()
     missing = missing_or_placeholder_keys(settings)
@@ -112,6 +113,8 @@ def create_authorization_url(
         raise OAuthConfigurationError("Connecting health data requires a signed-in user")
 
     scopes = GOOGLE_HEALTH_SCOPES if purpose == CONNECT_HEALTH else SIGN_IN_SCOPES
+    if save_nutrition or (purpose == CONNECT_HEALTH and _saves_nutrition(session, user_id)):
+        scopes = (*scopes, NUTRITION_WRITE_SCOPE)
     state = store_oauth_state(
         session,
         provider=GOOGLE_SIGN_IN_PROVIDER,
@@ -135,6 +138,11 @@ def create_authorization_url(
         params["access_type"] = "offline"
         params["include_granted_scopes"] = "true"
     return f"{GOOGLE_OAUTH_AUTHORIZE_URL}?{urlencode(params)}"
+
+
+def _saves_nutrition(session: Session, user_id: str) -> bool:
+    connection = latest_health_connection(session, user_id)
+    return connection is not None and connection.nutrition_saving_since is not None
 
 
 def consume_oauth_state(
@@ -307,6 +315,8 @@ async def complete_health_connection(
     connection.external_legacy_user_id = external_legacy_user_id
     connection.account_subject = account_subject
     connection.granted_scopes = granted_scopes
+    if NUTRITION_WRITE_SCOPE in oauth_state.scopes and NUTRITION_WRITE_SCOPE in granted_scopes:
+        connection.nutrition_saving_since = connection.nutrition_saving_since or utcnow()
     if refresh_token:
         connection.encrypted_refresh_token = encrypt_secret(refresh_token)
     connection.access_token_expires_at = utcnow() + timedelta(seconds=max(0, expires_in_seconds - 60))
@@ -338,6 +348,7 @@ def disconnect_other_connections(
         other.disconnected_at = utcnow()
         other.encrypted_refresh_token = None
         other.sync_started_at = None
+        other.nutrition_saving_since = None
     session.flush()
     return replaced_tokens
 
