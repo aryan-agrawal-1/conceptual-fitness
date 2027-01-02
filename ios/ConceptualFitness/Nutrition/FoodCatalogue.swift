@@ -12,6 +12,8 @@ struct FoundFood: Hashable, Identifiable {
         case usda(Int)
         case openFoodFacts(barcode: String)
         case label(UUID)
+        /// Amounts the model on this device guessed.
+        case estimate(UUID)
         /// Something logged before, whose weight is not known.
         case logged
     }
@@ -39,7 +41,7 @@ struct FoundFood: Hashable, Identifiable {
         switch id {
         case .usda: true
         case .openFoodFacts: origin == "manual"
-        case .label, .logged: false
+        case .label, .estimate, .logged: false
         }
     }
 
@@ -113,7 +115,7 @@ struct FoodCatalogue {
             try await logged("lookup", .openFoodFacts) {
                 try OpenFoodFacts.product(from: try await loadPublic(OpenFoodFacts.product(barcode)))
             }
-        case .label, .logged: food
+        case .label, .estimate, .logged: food
         }
     }
 

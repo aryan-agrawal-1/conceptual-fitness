@@ -1,0 +1,237 @@
+import Foundation
+import OSLog
+
+/// One food of a meal, which can still be corrected.
+struct MealItem: Identifiable {
+    let id = UUID()
+    let mention: FoodMention
+    var draft: FoundFoodDraft
+    /// The listed food its amounts come from, or nil when they are an estimate.
+    var match: FoundFood?
+    var others: [FoundFood] = []
+    /// True until the amount is changed by hand, when nobody said how much it was.
+    var guessedAmount: FoodAmount?
+
+    var isEstimate: Bool { match == nil }
+    var isAmountGuessed: Bool { guessedAmount == draft.amount }
+
+    init(_ mention: FoodMention, match: FoundFood, others: [FoundFood] = [], origin: String) {
+        self.mention = mention
+        self.others = others
+        var food = match
+        food.origin = origin
+        // The plain name is easier to find again than "Rice, white, cooked, NFS".
+        food.name = mention.title
+        draft = FoundFoodDraft(food)
+        self.match = match
+        measure()
+    }
+
+    init(_ mention: FoodMention, estimate: FoundFood, others: [FoundFood] = []) {
+        self.mention = mention
+        self.others = others
+        draft = FoundFoodDraft(estimate)
+        measure()
+    }
+
+    private mutating func measure() {
+        let (amount, isGuess) = mention.amount(of: draft.food)
+        draft.amount = amount
+        // The portion of an estimate is only as good as its guessed weight.
+        guessedAmount = isGuess ? amount : nil
+    }
+}
+
+/// Turns what someone had into foods with amounts: the model reads it, the food lists are searched, and the model
+/// estimates only what is not listed.
+@MainActor
+struct MealFinder {
+    struct Found {
+        var items: [MealItem]
+        var meal: Meal?
+        /// True when foods were estimated because the lists could not be searched.
+        var lookupFailed = false
+    }
+
+    private struct Matches {
+        var foods: [FoundFood] = []
+        var failed = false
+    }
+
+    static let mostOthers = 5
+    let read: @MainActor (String) async throws -> MealMention
+    /// Amounts per 100 g of a food.
+    let estimate: @MainActor (FoodMention) async throws -> [Nutrient: Double]
+    let search: @MainActor (FoodCatalogue.Source, String) async throws -> [FoundFood]
+    let details: @MainActor (FoundFood) async throws -> FoundFood
+    private static let logger = Logger(subsystem: "ConceptualFitness", category: "MealLog")
+
+    func find(_ text: String) async throws -> Found {
+        let meal = try await read(text).trustingMeal(in: text)
+        let matches = await withTaskGroup(of: (Int, Matches).self) { group in
+            for (index, mention) in meal.foods.enumerated() {
+                group.addTask { @MainActor in (index, await self.matches(for: mention)) }
+            }
+            return await group.reduce(into: [Int: Matches]()) { $0[$1.0] = $1.1 }
+        }
+        var found = Found(items: [], meal: meal.meal)
+        for (index, mention) in meal.foods.enumerated() {
+            try Task.checkCancellation()
+            let matches = matches[index] ?? Matches()
+            if let best = matches.foods.first {
+                found.items.append(MealItem(mention, match: best, others: Array(matches.foods.dropFirst()), origin: "text"))
+            } else {
+                found.lookupFailed = found.lookupFailed || matches.failed
+                found.items.append(await estimated(mention))
+            }
+        }
+        Self.logger.info("""
+        Meal read; foods=\(found.items.count); estimated=\(found.items.count(where: \.isEstimate)); \
+        lookup_failed=\(found.lookupFailed)
+        """)
+        return found
+    }
+
+    /// Uses another listed food for the same amount, or an estimate when `match` is nil.
+    func replace(_ item: MealItem, with match: FoundFood?) async -> MealItem {
+        let others = [item.match].compactMap { $0 } + item.others.filter { $0.id != match?.id }
+        guard let match else { return await estimated(item.mention, others: others) }
+        return MealItem(item.mention, match: await detailed(match), others: others, origin: "text")
+    }
+
+    private func estimated(_ mention: FoodMention, others: [FoundFood] = []) async -> MealItem {
+        var per100: [Nutrient: Double] = [:]
+        do {
+            per100 = try await estimate(mention)
+        } catch {
+            // The food is still listed, with amounts to fill in.
+            Self.logger.error("Food estimate failed; reason=\(MealReader.reason(error), privacy: .public)")
+        }
+        return MealItem(mention, estimate: mention.estimated(per100: per100), others: others)
+    }
+
+    private func detailed(_ food: FoundFood) async -> FoundFood {
+        guard food.lacksDetails, let detailed = try? await details(food) else { return food }
+        return detailed
+    }
+
+    private func matches(for mention: FoodMention) async -> Matches {
+        var result = Matches()
+        func look(in source: FoodCatalogue.Source, for query: String, keep: (FoodRanking, [FoundFood]) -> [FoundFood]) async {
+            guard result.foods.isEmpty, !query.isEmpty else { return }
+            do {
+                result.foods = Array(keep(FoodRanking(query), try await search(source, query)).prefix(Self.mostOthers + 1))
+            } catch {
+                result.failed = true
+            }
+        }
+        let name = String(mention.name.prefix(100))
+        if let brand = mention.brand {
+            await look(in: .openFoodFacts, for: String("\(brand) \(name)".prefix(100))) { $0.fitting($1) }
+        } else {
+            await look(in: .usda, for: name) { $0.readyToEat($1) }
+            // Many lists leave these words out, and the search needs every word.
+            await look(in: .usda, for: FoodRanking.withoutPreparation(name)) { $0.readyToEat($1) }
+            await look(in: .openFoodFacts, for: name) { $0.startingWith($1) }
+        }
+        if let best = result.foods.first { result.foods[0] = await detailed(best) }
+        return result
+    }
+}
+
+/// What happens from describing a meal to adding it.
+@MainActor
+final class MealLog: ObservableObject {
+    enum Phase: Equatable {
+        case waiting, reading, done
+        case failed(String)
+    }
+
+    @Published private(set) var phase = Phase.waiting
+    @Published var items: [MealItem] = []
+    @Published private(set) var lookupFailed = false
+    /// The food whose match is being changed.
+    @Published private(set) var changing: MealItem.ID?
+    private let finder: MealFinder
+    private var work: Task<Void, Never>?
+    private var change: Task<Void, Never>?
+
+    init(finder: MealFinder) { self.finder = finder }
+
+    deinit {
+        work?.cancel()
+        change?.cancel()
+    }
+
+    /// `found` is told the meal when the description names one.
+    func find(_ text: String, found: @escaping (Meal) -> Void = { _ in }) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, phase != .reading else { return }
+        clear()
+        phase = .reading
+        work = Task { [weak self, finder] in
+            do {
+                let result = try await finder.find(text)
+                guard !Task.isCancelled, let self else { return }
+                guard !result.items.isEmpty else { return self.phase = .failed("No foods were found in that.") }
+                self.items = result.items
+                self.lookupFailed = result.lookupFailed
+                self.phase = .done
+                result.meal.map(found)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.phase = .failed(MealReader.message(for: error))
+            }
+        }
+    }
+
+    /// Stops unfinished work. Foods that were already found stay.
+    func stop() {
+        work?.cancel()
+        if phase == .reading { phase = .waiting }
+    }
+
+    func clear() {
+        work?.cancel()
+        change?.cancel()
+        changing = nil
+        items = []
+        lookupFailed = false
+        phase = .waiting
+    }
+
+    func finish() async {
+        await work?.value
+        await change?.value
+    }
+
+    func replace(_ item: MealItem, with match: FoundFood?) {
+        guard changing == nil else { return }
+        changing = item.id
+        change = Task { [weak self, finder] in
+            let new = await finder.replace(item, with: match)
+            guard !Task.isCancelled, let self else { return }
+            if let index = self.items.firstIndex(where: { $0.id == item.id }) { self.items[index] = new }
+            self.changing = nil
+        }
+    }
+
+    func remove(_ item: MealItem) {
+        items.removeAll { $0.id == item.id }
+        if items.isEmpty { clear() }
+    }
+
+    var problem: String? {
+        items.lazy.compactMap { item in item.draft.problem.map { "\(item.draft.name): \($0)" } }.first
+    }
+
+    /// Saves each food once, even when a later one fails and this runs again. Returns what went wrong.
+    func add(meal: Meal, save: (FoodDraft, String) -> String?) -> String? {
+        while let item = items.first {
+            guard let food = item.draft.value(meal: meal) else { return problem }
+            if let failure = save(food, item.draft.food.origin) { return failure }
+            items.removeFirst()
+        }
+        return nil
+    }
+}

@@ -128,6 +128,7 @@ private extension FoundFood {
         switch id {
         case .usda(let id): "usda \(id)"
         case .label(let id): "label \(id)"
+        case .estimate(let id): "estimate \(id)"
         case .logged: loggedName
         case .openFoodFacts: "\(loggedName.lowercased()) \(per100[.calories].map { "\($0.rounded())" } ?? "")"
         }
@@ -180,6 +181,39 @@ struct FoodRanking {
     private func extraWords(_ food: FoundFood) -> Int {
         let extra = Set(Self.words(food.name)).subtracting(query)
         return extra.subtracting(Self.plainWords).count - (extra.contains("raw") ? 2 : 0)
+    }
+
+    /// Foods that have every word, with meat that is raw and grains that are dry after what is ready to eat.
+    func readyToEat(_ foods: [FoundFood]) -> [FoundFood] {
+        sorted(fitting(foods)) { food in
+            (isUncooked(food) ? 100_000 : 0) + match(food).rawValue * 1000 + extraWords(food)
+        }
+    }
+
+    func fitting(_ foods: [FoundFood]) -> [FoundFood] {
+        sorted(foods.filter { match($0) != .loose }) { match($0).rawValue }
+    }
+
+    /// Leaves out packaged foods that only contain what was asked for.
+    func startingWith(_ foods: [FoundFood]) -> [FoundFood] {
+        fitting(foods).filter { match($0).rawValue <= Match.kind.rawValue }
+    }
+
+    /// Raw fruit and vegetables have little protein, and are eaten that way.
+    private func isUncooked(_ food: FoundFood) -> Bool {
+        let name = food.name.lowercased().replacing("dry roasted", with: "")
+        let words = Set(Self.words(name)).intersection(Self.uncookedWords)
+        return !words.isEmpty && words.isDisjoint(with: query) && (food.per100[.protein] ?? 0) >= 5
+    }
+
+    private static let uncookedWords: Set<String> = ["raw", "dry", "uncooked", "unprepared"]
+    private static let preparationWords: Set<String> = ["cooked", "fresh", "homemade", "plain", "hot", "cold", "a", "of", "with", "and", "the"]
+
+    /// Empty when nothing would change, so that the same search does not run twice.
+    static func withoutPreparation(_ name: String) -> String {
+        let all = name.split(whereSeparator: \.isWhitespace)
+        let kept = all.filter { !preparationWords.contains($0.lowercased()) }
+        return kept.count == all.count ? "" : kept.joined(separator: " ")
     }
 
     /// Plain words without accents, in the singular as far as spelling allows.

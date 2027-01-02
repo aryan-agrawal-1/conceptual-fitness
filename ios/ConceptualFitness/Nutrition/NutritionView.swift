@@ -327,7 +327,12 @@ private struct NutritionEntryRow: View {
     }
 
     private var details: String {
-        [NutritionTime.clock(entry.loggedAt, timezone: timezone), meal?.title].compactMap(\.self).joined(separator: " · ")
+        [NutritionTime.clock(entry.loggedAt, timezone: timezone), meal?.title, isEstimate ? "Estimate" : nil]
+            .compactMap(\.self).joined(separator: " · ")
+    }
+
+    private var isEstimate: Bool {
+        if case .food(let log) = entry { log.value?.isEstimate ?? false } else { false }
     }
 
     private var amount: String? {

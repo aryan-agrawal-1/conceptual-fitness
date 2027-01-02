@@ -101,6 +101,8 @@ struct FoodValue: Codable, Hashable {
     var sourceName: String?
 
     var displayName: String { name ?? "Food" }
+    /// True when the model on a device guessed the amounts.
+    var isEstimate: Bool { ["estimate", "photo"].contains(origin) }
 }
 
 struct WaterValue: Codable, Equatable {
