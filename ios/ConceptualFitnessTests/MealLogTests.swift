@@ -178,7 +178,8 @@ final class MealLogTests: XCTestCase {
         let oat = FoundFood(id: .openFoodFacts(barcode: "1"), name: "Oat drink", brand: "Oatly", per100: [.calories: 46])
         let found = try await finder([FoodMention(name: "Oatly oat drink")], listed: ["open_food_facts Oatly oat drink": [oat]]).find("x Oatly")
         XCTAssertEqual(searches, ["usda Oatly oat drink", "open_food_facts Oatly oat drink"])
-        XCTAssertEqual(found.items.first?.match, oat)
+        XCTAssertEqual(found.items.first?.match?.id, oat.id)
+        XCTAssertEqual(found.items.first?.match?.loggedName, "Oat drink, Oatly")
     }
 
     func testFoodsAreEstimatedWhenNothingCanBeSearched() async throws {
