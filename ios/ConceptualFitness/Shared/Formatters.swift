@@ -12,11 +12,19 @@ enum DashboardFormatters {
     static let workoutTime = formatter(date: .none, time: .short)
     static let shortDate = formatter(date: .medium, time: .none)
 
-    static let lastSyncedTime: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        return formatter
-    }()
+    static func lastSynced(
+        _ date: Date?, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current
+    ) -> String {
+        guard let date else { return "Not synced yet" }
+        let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+        let time = date.formatted(style.hour().minute())
+        if calendar.isDate(date, inSameDayAs: now) { return "Synced \(time)" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) { return "Synced yesterday \(time)" }
+        let day = style.day().month(.abbreviated)
+        let isThisYear = calendar.isDate(date, equalTo: now, toGranularity: .year)
+        return "Synced \(date.formatted(isThisYear ? day : day.year()))"
+    }
 
     static func hoursAndMinutes(seconds: Int, minimumMinutes: Int = 0) -> String {
         hoursAndMinutes(max(minimumMinutes, Int((Double(seconds) / 60).rounded())))

@@ -185,6 +185,7 @@ struct CurrentSyncStatus: Decodable {
     let historicalBackfill: HistoricalBackfillStatus?
     let hasFailure: Bool
     let currentScoresAvailable: Bool?
+    let googleAccessEnded: Bool?
 
     enum CodingKeys: String, CodingKey {
         case accountID = "account_id"
@@ -194,6 +195,7 @@ struct CurrentSyncStatus: Decodable {
         case historicalBackfill = "historical_backfill"
         case hasFailure = "has_failure"
         case currentScoresAvailable = "current_scores_available"
+        case googleAccessEnded = "google_access_ended"
     }
 }
 
